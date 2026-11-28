@@ -346,32 +346,37 @@ Case 'N03' 'every ledger save of an installed folder moves the anchor mark to th
     Remove-Anchor $e
     Expect (-not (Update-P9SStateLedgerMark $sc ($m.revision + 1) $m.sha256) -and (Get-KeyText $e) -ceq 'absent') 'a missing anchor was created by the mark'
 }
-Case 'N04' 'a ledger save that fails at any point: at the ledger write, its read-back, the revision record, the registry write refused by its ACL, after the registry write before its flush, or at the anchor read-back: the save fails, the folder stays READY with the anchor at or behind the ledger, never ahead, and the next save puts the mark on the ledger' {
-    $faults = [ordered]@{
-        'ledger write' = @{ ctx = @{ WriteLedger = { param($p, $t) throw 'injected: ledger not written' } } }
-        'ledger read-back' = @{ ctx = @{ WriteLedger = { param($p, $t) Write-StateAtomic -Path $p -Text ($t + ' ') } } }
-        'revision record' = @{ ctx = @{ WriteLedgerRevision = { param($p, $t) throw 'injected: revision record not written' } } }
-        'registry write refused' = @{ acl = $true }
-        'before the flush' = @{ fn = 'Write-P9SStateRegistryValue'; body = { param($C, $Name, $Text) $k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($C.AnchorKey, $true); try { $k.SetValue($Name, $Text, [Microsoft.Win32.RegistryValueKind]::String) } finally { $k.Dispose() }; throw 'injected: flush failed' } }
-        'anchor read-back' = @{ fn = 'Write-P9SStateRegistryValue'; body = { param($C, $Name, $Text) throw 'injected: the value read back is not the one written' } }
+# The faults a ledger save can meet, at each of its steps; one save through
+# the context with one of them, everything put back afterwards.
+$saveFaults = [ordered]@{
+    'ledger write' = @{ ctx = @{ WriteLedger = { param($p, $t) throw 'injected: ledger not written' } } }
+    'ledger read-back' = @{ ctx = @{ WriteLedger = { param($p, $t) Write-StateAtomic -Path $p -Text ($t + ' ') } } }
+    'revision record' = @{ ctx = @{ WriteLedgerRevision = { param($p, $t) throw 'injected: revision record not written' } } }
+    'registry write refused' = @{ acl = $true }
+    'before the flush' = @{ fn = 'Write-P9SStateRegistryValue'; body = { param($C, $Name, $Text) $k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($C.AnchorKey, $true); try { $k.SetValue($Name, $Text, [Microsoft.Win32.RegistryValueKind]::String) } finally { $k.Dispose() }; throw 'injected: flush failed' } }
+    'anchor read-back' = @{ fn = 'Write-P9SStateRegistryValue'; body = { param($C, $Name, $Text) throw 'injected: the value read back is not the one written' } }
+}
+function Save-WithFault($E, $C, [string]$Fault) {
+    $fx = $saveFaults[$Fault]; $ov = $null; $rule = $null
+    if ($fx.ctx) { foreach ($k in $fx.ctx.Keys) { $C | Add-Member -NotePropertyName $k -NotePropertyValue $fx.ctx[$k] -Force } }
+    if ($fx.fn) { $ov = Set-Override $fx.fn $fx.body }
+    if ($fx.acl) {
+        $kk = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($E.key, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, [Security.AccessControl.RegistryRights]'ReadKey, ChangePermissions')
+        $sec = $kk.GetAccessControl(); $rule = [Security.AccessControl.RegistryAccessRule]::new([Security.Principal.SecurityIdentifier]::new($me), [Security.AccessControl.RegistryRights]::SetValue, [Security.AccessControl.AccessControlType]::Deny)
+        $sec.AddAccessRule($rule); $kk.SetAccessControl($sec); $kk.Dispose()
     }
+    try { Save-Again $C } finally {
+        if ($ov) { Reset-Override $ov }
+        if ($rule) { $kk = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($E.key, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, [Security.AccessControl.RegistryRights]'ReadKey, ChangePermissions'); $sec = $kk.GetAccessControl(); $null = $sec.RemoveAccessRule($rule); $kk.SetAccessControl($sec); $kk.Dispose() }
+        foreach ($k in 'WriteLedger', 'WriteLedgerRevision') { $C.PSObject.Properties.Remove($k) }
+    }
+}
+Case 'N04' 'a ledger save that fails at any point: at the ledger write, its read-back, the revision record, the registry write refused by its ACL, after the registry write before its flush, or at the anchor read-back: the save fails, the folder stays READY with the anchor at or behind the ledger, never ahead, and the next save puts the mark on the ledger' {
     $i = 0
-    foreach ($fk in $faults.Keys) {
+    foreach ($fk in $saveFaults.Keys) {
         $i++; $e = New-Env "n04-$i"; Install-New $e; $c = New-EnvCoordCtx $e
-        $null = Save-Again $c; $fx = $faults[$fk]; $ov = $null; $rule = $null
-        if ($fx.ctx) { foreach ($k in $fx.ctx.Keys) { $c | Add-Member -NotePropertyName $k -NotePropertyValue $fx.ctx[$k] -Force } }
-        if ($fx.fn) { $ov = Set-Override $fx.fn $fx.body }
-        if ($fx.acl) {
-            $kk = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($e.key, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, [Security.AccessControl.RegistryRights]'ReadKey, ChangePermissions')
-            $sec = $kk.GetAccessControl(); $rule = [Security.AccessControl.RegistryAccessRule]::new([Security.Principal.SecurityIdentifier]::new($me), [Security.AccessControl.RegistryRights]::SetValue, [Security.AccessControl.AccessControlType]::Deny)
-            $sec.AddAccessRule($rule); $kk.SetAccessControl($sec); $kk.Dispose()
-        }
-        $ok = $null
-        try { $ok = Save-Again $c } finally {
-            if ($ov) { Reset-Override $ov }
-            if ($rule) { $kk = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($e.key, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, [Security.AccessControl.RegistryRights]'ReadKey, ChangePermissions'); $sec = $kk.GetAccessControl(); $null = $sec.RemoveAccessRule($rule); $kk.SetAccessControl($sec); $kk.Dispose() }
-            foreach ($k in 'WriteLedger', 'WriteLedgerRevision') { $c.PSObject.Properties.Remove($k) }
-        }
+        $null = Save-Again $c
+        $ok = Save-WithFault $e $c $fk
         $pos = Get-MarkPosition $e
         Expect ($ok -eq $false -and $pos -cin 'equal', 'behind') "${fk}: save returned $ok; anchor $pos the ledger"
         $null = Test-Status $e 'READY' -Label $fk
@@ -634,15 +639,22 @@ Case 'N11' 'another process changes the state folder while an action of this one
     }
 }
 # A child process saving the ledger once through the anchor mark, ended by
-# TerminateProcess at one point of the save (it writes <out>.reached first).
+# TerminateProcess at one point of the save (it writes <out>.reached first);
+# with -Events it stops there instead until the parent lets it go on.
 $saveWorker = Join-Path $OutDir 'save-worker.ps1'
 [IO.File]::WriteAllText($saveWorker, @'
-param([string]$Kit, [string]$Lad, [string]$Tmp, [string]$Key, [string]$Out, [string]$Point)
+param([string]$Kit, [string]$Lad, [string]$Tmp, [string]$Key, [string]$Out, [string]$Point, [string]$Events)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $Kit 'hostmon-lib.ps1'); . (Join-Path $Kit 'coordinator-lib.ps1'); . (Join-Path $Kit 'p9s-state.ps1'); . (Join-Path $Kit 'p9s-state-init.ps1')
 $script:sc = New-P9SStateContext -LocalAppData $Lad -TempPath $Tmp -AnchorKey $Key
-$script:point = $Point; $script:out = $Out
-function Stop-Here([string]$P) { if ($P -ceq $script:point) { [IO.File]::WriteAllText("$($script:out).reached", $P); [Diagnostics.Process]::GetCurrentProcess().Kill() } }
+$script:point = $Point; $script:out = $Out; $script:events = $Events
+function Stop-Here([string]$P) {
+    if ($P -cne $script:point) { return }
+    [IO.File]::WriteAllText("$($script:out).reached", $P)
+    if (-not $script:events) { [Diagnostics.Process]::GetCurrentProcess().Kill() }
+    $null = [Threading.EventWaitHandle]::OpenExisting("$($script:events)-reached").Set()
+    if (-not [Threading.EventWaitHandle]::OpenExisting("$($script:events)-go").WaitOne(120000)) { throw 'not let go' }
+}
 $dir = $script:sc.StateDir
 $ctx = [pscustomobject]@{ LedgerPath = Join-Path $dir 'acpi-validation-ledger.json'; SessionPath = Join-Path $dir 'coordinator-session.json'; StopRequestPath = Join-Path $dir 'coordinator-stop.request'
     WriteLedger = { param($p, $t) Stop-Here 'before-ledger'; Write-StateAtomic -Path $p -Text $t; Stop-Here 'ledger-written' }
@@ -673,6 +685,97 @@ Case 'N12' 'a ledger save ended by TerminateProcess before the ledger, after it,
         $null = Test-Status $x.e 'READY' -Label $x.pt
         Expect (Save-Again $x.c) "$($x.pt): the next save failed"
         Expect ((Get-MarkPosition $x.e) -ceq 'equal') "$($x.pt): after the next save the anchor is $(Get-MarkPosition $x.e) the ledger"
+    }
+}
+
+# ================================================================ the first save of a version 1 ledger
+# A migrated installation holds the earlier folder's version 1 ledger (no
+# revision field, no revision record) byte for byte, marked as revision 0;
+# its first save writes version 2. The entries, as the file holds them.
+function Get-RawEntries([string]$Path) { $j = [Text.Json.JsonDocument]::Parse([IO.File]::ReadAllText($Path)); try { $j.RootElement.GetProperty('entries').GetRawText() } finally { $j.Dispose() } }
+function Get-Schema([string]$Path) { $j = [Text.Json.JsonDocument]::Parse([IO.File]::ReadAllText($Path)); try { $j.RootElement.GetProperty('schema').GetString() } finally { $j.Dispose() } }
+$V1 = 'p9s-acpi-validation-ledger/1'; $V2 = 'p9s-acpi-validation-ledger/2'
+Case 'N14' 'the first save of a migrated version 1 ledger writes version 2 at revision 1 and moves the mark to it, the entries byte for byte; failing at any point of that save it leaves a readable ledger (version 1, or version 2 ahead of its revision record or of the mark), READY, the anchor at or behind, the entries as they were; the next save converts it' {
+    $i = 0
+    foreach ($fk in @('none') + @($saveFaults.Keys)) {
+        $i++; $e = New-Env "n14-$i"; Install-Migrated $e; $c = New-EnvCoordCtx $e
+        $p = Get-LedgerPath $e; $raw = Get-RawEntries $p
+        Expect ((Get-Schema $p) -ceq $V1 -and (Get-Mark $p).revision -eq 0 -and (Get-MarkPosition $e) -ceq 'equal' -and -not (Test-Path -LiteralPath (Get-RevisionPath $e))) "${fk}: the migrated ledger is not version 1 at revision 0 under the mark"
+        $ok = if ($fk -ceq 'none') { Save-Again $c } else { Save-WithFault $e $c $fk }
+        $lg = Read-P9SAcpiLedger $c; $pos = Get-MarkPosition $e; $sch = Get-Schema $p
+        $wantOk = $fk -ceq 'none'; $wantSchema = if ($fk -ceq 'ledger write') { $V1 } else { $V2 }
+        Expect ($ok -eq $wantOk -and $lg.ok -and $sch -ceq $wantSchema -and $pos -cin 'equal', 'behind' -and (-not $wantOk -or $pos -ceq 'equal')) "${fk}: save $ok; read $($lg.ok) $($lg.reason) $($lg.detail); $sch; anchor $pos the ledger"
+        Expect ((Get-RawEntries $p) -ceq $raw) "${fk}: the entries changed"
+        $null = Test-Status $e 'READY' -Label $fk
+        Expect (Save-Again $c) "${fk}: the next save failed"
+        Expect ((Get-Schema $p) -ceq $V2 -and (Get-MarkPosition $e) -ceq 'equal' -and (Get-RawEntries $p) -ceq $raw) "${fk}: after the next save: $(Get-Schema $p), anchor $(Get-MarkPosition $e) the ledger"
+        $null = Test-Status $e 'READY' -Label "$fk, then saved"
+    }
+}
+Case 'N15' 'the first save of a migrated version 1 ledger ended by TerminateProcess before the ledger, after it, after its revision record, after the registry write before its flush, or after the mark: READY, a readable ledger (version 1 before the ledger, version 2 at revision 1 after it), the anchor at or behind, the entries as they were; the next save from another process converts or advances it and puts the mark on it' {
+    $points = 'before-ledger', 'ledger-written', 'revision-written', 'anchor-set', 'mark-written'
+    $runs = @(foreach ($pt in $points) {
+        $e = New-Env "n15-$pt"; Install-Migrated $e; $c = New-EnvCoordCtx $e
+        $o = Join-Path $OutDir "f-$pt"; $q = { param($s) '"' + $s + '"' }
+        $al = @('-NoProfile', '-NonInteractive', '-File', (& $q $saveWorker), '-Kit', (& $q $kit), '-Lad', (& $q $e.lad), '-Tmp', (& $q $e.tmp), '-Key', (& $q $e.key), '-Out', (& $q $o), '-Point', $pt)
+        $raw = Get-RawEntries (Get-LedgerPath $e)
+        $p = Start-Process -FilePath $pw -PassThru -WindowStyle Hidden -ArgumentList $al -RedirectStandardOutput "$o.stdout" -RedirectStandardError "$o.stderr"; $null = $p.Handle
+        [pscustomobject]@{ pt = $pt; e = $e; c = $c; p = $p; out = $o; raw = $raw }
+    })
+    foreach ($x in $runs) {
+        $null = $x.p.WaitForExit(120000)
+        Expect ((Test-Path -LiteralPath "$($x.out).reached") -and -not (Test-Path -LiteralPath "$($x.out).json")) "$($x.pt): the process was not ended at its point"
+        $lp = Get-LedgerPath $x.e; $lg = Read-P9SAcpiLedger $x.c; $pos = Get-MarkPosition $x.e
+        $want = if ($x.pt -ceq 'before-ledger') { @($V1, 0) } else { @($V2, 1) }
+        Expect ($lg.ok -and (Get-Schema $lp) -ceq $want[0] -and (Get-Mark $lp).revision -eq $want[1] -and $pos -cin 'equal', 'behind') "$($x.pt): read $($lg.ok) $($lg.reason) $($lg.detail); $(Get-Schema $lp); anchor $pos the ledger"
+        Expect ((Get-RawEntries $lp) -ceq $x.raw) "$($x.pt): the entries changed"
+        $null = Test-Status $x.e 'READY' -Label $x.pt
+        Expect (Save-Again $x.c) "$($x.pt): the next save failed"
+        Expect ((Get-Schema $lp) -ceq $V2 -and (Get-MarkPosition $x.e) -ceq 'equal' -and (Get-RawEntries $lp) -ceq $x.raw) "$($x.pt): after the next save: $(Get-Schema $lp), anchor $(Get-MarkPosition $x.e) the ledger"
+    }
+}
+Case 'N16' 'after the first save of a migrated version 1 ledger, the version 1 file put back, alone or with the revision record removed (the folder as it was before that save): STATE_UNCERTAIN, the action and the emergency refused, nothing dispatched; the version 2 files put back: READY, and the action dispatches' {
+    $e = New-Env 'n16'; Install-Migrated $e; $c = New-EnvCoordCtx $e
+    $lp = Get-LedgerPath $e; $rp = Get-RevisionPath $e
+    $v1 = [IO.File]::ReadAllBytes($lp)
+    Expect (Save-Again $c) 'the first save failed'
+    $v2 = [IO.File]::ReadAllBytes($lp); $rec = [IO.File]::ReadAllBytes($rp)
+    $o = Open $c; Expect ($o.outcome -ceq 'DONE') "open: $(Why $o)"
+    foreach ($how in 'the version 1 file alone', 'the version 1 file, no revision record') {
+        [IO.File]::WriteAllBytes($lp, $v1)
+        if ($how -clike '*no revision record') { [IO.File]::Delete($rp) }
+        $want = if ($how -clike '*no revision record') { 'LEDGER:STATE_STALE' } else { 'LEDGER:ACPI_LEDGER_STALE' }
+        $null = Test-Status $e 'STATE_UNCERTAIN' @($want) -Label $how
+        $r = Act $c @{ Action = 'guest.key'; Vm = 'P9S-D12'; Key = 'Enter' }; $m = Act $c @{ Action = 'emergency.acpi-shutdown'; Vm = 'P9S-D12' }
+        Test-Refused $r 'STATE_NOT_READY:STATE_UNCERTAIN' "${how}: the action"
+        Test-Refused $m 'STATE_NOT_READY:STATE_UNCERTAIN' "${how}: the emergency"
+        Expect ($c.Calls.Count -eq 0 -and -not (Test-Path -LiteralPath $c.StopRequestPath)) "${how}: dispatched $($c.Calls.Count); stop request raised $(Test-Path -LiteralPath $c.StopRequestPath)"
+    }
+    [IO.File]::WriteAllBytes($lp, $v2); [IO.File]::WriteAllBytes($rp, $rec)
+    $null = Test-Status $e 'READY' -Label 'the version 2 files put back'
+    $r = Act $c @{ Action = 'guest.key'; Vm = 'P9S-D12'; Key = 'Enter' }
+    Expect ($r.outcome -ceq 'DISPATCHED' -and $c.Calls.Count -eq 1) "the version 2 files put back: $(Why $r)"
+}
+Case 'N17' 'while another process makes the first save of a migrated version 1 ledger, stopped after the ledger, after its revision record, after the registry write or after the mark, this process reads READY and a readable ledger and opens a session; the save then ends with the mark on the ledger' {
+    $points = 'ledger-written', 'revision-written', 'anchor-set', 'mark-written'
+    $runs = @(foreach ($pt in $points) {
+        $e = New-Env "n17-$pt"; Install-Migrated $e; $c = New-EnvCoordCtx $e; $ev = New-Events "n17-$pt"
+        $o = Join-Path $OutDir "h-$pt"; $q = { param($s) '"' + $s + '"' }
+        $al = @('-NoProfile', '-NonInteractive', '-File', (& $q $saveWorker), '-Kit', (& $q $kit), '-Lad', (& $q $e.lad), '-Tmp', (& $q $e.tmp), '-Key', (& $q $e.key), '-Out', (& $q $o), '-Point', $pt, '-Events', (& $q $ev.name))
+        $p = Start-Process -FilePath $pw -PassThru -WindowStyle Hidden -ArgumentList $al -RedirectStandardOutput "$o.stdout" -RedirectStandardError "$o.stderr"; $null = $p.Handle
+        [pscustomobject]@{ pt = $pt; e = $e; c = $c; ev = $ev; w = [pscustomobject]@{ p = $p; out = $o } }
+    })
+    foreach ($x in $runs) {
+        if (-not (Wait-Held $x.ev $x.w)) { Expect $false "$($x.pt): not held: $(Get-WorkerErr $x.w)"; continue }
+        $st = Get-Status $x.e; $lg = Read-P9SAcpiLedger $x.c; $o = Open $x.c
+        Expect ($st.status -ceq 'READY' -and $lg.ok -and (Get-Schema (Get-LedgerPath $x.e)) -ceq $V2 -and $o.outcome -ceq 'DONE') "$($x.pt): status $($st.status) [$(@($st.reasons) -join ',')]; read $($lg.ok) $($lg.reason) $($lg.detail); open $(Why $o)"
+        $null = $x.ev.go.Set()
+    }
+    foreach ($x in $runs) {
+        $null = $x.w.p.WaitForExit(120000)
+        $j = Get-WorkerResult $x.w
+        Expect ($j -and $j.saved -eq $true -and (Get-MarkPosition $x.e) -ceq 'equal' -and -not (Get-WorkerErr $x.w)) "$($x.pt): saved $(if ($j) { $j.saved } else { 'no result' }); anchor $(Get-MarkPosition $x.e) the ledger; errors: $(Get-WorkerErr $x.w)"
+        $null = Test-Status $x.e 'READY' -Label "$($x.pt), after the save"
     }
 }
 

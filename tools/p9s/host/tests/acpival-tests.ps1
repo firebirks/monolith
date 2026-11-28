@@ -1357,15 +1357,39 @@ function Sent([string]$Target = 'P9S-D12', $Mon = $ELIG) {
 function LText($c) { if (Test-Path -LiteralPath $c.LedgerPath) { [IO.File]::ReadAllText($c.LedgerPath) } else { $null } }
 # the ledger and its revision record by digest: what no refusal may change
 function LFiles($c) { (@($c.LedgerPath, (Get-P9SAcpiLedgerRevisionPath $c)) | ForEach-Object { if (Test-Path -LiteralPath $_) { (Get-FileHash -LiteralPath $_).Hash } else { 'absent' } }) -join ',' }
+# a ledger document written over the ledger with a revision record that
+# matches it (an edit of both files, or a later version's save): only what
+# the document holds can make it unreadable
+function Set-LedgerDoc($c, $Doc) {
+    $t = $Doc | ConvertTo-Json -Depth 8
+    Write-StateAtomic -Path $c.LedgerPath -Text $t
+    Write-StateAtomic -Path (Get-P9SAcpiLedgerRevisionPath $c) -Text ([ordered]@{ schema = 'p9s-acpi-validation-ledger-revision/1'; revision = [long]$Doc.revision; sha256 = (Get-P9STextSha256 $t); utc = [DateTime]::UtcNow.ToString('o') } | ConvertTo-Json)
+    $t
+}
+# an emergency request as the integration of the emergency path is to write it
+function New-TestEmergencyRequest([string]$Id = 'emergency-20261128T000000000Z-0000abcd', [string]$Vm = 'P9S-D12', [switch]$Closed) {
+    [ordered]@{ id = $Id; target_vm = $Vm; session_id = $null; requested_utc = '2026-11-28T00:00:00.0000000Z'; phase = $(if ($Closed) { 'OFF_OBSERVED' } else { 'REQUESTING' })
+        closed_utc = $(if ($Closed) { '2026-11-28T00:05:00.0000000Z' } else { $null }); closed_by = $(if ($Closed) { 'session.close' } else { $null }); events = @() }
+}
 # the accidents a ledger can meet
 function Break-Ledger($c, [string]$How) {
     $t = LText $c
+    $d = if ($t) { $t | ConvertFrom-Json -AsHashtable } else { $null }
     switch ($How) {
         'missing' { Remove-Item -LiteralPath $c.LedgerPath }
         'empty' { [IO.File]::WriteAllText($c.LedgerPath, '') }
         'truncated' { [IO.File]::WriteAllText($c.LedgerPath, $t.Substring(0, [int]($t.Length / 2))) }
         'notjson' { [IO.File]::WriteAllText($c.LedgerPath, "`0`0`0 not a ledger") }
-        'schema' { [IO.File]::WriteAllText($c.LedgerPath, $t.Replace('p9s-acpi-validation-ledger/1', 'p9s-acpi-validation-ledger/2')) }
+        'schema' { [IO.File]::WriteAllText($c.LedgerPath, $t.Replace('p9s-acpi-validation-ledger/2', 'p9s-acpi-validation-ledger/9')) }
+        'emergency-missing' { $d.Remove('emergency'); $null = Set-LedgerDoc $c $d }
+        'emergency-null' { $d.emergency = $null; $null = Set-LedgerDoc $c $d }
+        'emergency-object' { $d.emergency = New-TestEmergencyRequest; $null = Set-LedgerDoc $c $d }
+        'request-text' { $d.emergency = @('emergency-20261128T000000000Z-0000abcd'); $null = Set-LedgerDoc $c $d }
+        'request-without-id' { $q = New-TestEmergencyRequest; $q.Remove('id'); $d.emergency = @($q); $null = Set-LedgerDoc $c $d }
+        'request-id-number' { $q = New-TestEmergencyRequest; $q.id = 7; $d.emergency = @($q); $null = Set-LedgerDoc $c $d }
+        'request-without-vm' { $q = New-TestEmergencyRequest; $q.Remove('target_vm'); $d.emergency = @($q); $null = Set-LedgerDoc $c $d }
+        'request-duplicated-id' { $d.emergency = @((New-TestEmergencyRequest), (New-TestEmergencyRequest -Vm 'P9S-U24')); $null = Set-LedgerDoc $c $d }
+        'version1-with-list' { $d.schema = 'p9s-acpi-validation-ledger/1'; $d.emergency = @(); $null = Set-LedgerDoc $c $d }
         default { throw "unknown damage $How" }
     }
 }
@@ -1968,6 +1992,191 @@ Case 'I06' 'session.close decides and removes under the coordinator lock: an eme
     $d2.Prov.onAcpi = { $probe.rec = (Read-P9SStopRequestState $d2).doc.acpi.Contains('P9S-U24') }.GetNewClosure()
     $m3 = Emerg $d2 'P9S-U24'; $cl4 = Act $d2 @{ Action = 'session.close' }; $m4 = Emerg $d2 'P9S-U24'
     Expect ($m3.dispatched -eq 1 -and $probe.rec -and $cl4.outcome -eq 'REFUSED' -and (Has $m4 'ACPI_ALREADY_REQUESTED') -and (Count $d2 'vm.acpi') -eq 1) "after the close: $(Why $m3) recorded first $($probe.rec) / close $(Why $cl4) / $(Why $m4)"
+}
+
+# ---- version 2 of the ledger: version 1 read as it is, every save writes version 2 -------------
+# The ledger as the Debian session left it: version 1, no revision field,
+# no revision record, written by the toolkit of 2f4c609 (Windows line
+# ends). The values are synthetic, from a mock validation run by that
+# toolkit; the structure is that of the laboratory's ledger: the same root
+# fields, the same entry fields in the same order, the same nine events.
+$debianV1 = @'
+{
+  "schema": "p9s-acpi-validation-ledger/1",
+  "entries": [
+    {
+      "authorization_id": "acpiauth-20261120-00010001",
+      "authorization_sha256": "c72714d7a01d171daf2a8963170b661ff36784172e22f1272dc7a0991c4c3746",
+      "session_id": "ses-20261123T083604229Z-24952",
+      "target_vm": "P9S-D12",
+      "monitor_run_id": "run-A",
+      "opened_utc": "2026-11-23T08:36:04.2339828Z",
+      "valid_from_utc": "2026-11-23T08:26:03Z",
+      "expires_utc": "2026-11-23T10:36:03Z",
+      "startups_used": 1,
+      "acpi_used": 1,
+      "acpi_source": "validation",
+      "phase": "OFF_CONFIRMED",
+      "deadline_utc": "2026-11-23T08:39:05.097931Z",
+      "integrity": {
+        "utc": "2026-11-23T08:36:05.3898346Z",
+        "reference": "P9S-D12-reference.txt",
+        "differing": 0,
+        "keys": []
+      },
+      "outcome": "VALIDATED",
+      "finalized_utc": "2026-11-23T08:36:05.4043441Z",
+      "events": [
+        {
+          "utc": "2026-11-23T08:36:04.2381509Z",
+          "what": "opened",
+          "detail": "monitor run run-A; commit 50 %; available 16000 MB"
+        },
+        {
+          "utc": "2026-11-23T08:36:04.3318893Z",
+          "what": "start-dispatching",
+          "detail": "observed off at 2026-11-23T08:36:04.326Z"
+        },
+        {
+          "utc": "2026-11-23T08:36:04.3485807Z",
+          "what": "started",
+          "detail": "VBoxManage startvm completed"
+        },
+        {
+          "utc": "2026-11-23T08:36:05.0781293Z",
+          "what": "observed",
+          "detail": "30 of 30 s"
+        },
+        {
+          "utc": "2026-11-23T08:36:05.0992375Z",
+          "what": "acpi-dispatching",
+          "detail": "observed running at 2026-11-23T08:36:05.093Z; deadline 180 s"
+        },
+        {
+          "utc": "2026-11-23T08:36:05.1079904Z",
+          "what": "acpi-sent",
+          "detail": "VBoxManage controlvm acpipowerbutton completed"
+        },
+        {
+          "utc": "2026-11-23T08:36:05.3543142Z",
+          "what": "acpi-watch",
+          "detail": "OFF after 10 s, 3 queries; phase OFF_CONFIRMED"
+        },
+        {
+          "utc": "2026-11-23T08:36:05.3903996Z",
+          "what": "integrity",
+          "detail": "0 differing keys"
+        },
+        {
+          "utc": "2026-11-23T08:36:05.4055319Z",
+          "what": "finalized",
+          "detail": "VALIDATED; final observation off"
+        }
+      ]
+    }
+  ]
+}
+'@.Replace("`r`n", "`n").Replace("`n", "`r`n")
+$debianAuthId = 'acpiauth-20261120-00010001'
+function Write-DebianV1($c) { [IO.File]::WriteAllText($c.LedgerPath, $debianV1, [Text.UTF8Encoding]::new($false)) }
+# the text of one entry exactly as the file holds it (no date parsing)
+function RawEntry([string]$Text, [int]$I) { $j = [Text.Json.JsonDocument]::Parse($Text); try { @($j.RootElement.GetProperty('entries').EnumerateArray())[$I].GetRawText() } finally { $j.Dispose() } }
+function RootNames([string]$Text) { $j = [Text.Json.JsonDocument]::Parse($Text); try { @($j.RootElement.EnumerateObject() | ForEach-Object Name) -join ',' } finally { $j.Dispose() } }
+# the ledger written back as version 1 at its revision, with a revision
+# record that matches it: what a save of the toolkit before version 2 left
+function Set-Version1($c) {
+    $d = LText $c | ConvertFrom-Json -AsHashtable
+    $d.schema = 'p9s-acpi-validation-ledger/1'; $d.Remove('emergency')
+    Set-LedgerDoc $c $d
+}
+$v2Damage = [ordered]@{
+    'emergency-missing' = 'emergency list'; 'emergency-null' = 'emergency list'; 'emergency-object' = 'emergency list'
+    'request-text' = 'emergency request without its id'; 'request-without-id' = 'emergency request without its id'; 'request-id-number' = 'emergency request without its id'
+    'request-without-vm' = 'emergency request without its VM'; 'request-duplicated-id' = 'duplicated emergency id'; 'version1-with-list' = 'emergency list in version 1'
+}
+Case 'L34' 'a version 2 ledger whose emergency list is missing, null or not a list, or holds a request without its id or its VM or two requests of one id, and a version 1 ledger with an emergency list, are unreadable: no request by either path, nothing rewritten' {
+    foreach ($k in $v2Damage.Keys) { Test-BrokenLedger $k 'ACPI_LEDGER_UNREADABLE' $v2Damage[$k] }
+}
+Case 'L35' 'the Debian ledger as it was left (version 1, no revision, no revision record) is read as it is; its first save, by a new validation, writes version 2 at revision 1 with an empty emergency list and its revision record and keeps the Debian entry byte for byte; the Debian authorization stays used, its budgets stay spent; no cut of a version 2 file is ever read' {
+    $c = New-VCtx; $c.Prov.offAfter = 1
+    Write-DebianV1 $c
+    $l0 = Read-P9SAcpiLedger $c
+    Expect ($l0.ok -and $l0.detail -ceq 'revision 0' -and [string]$l0.doc.schema -ceq 'p9s-acpi-validation-ledger/1' -and -not $l0.doc.Contains('emergency') -and -not (Test-Path -LiteralPath (Get-P9SAcpiLedgerRevisionPath $c))) "read: $($l0.ok) $($l0.reason) $($l0.detail)"
+    $deb = New-Auth -Set @{ authorization_id = $debianAuthId }
+    $r1 = AOpen $c $deb
+    Expect ($r1.outcome -eq 'REFUSED' -and (Has $r1 'AUTHORIZATION_ALREADY_USED') -and (LText $c) -ceq $debianV1) "the Debian authorization before the first save: $(Why $r1)"
+    $au = New-Auth -Target 'P9S-U24'
+    $o = AOpen $c $au
+    $t1 = LText $c; $l1 = Read-P9SAcpiLedger $c; $rv = Read-P9SAcpiLedgerRevision $c
+    Expect ($o.outcome -eq 'DONE' -and $l1.ok -and $l1.detail -ceq 'revision 1' -and [string]$l1.doc.schema -ceq 'p9s-acpi-validation-ledger/2' -and $l1.doc.Contains('emergency') -and @($l1.doc.emergency).Count -eq 0) "first save: $(Why $o); read $($l1.ok) $($l1.reason) $($l1.detail) $($l1.doc.schema)"
+    Expect ((RootNames $t1) -ceq 'schema,entries,emergency,revision' -and $t1 -cmatch '"emergency": \[\]') "root fields after the first save: $(RootNames $t1)"
+    Expect ($rv.ok -and $rv.revision -eq 1 -and $rv.sha256 -ceq (Get-P9STextSha256 $t1)) "revision record: $($rv.ok) $($rv.revision)"
+    Expect ((RawEntry $t1 0) -ceq (RawEntry $debianV1 0)) 'the first save changed the text of the Debian entry'
+    $de = Get-P9SAcpiEntry $l1.doc $debianAuthId
+    Expect (@($l1.doc.entries).Count -eq 2 -and $de.startups_used -eq 1 -and $de.acpi_used -eq 1 -and [string]$de.phase -ceq 'OFF_CONFIRMED' -and [string]$de.outcome -ceq 'VALIDATED' -and @($de.events).Count -eq 9) "the Debian entry after the first save: $($de.startups_used)/$($de.acpi_used) $($de.phase) $($de.outcome)"
+    $r2 = AOpen $c (New-Auth -Set @{ authorization_id = $debianAuthId })
+    Expect ($r2.outcome -eq 'REFUSED' -and (Has $r2 'AUTHORIZATION_ALREADY_USED')) "the Debian authorization after the first save: $(Why $r2)"
+    $null = AStart $c; $null = AShut $c; $f = AFinal $c
+    $t2 = LText $c
+    Expect ($f.outcome -eq 'DONE' -and (RawEntry $t2 0) -ceq (RawEntry $debianV1 0) -and (Read-P9SAcpiLedger $c).detail -match '^revision [2-9]') "the later saves: $(Why $f); Debian entry kept: $((RawEntry $t2 0) -ceq (RawEntry $debianV1 0))"
+    # a write cut short leaves a prefix of the file: never read, never empty
+    $bad = @(for ($n = 1; $n -lt $t2.Length; $n += 61) {
+        [IO.File]::WriteAllText($c.LedgerPath, $t2.Substring(0, $n))
+        $x = Read-P9SAcpiLedger $c
+        if ($x.ok -or $x.reason -cne 'ACPI_LEDGER_UNREADABLE') { "$n $($x.ok) $($x.reason)" }
+    })
+    Expect ($bad.Count -eq 0) "cuts read as a ledger: $($bad -join '; ')"
+}
+Case 'L36' 'a version 1 ledger with its revision and revision record, as a save before version 2 left it, is read as it is; the next save writes version 2 at the next revision and keeps the other entries byte for byte; the version 1 file put back afterwards is ACPI_LEDGER_STALE: no second start, no request by either path, no new validation' {
+    $c = New-VCtx; $null = Finished-Debian $c
+    $au = New-Auth -Target 'P9S-U24'; $o = AOpen $c $au
+    $t1 = Set-Version1 $c; $n = [long]($t1 | ConvertFrom-Json -AsHashtable).revision
+    $l1 = Read-P9SAcpiLedger $c
+    Expect ($o.outcome -eq 'DONE' -and $l1.ok -and $l1.detail -ceq "revision $n" -and [string]$l1.doc.schema -ceq 'p9s-acpi-validation-ledger/1') "version 1 at revision ${n}: $($l1.ok) $($l1.reason) $($l1.detail)"
+    $s = AStart $c
+    $t2 = LText $c; $l2 = Read-P9SAcpiLedger $c; $rv = Read-P9SAcpiLedgerRevision $c
+    Expect ($s.outcome -eq 'DISPATCHED' -and $l2.ok -and [string]$l2.doc.schema -ceq 'p9s-acpi-validation-ledger/2' -and [long]$l2.doc.revision -ge $n + 1 -and $rv.revision -eq [long]$l2.doc.revision) "the next save: $(Why $s); $($l2.detail) $($l2.doc.schema); record $($rv.revision)"
+    Expect ((RawEntry $t2 0) -ceq (RawEntry $t1 0) -and (Entry $c $au).startups_used -eq 1) "the Debian entry changed, or the start was not spent"
+    # the version 1 file put back alone: older than its revision record
+    [IO.File]::WriteAllText($c.LedgerPath, $t1, [Text.UTF8Encoding]::new($false))
+    $f0 = LFiles $c; $c.VmTable['P9S-U24'] = 'running'
+    $l3 = Read-P9SAcpiLedger $c
+    $y = @((AStart $c), (AShut $c), (Emerg $c 'P9S-U24'), (AOpen $c (New-Auth -Target 'P9S-D12')))
+    Expect (-not $l3.ok -and $l3.reason -ceq 'ACPI_LEDGER_STALE') "the version 1 file put back: $($l3.ok) $($l3.reason) ($($l3.detail))"
+    foreach ($x in $y) { Expect ($x.outcome -eq 'REFUSED' -and (Has $x 'ACPI_LEDGER_STALE')) "$($x.action) on the version 1 file: $(Why $x)" }
+    Expect ((Count $c 'vm.start') -eq 2 -and (Count $c 'vm.acpi') -eq 1 -and (LFiles $c) -eq $f0) "after: $(Kinds $c); files changed: $((LFiles $c) -ne $f0)"
+}
+Case 'L37' 'a version 2 ledger that records emergency requests, open or closed (a later version, or an edit with its revision record): unreadable here; the emergency sends nothing to the running VM, no validation and no test session opens, emergency.status answers, the files stay as they are' {
+    foreach ($closed in $false, $true) {
+        $tag = if ($closed) { 'closed' } else { 'open' }
+        $c = New-VCtx; $null = Finished-Debian $c; $c.Prov.mon = $READYAPP
+        $d = Ledger $c; $d.emergency = @(New-TestEmergencyRequest -Closed:$closed); $null = Set-LedgerDoc $c $d
+        $c.VmTable['P9S-D12'] = 'running'
+        $f0 = LFiles $c
+        $l = Read-P9SAcpiLedger $c
+        Expect (-not $l.ok -and $l.reason -ceq 'ACPI_LEDGER_UNREADABLE' -and $l.detail -ceq 'emergency requests recorded: 1; this version reads none') "${tag}: read $($l.ok) $($l.reason) ($($l.detail))"
+        $m = Emerg $c 'P9S-D12'
+        Expect ($m.outcome -eq 'REFUSED' -and (Has $m 'ACPI_LEDGER_UNREADABLE') -and (Has $m 'SHUTDOWN_HISTORY_UNCERTAIN') -and $m.dispatched -eq 0) "${tag}: emergency $(Why $m)"
+        $op = AOpen $c (New-Auth -Target 'P9S-U24'); $so = Act $c @{ Action = 'session.open'; Kind = 'Test' }; $es = Act $c @{ Action = 'emergency.status' }
+        Expect ($op.outcome -eq 'REFUSED' -and (Has $op 'ACPI_LEDGER_UNREADABLE') -and $so.outcome -eq 'REFUSED' -and (Has $so 'ACPI_LEDGER_UNREADABLE')) "${tag}: open $(Why $op) / session $(Why $so)"
+        Expect ($es.outcome -ceq 'DONE' -and (Count $c 'vm.acpi') -eq 1 -and (LFiles $c) -eq $f0) "${tag}: status $(Why $es); $(Kinds $c); files changed: $((LFiles $c) -ne $f0)"
+    }
+}
+Case 'L38' 'two processes race for the first save of a version 1 ledger (the one start of its validation): exactly one dispatch, the ledger version 2 with the start spent once and the other entries as they were' {
+    $c = New-VCtx -RealClock; Write-DebianV1 $c; $a = New-Auth -Real
+    $o = AOpen $c $a
+    $t1 = Set-Version1 $c; $n = [long]($t1 | ConvertFrom-Json -AsHashtable).revision
+    $go = New-Event "Global\P9S-TEST-$run-l38-go"; $r1 = New-Event "Global\P9S-TEST-$run-l38-r1"; $r2 = New-Event "Global\P9S-TEST-$run-l38-r2"
+    $vms = @{ 'P9S-D12' = 'off'; 'P9S-U24' = 'off' }
+    $w1 = Start-AWorker $c @{ Action = 'acpi.start' } $vms -DispatchMs 800 -Go "Global\P9S-TEST-$run-l38-go" -Ready "Global\P9S-TEST-$run-l38-r1"
+    $w2 = Start-AWorker $c @{ Action = 'acpi.start' } $vms -DispatchMs 800 -Go "Global\P9S-TEST-$run-l38-go" -Ready "Global\P9S-TEST-$run-l38-r2"
+    Expect ($o.outcome -eq 'DONE' -and $r1.WaitOne(60000) -and $r2.WaitOne(60000)) "open $(Why $o), or workers not ready"
+    $null = $go.Set()
+    $outs = @((Wait-AWorker $w1), (Wait-AWorker $w2))
+    $t2 = LText $c; $l = Read-P9SAcpiLedger $c
+    Expect (@(DispatchLog $c | Where-Object { $_ -like 'vm.start *' }).Count -eq 1) "dispatches: $(@(DispatchLog $c) -join '; ')"
+    Expect (@($outs | Where-Object { $_.outcome -eq 'DISPATCHED' }).Count -eq 1 -and @($outs | Where-Object { $_.outcome -eq 'REFUSED' -and @($_.reasons) -contains 'ACPI_STARTUP_BUDGET_EXHAUSTED' }).Count -eq 1) "outcomes: $(@($outs | ForEach-Object { "$($_.outcome) $(@($_.reasons) -join ',')" }) -join ' / ')"
+    Expect ($l.ok -and [string]$l.doc.schema -ceq 'p9s-acpi-validation-ledger/2' -and [long]$l.doc.revision -gt $n -and (Entry $c $a).startups_used -eq 1 -and (RawEntry $t2 0) -ceq (RawEntry $t1 0)) "ledger after the race: $($l.ok) $($l.detail) $($l.doc.schema); start $((Entry $c $a).startups_used)"
 }
 
 # ---- low memory: no new workload, observation and recovery stay available ---------------------

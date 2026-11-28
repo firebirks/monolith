@@ -68,7 +68,7 @@ does not touch Tor, Monolith or its profiles.
 | `tests/stagec-tests.ps1` | Configuration, credentials, ACPI shutdown, calibration, publication checks |
 | `tests/vbox-tests.ps1` | The VirtualBox layer: serialization, timeouts, crashes, recovery, coordinator use |
 | `tests/decouple-tests.ps1` | The monitor without VirtualBox; the VM-state observer |
-| `tests/acpival-tests.ps1` | The restricted ACPI validation: authorization, targets, budgets, recovery, races, damaged ledgers, low memory |
+| `tests/acpival-tests.ps1` | The restricted ACPI validation: authorization, targets, budgets, recovery, races, damaged ledgers, the two ledger versions, low memory |
 | `tests/persist-tests.ps1` | The state status: the 17 statuses and their order, access errors, junctions, hard links, ACLs, no side effects; `state.init` in process: refusals, supersede, the VMs, the clock, the authorization rule |
 | `tests/setup-tests.ps1` | `state.init` in separate processes: every step as a crash point, the races |
 | `tests/migrate-tests.ps1` | `state.migrate` in process: the laboratory shape, every shape it refuses, the readers and the audit witness, locks, VMs, free space, resume and restart, writers at a given step |
@@ -555,6 +555,26 @@ revision with other content, or an unreadable record, is
 guards against accidents (a failed or partial write, a deleted file, a
 restored backup), not against someone who edits both files under the
 same Windows account.
+
+The ledger has two versions. Version 2 (`p9s-acpi-validation-ledger/2`)
+is version 1 plus `emergency`, the list that is to hold the ACPI requests
+of the emergency path, each with its id and its target VM, the ids
+unique. Version 1, the Debian session's among them, is read as it is,
+with or without a revision; every save writes version 2. The first save
+of a version 1 ledger keeps each entry byte for byte, keeps the revision
+count (the next revision, or 1 when there was none) and adds an empty
+`emergency` list; it is an ordinary save, with its revision record and,
+in an installed folder, the anchor mark last. Nothing converts a ledger
+on its own: a version 1 ledger stays version 1 until a validation step
+or an emergency writes the ledger anyway. This version records no
+emergency request and reads none. A version 2 ledger whose `emergency`
+list is missing or not a list, holds a request without its id or its VM
+or two requests of one id, a version 1 ledger with an `emergency` list,
+and a version 2 ledger that records any emergency request at all (only a
+later version or an edit writes one) are `ACPI_LEDGER_UNREADABLE`: a
+history the toolkit cannot interpret is not an unused budget. Recording
+the emergency requests in the ledger, and reading them, is a later step;
+until then the stop request alone records them, as before.
 
 | Phase | Meaning | What is possible next |
 | --- | --- | --- |
@@ -1086,6 +1106,26 @@ by this version alone:
 The cutover therefore also needs every earlier kit removed from the host
 and no earlier version running; nothing in this version can enforce that.
 
+Earlier versions and a version 2 ledger. Every earlier version knows only
+version 1 of the ledger and reads a version 2 ledger as unreadable
+(`ACPI_LEDGER_UNREADABLE`), so it opens no validation and no session and
+writes no ledger. From `b0e8876` an unreadable ledger also refuses every
+ACPI request, the emergency's included, and a version of the persistent
+state folder (from `d22bc96`) reports such a folder as `STATE_UNCERTAIN`
+and refuses everything but the observe actions. Going back to one of
+those kits after the first version 2 save therefore stops the validation
+and test actions until this version or a later one runs again; it never
+gives a budget back. The three versions before `b0e8876` (`f574cfd`,
+`2f4c609`, `67c62cc`) take an unreadable ledger for one that records no
+validation request: started with `-StatePath` on the persistent state
+folder while a validation is unresolved, their emergency could send a
+second request. Their default folder is the earlier one, which the
+tombstone closes; it is one more reason for the condition above (every
+earlier kit removed from the host). Putting the version 1 file back is a
+restored copy: older than its revision record (`ACPI_LEDGER_STALE`), or,
+with the record removed too, older than the anchor mark
+(`STATE_UNCERTAIN`).
+
 ## Calibration (preparation only)
 
 A calibration measures the host with both VMs and both Tor environments
@@ -1207,7 +1247,10 @@ save, faults injected at each point of a save (a registry ACL that
 refuses the write among them) and child processes ended at each point
 (TerminateProcess), the state folder changed under an action in process
 and from another process ordered by named events, `state.reanchor`, the
-earlier folder after a migration, STOP and ABORT across a restart. The
+earlier folder after a migration, STOP and ABORT across a restart, and
+the first save of a migrated version 1 ledger: the same faults and
+points, the version 1 file put back afterwards, and this process reading
+while another one is stopped inside that save. The
 gate itself is tested status by status in the `coordinator` and
 `acpival` suites. Cases P62 and P63 run `state.status` and
 `state.init -DryRun`, Q63 `state.migrate -DryRun`, and N13 the
@@ -1277,3 +1320,6 @@ VirtualBox layer's records), the key `HKCU\Software\Monolith-P9S`,
 `%TEMP%\p9s-hostmon` of earlier versions and this folder's
 `p9s-local.json`; reverting the commit that added the folder removes the
 rest. Deleting the state also deletes the record of every budget spent.
+An earlier kit cannot read a ledger that this version has saved (version
+2, above): it refuses the validation and test actions; the kits before
+`b0e8876` do not count a validation's request on such a ledger.

@@ -1408,6 +1408,31 @@ around the tombstone 50 times each. The toolkit's 432 declared tests run
 in every shard and its 242 targeted faults across the three. Nothing ran
 live, and no action ran on the laboratory's state.
 
+The ledger now has a version 2, the format of R13's ledger change and
+nothing more: version 1 plus `emergency`, the list that is to hold the
+ACPI requests of the emergency path. Version 1, the Debian session's
+ledger among them, is read as it is, and every save writes version 2; the
+first save keeps each entry byte for byte and the revision count, and is
+an ordinary save, with its revision record and the anchor mark last.
+Nothing writes an emergency request yet and nothing reads one: a ledger
+that holds one, or whose list is malformed, is unreadable, so that a
+history this version cannot interpret never counts as an unused budget.
+The emergency path is unchanged and still records its requests in the
+stop request alone, so R13 stays open. The first save was faulted at each
+of its steps, ended at each of its points by TerminateProcess, read while
+another process was stopped inside it, raced by two processes and rolled
+back, each multiprocess case 50 times. The real code of the thirteen
+earlier versions from `f574cfd`, run against a ledger this version saved,
+reads it as unreadable; from `b0e8876` that refuses every ACPI request,
+and `d22bc96` reports the folder as `STATE_UNCERTAIN`. The three versions
+before `b0e8876` count no validation request on a ledger they cannot
+read, so on that folder their emergency could send a second request while
+a validation is unresolved; their default folder is closed by the
+tombstone, and they are among the kits to remove before the cutover. The
+toolkit's 441 declared tests run in every shard and its 257 targeted
+faults across the three. Nothing ran live, and no action ran on the
+laboratory's state.
+
 What remains unverified: the toolkit has started and shut down only
 `P9S-D12`, once; the Ubuntu guest's answer to the power button is not
 known; no calibration with both VMs has run, no paging value is
@@ -1423,8 +1448,9 @@ sudo password.
 - A calibration with both VMs running, separately authorized, and the
   owner's approval of the paging values that follow from it.
 - The laboratory's cutover, separately authorized: every earlier kit
-  removed from the host (the kits of 2026-11-19 on D: included) and none
-  running; VMs off; `state.migrate -DryRun` on the real folder, the owner
+  removed from the host (the kits of 2026-11-19 on D: included, and any
+  copy of `f574cfd` to `67c62cc`, whose emergency counts no validation
+  request on a ledger it cannot read) and none running; VMs off; `state.migrate -DryRun` on the real folder, the owner
   reads the manifest, then `state.migrate`, then `state.status`; from then
   on only this version. An earlier version that runs after it, on an
   emptied `%TEMP%` or with `-StatePath`, has a budget of its own that the

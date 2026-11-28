@@ -280,7 +280,9 @@ function Test-P9SAcpiValidationState {
 #     ACPI_LEDGER_MISSING;
 #   - unreadable (locked, empty, truncated, not JSON, a duplicated name,
 #     another schema, an entry without its id, a duplicated id, a budget
-#     count that is not a whole number >= 0): ACPI_LEDGER_UNREADABLE;
+#     count that is not a whole number >= 0, a malformed list of emergency
+#     requests, or any emergency request at all, see below):
+#     ACPI_LEDGER_UNREADABLE;
 #   - older than its revision record (a restored copy): ACPI_LEDGER_STALE;
 #     the same revision with other content, or an unreadable revision
 #     record: ACPI_LEDGER_INCONSISTENT.
@@ -292,13 +294,31 @@ function Test-P9SAcpiValidationState {
 # until its next save. This guards against accidents (a failed or partial
 # write, a deleted file, a restored backup), not against someone who edits
 # both files under the same Windows account.
-function New-P9SAcpiLedger { [ordered]@{ schema = 'p9s-acpi-validation-ledger/1'; revision = 0; entries = @() } }
+# Version 2 is version 1 plus "emergency", the list that is to hold the
+# ACPI requests of the emergency path (each with its id and its target VM,
+# the ids unique). Version 1 is read as it is; every save writes version 2
+# and keeps the entries as they are. This version records no emergency
+# request and reads none: a ledger that holds one was written by a later
+# version or edited, and a history the toolkit cannot interpret is not an
+# unused budget, so that ledger is unreadable here. Earlier versions of the
+# toolkit know only version 1 and refuse a version 2 ledger as unreadable.
+function Get-P9SAcpiLedgerSchemas { 'p9s-acpi-validation-ledger/1', 'p9s-acpi-validation-ledger/2' }
+function New-P9SAcpiLedger { [ordered]@{ schema = 'p9s-acpi-validation-ledger/2'; revision = 0; entries = @(); emergency = @() } }
 function Get-P9SAcpiLedgerRevisionPath($Ctx) { $p = Get-Prop $Ctx 'LedgerPath'; if ($p) { [IO.Path]::ChangeExtension([string]$p, '.revision.json') } else { $null } }
 function Get-P9STextSha256([string]$Text) { [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.UTF8Encoding]::new($false).GetBytes($Text))).ToLowerInvariant() }
 function Test-P9SAcpiCount($v) { ($v -is [int] -or $v -is [long]) -and $v -ge 0 }
 # The structure every ledger must have: $null, or what is wrong with it.
 function Test-P9SAcpiLedgerDoc($D) {
-    if ($D -isnot [System.Collections.IDictionary] -or [string]$D.schema -cne 'p9s-acpi-validation-ledger/1' -or $null -eq $D.entries) { return 'schema' }
+    if ($D -isnot [System.Collections.IDictionary] -or [string]$D.schema -cnotin (Get-P9SAcpiLedgerSchemas) -or $null -eq $D.entries) { return 'schema' }
+    if ([string]$D.schema -ceq 'p9s-acpi-validation-ledger/2') {
+        if (-not $D.Contains('emergency') -or $D.emergency -isnot [System.Collections.IList]) { return 'emergency list' }
+        $qids = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($q in @($D.emergency)) {
+            if ($q -isnot [System.Collections.IDictionary] -or $q.id -isnot [string] -or -not $q.id) { return 'emergency request without its id' }
+            if ($q.target_vm -isnot [string] -or -not $q.target_vm) { return 'emergency request without its VM' }
+            if (-not $qids.Add($q.id)) { return 'duplicated emergency id' }
+        }
+    } elseif ($D.Contains('emergency')) { return 'emergency list in version 1' }
     if ($D.Contains('revision') -and -not (Test-P9SAcpiCount $D.revision)) { return 'revision' }
     $ids = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($e in @($D.entries)) {
@@ -347,6 +367,7 @@ function Read-P9SAcpiLedger($Ctx) {
     if (@(Get-P9SJsonDuplicateNames $r.text).Count) { return (& $no 'ACPI_LEDGER_UNREADABLE' 'duplicated name') }
     $bad = Test-P9SAcpiLedgerDoc $d
     if ($bad) { return (& $no 'ACPI_LEDGER_UNREADABLE' $bad) }
+    if ([string]$d.schema -ceq 'p9s-acpi-validation-ledger/2' -and @($d.emergency).Count) { return (& $no 'ACPI_LEDGER_UNREADABLE' "emergency requests recorded: $(@($d.emergency).Count); this version reads none") }
     $n = if ($d.Contains('revision')) { [long]$d.revision } else { 0L }
     if ($rev.present) {
         if ($n -lt $rev.revision) { return (& $no 'ACPI_LEDGER_STALE' "revision $n, revision record $($rev.revision)") }
@@ -361,6 +382,10 @@ function Read-P9SAcpiLedger($Ctx) {
 # was written).
 function Save-P9SAcpiLedger($Ctx, $Doc) {
     try {
+        # always version 2: a version 1 ledger keeps its entries and its
+        # revision count, and gains an empty list of emergency requests
+        $Doc.schema = 'p9s-acpi-validation-ledger/2'
+        if (-not $Doc.Contains('emergency')) { $Doc.emergency = @() }
         $Doc.revision = $(if ($Doc.Contains('revision')) { [long]$Doc.revision } else { 0L }) + 1
         $text = $Doc | ConvertTo-Json -Depth 8
         $chk = $null; try { $chk = $text | ConvertFrom-Json -AsHashtable -ErrorAction Stop } catch {}

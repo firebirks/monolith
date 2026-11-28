@@ -1,7 +1,7 @@
 {
   "schema": "p9s-mutants/1",
   "note": "Targeted single-line faults of the toolkit. Each must make at least one of its killer tests fail. tests/run-all.ps1 -Mutants applies them to copies of this folder, never to it.",
-  "count": 242,
+  "count": 257,
   "mutants": [
     {
       "id": "SM1",
@@ -2766,6 +2766,175 @@
       ],
       "find": "    try { $lk = [IO.FileStream]::new((Join-Path $C.Root (Get-P9SStateNames).setup_lock), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) } catch { return $false }\n",
       "replace": "    $lk = [IO.MemoryStream]::new()\n"
+    },
+    {
+      "id": "LV01",
+      "suite": "acpival",
+      "file": "p9s-acpival.ps1",
+      "what": "a version 2 ledger is not read: only version 1 is known",
+      "killers": [
+        "L35"
+      ],
+      "find": "function Get-P9SAcpiLedgerSchemas { 'p9s-acpi-validation-ledger/1', 'p9s-acpi-validation-ledger/2' }\n",
+      "replace": "function Get-P9SAcpiLedgerSchemas { 'p9s-acpi-validation-ledger/1' }\n"
+    },
+    {
+      "id": "LV02",
+      "suite": "acpival",
+      "file": "p9s-acpival.ps1",
+      "what": "a version 1 ledger is not read: only version 2 is known",
+      "killers": [
+        "L35",
+        "L36"
+      ],
+      "find": "function Get-P9SAcpiLedgerSchemas { 'p9s-acpi-validation-ledger/1', 'p9s-acpi-validation-ledger/2' }\n",
+      "replace": "function Get-P9SAcpiLedgerSchemas { 'p9s-acpi-validation-ledger/2' }\n"
+    },
+    {
+      "id": "LV03",
+      "suite": "enforce",
+      "file": "p9s-acpival.ps1",
+      "what": "a migrated version 1 ledger is not read: only version 2 is known",
+      "killers": [
+        "N14",
+        "N15"
+      ],
+      "find": "function Get-P9SAcpiLedgerSchemas { 'p9s-acpi-validation-ledger/1', 'p9s-acpi-validation-ledger/2' }\n",
+      "replace": "function Get-P9SAcpiLedgerSchemas { 'p9s-acpi-validation-ledger/2' }\n"
+    },
+    {
+      "id": "LV04",
+      "suite": "acpival",
+      "file": "p9s-acpival.ps1",
+      "what": "a save keeps the version it read",
+      "killers": [
+        "L35"
+      ],
+      "find": "        $Doc.schema = 'p9s-acpi-validation-ledger/2'\n",
+      "replace": "        $null = $Doc\n"
+    },
+    {
+      "id": "LV05",
+      "suite": "acpival",
+      "file": "p9s-acpival.ps1",
+      "what": "a save of a version 1 ledger adds no list of emergency requests",
+      "killers": [
+        "L35"
+      ],
+      "find": "        if (-not $Doc.Contains('emergency')) { $Doc.emergency = @() }\n",
+      "replace": "        $null = $Doc\n"
+    },
+    {
+      "id": "LV06",
+      "suite": "acpival",
+      "file": "p9s-acpival.ps1",
+      "what": "a version 2 ledger without a list of emergency requests is read",
+      "killers": [
+        "L34"
+      ],
+      "find": "        if (-not $D.Contains('emergency') -or $D.emergency -isnot [System.Collections.IList]) { return 'emergency list' }\n",
+      "replace": "        if ($false) { return 'emergency list' }\n"
+    },
+    {
+      "id": "LV07",
+      "suite": "acpival",
+      "file": "p9s-acpival.ps1",
+      "what": "an emergency request without its id is accepted",
+      "killers": [
+        "L34"
+      ],
+      "find": "            if ($q -isnot [System.Collections.IDictionary] -or $q.id -isnot [string] -or -not $q.id) { return 'emergency request without its id' }\n",
+      "replace": "            if ($q -isnot [System.Collections.IDictionary]) { return 'emergency request without its id' }\n"
+    },
+    {
+      "id": "LV08",
+      "suite": "acpival",
+      "file": "p9s-acpival.ps1",
+      "what": "an emergency request without its VM is accepted",
+      "killers": [
+        "L34"
+      ],
+      "find": "            if ($q.target_vm -isnot [string] -or -not $q.target_vm) { return 'emergency request without its VM' }\n",
+      "replace": "            $null = $q.target_vm\n"
+    },
+    {
+      "id": "LV09",
+      "suite": "acpival",
+      "file": "p9s-acpival.ps1",
+      "what": "two emergency requests of one id are accepted",
+      "killers": [
+        "L34"
+      ],
+      "find": "            if (-not $qids.Add($q.id)) { return 'duplicated emergency id' }\n",
+      "replace": "            $null = $qids.Add($q.id)\n"
+    },
+    {
+      "id": "LV10",
+      "suite": "acpival",
+      "file": "p9s-acpival.ps1",
+      "what": "a version 1 ledger with an emergency list is read",
+      "killers": [
+        "L34"
+      ],
+      "find": "    } elseif ($D.Contains('emergency')) { return 'emergency list in version 1' }\n",
+      "replace": "    }\n"
+    },
+    {
+      "id": "LV11",
+      "suite": "acpival",
+      "file": "p9s-acpival.ps1",
+      "what": "the emergency requests a ledger records are read as if there were none",
+      "killers": [
+        "L37"
+      ],
+      "find": "    if ([string]$d.schema -ceq 'p9s-acpi-validation-ledger/2' -and @($d.emergency).Count) { return (& $no 'ACPI_LEDGER_UNREADABLE' \"emergency requests recorded: $(@($d.emergency).Count); this version reads none\") }\n",
+      "replace": "    $null = $d.emergency\n"
+    },
+    {
+      "id": "LV12",
+      "suite": "acpival",
+      "file": "p9s-acpival.ps1",
+      "what": "the first save of a version 1 ledger starts its revision count again",
+      "killers": [
+        "L36"
+      ],
+      "find": "        $Doc.schema = 'p9s-acpi-validation-ledger/2'\n",
+      "replace": "        if ([string]$Doc.schema -cne 'p9s-acpi-validation-ledger/2') { $Doc.revision = 0 }; $Doc.schema = 'p9s-acpi-validation-ledger/2'\n"
+    },
+    {
+      "id": "LV13",
+      "suite": "acpival",
+      "file": "p9s-acpival.ps1",
+      "what": "the first save of a version 1 ledger drops its entries",
+      "killers": [
+        "L35",
+        "L36"
+      ],
+      "find": "        $Doc.schema = 'p9s-acpi-validation-ledger/2'\n",
+      "replace": "        if ([string]$Doc.schema -cne 'p9s-acpi-validation-ledger/2') { $Doc.entries = @() }; $Doc.schema = 'p9s-acpi-validation-ledger/2'\n"
+    },
+    {
+      "id": "LV14",
+      "suite": "enforce",
+      "file": "p9s-acpival.ps1",
+      "what": "the first save of a migrated version 1 ledger drops its entries",
+      "killers": [
+        "N14",
+        "N15"
+      ],
+      "find": "        $Doc.schema = 'p9s-acpi-validation-ledger/2'\n",
+      "replace": "        if ([string]$Doc.schema -cne 'p9s-acpi-validation-ledger/2') { $Doc.entries = @() }; $Doc.schema = 'p9s-acpi-validation-ledger/2'\n"
+    },
+    {
+      "id": "LV15",
+      "suite": "acpival",
+      "file": "p9s-acpival.ps1",
+      "what": "a save writes the ledger too shallow: the events of an entry become text",
+      "killers": [
+        "L35"
+      ],
+      "find": "        $text = $Doc | ConvertTo-Json -Depth 8\n",
+      "replace": "        $text = $Doc | ConvertTo-Json -Depth 3\n"
     }
   ]
 }
