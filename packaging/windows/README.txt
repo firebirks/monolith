@@ -13,7 +13,8 @@ Running
 -------
 
 Run monolith-desktop.exe. It needs Windows 10 or 11 (64-bit) and a graphics
-driver with OpenGL 2.1. Nothing is installed; to remove Monolith, delete
+driver with OpenGL 2.1; no runtime or other program has to be installed
+first. Nothing is installed; to remove Monolith, delete
 this folder and the data folder named below.
 
 Tor

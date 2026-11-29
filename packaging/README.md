@@ -77,7 +77,11 @@ file, the target and the files it reads.
   or OpenGL ES 2.0 (Mesa), libxkbcommon. The windowing libraries are
   loaded when the window opens, not linked. Optional: DejaVu Sans and
   Noto Sans CJK, from the fixed paths of `docs/adr/0012-design-system.md`.
-- Windows: Windows 10 or 11, 64-bit, with an OpenGL 2.1 driver. Segoe UI,
+- Windows: Windows 10 or 11, 64-bit, with an OpenGL 2.1 driver. The
+  archive's binary links the C runtime in (`+crt-static`), because Windows
+  does not include `VCRUNTIME140.dll`; `build.ps1` stops if the binary
+  still imports a C runtime DLL (`windows/check_imports.py`). A plain
+  `cargo build` does not link it in. Segoe UI,
   Microsoft YaHei and Malgun Gothic are used for scripts the bundled fonts
   lack, when present.
 - Tor, as the system runs it: the Debian `tor` service, Tor Browser, or on

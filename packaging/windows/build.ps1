@@ -18,17 +18,29 @@ foreach ($path in @($out, $zip, "$zip.sha256")) {
 }
 New-Item -ItemType Directory -Path (Join-Path $out 'licenses') | Out-Null
 
-# No symbols in the binary; nothing else differs from a release build.
-$env:CARGO_PROFILE_RELEASE_STRIP = 'symbols'
-cargo build --release --locked -p monolith-desktop
-if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
-Remove-Item Env:CARGO_PROFILE_RELEASE_STRIP
+# No symbols in the binary. The C runtime is linked in: Windows does not
+# include VCRUNTIME140.dll, and without it the program would not start on a
+# machine where no other program installed the Visual C++ runtime. Nothing
+# else differs from a release build.
+$rustflags = $env:RUSTFLAGS
+try {
+    $env:CARGO_PROFILE_RELEASE_STRIP = 'symbols'
+    $env:RUSTFLAGS = (@($rustflags, '-C target-feature=+crt-static') -ne $null) -join ' '
+    cargo build --release --locked -p monolith-desktop
+    if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
+} finally {
+    Remove-Item Env:CARGO_PROFILE_RELEASE_STRIP
+    if ($null -eq $rustflags) { Remove-Item Env:RUSTFLAGS } else { $env:RUSTFLAGS = $rustflags }
+}
 # Where cargo built it, CARGO_TARGET_DIR included.
 $built = (cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json).target_directory
 if ($LASTEXITCODE -ne 0) { throw 'cargo metadata failed' }
 $hostTriple = (rustc -vV | Select-String '^host: (.*)$').Matches.Groups[1].Value
 
-Copy-Item (Join-Path $built 'release\monolith-desktop.exe') $out
+$program = Join-Path $built 'release\monolith-desktop.exe'
+python packaging\windows\check_imports.py $program | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'the program needs a C runtime DLL' }
+Copy-Item $program $out
 Copy-Item 'packaging\windows\README.txt' $out
 Copy-Item 'LICENSE' $out
 Copy-Item 'crates\monolith-ui-kit\assets\licenses\*' (Join-Path $out 'licenses')
