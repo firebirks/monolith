@@ -29,6 +29,19 @@ pub(crate) fn tor_state(model: &Model) -> (TorState, &'static str) {
     }
 }
 
+/// What to do when no Tor answers: start one, or point Monolith at the one
+/// that runs, and where Tor comes from.
+const START_TOR: &str = "Open Tor Browser, connect it and leave it open, or start the Tor \
+                         service, then press Check again. If the Tor you run is not the one the \
+                         connection settings name, choose it there and start Monolith again. \
+                         Tor Browser comes from torproject.org.";
+
+/// What Tor hides, and what it does not, in the Tor details.
+pub(crate) const WHAT_TOR_HIDES: &str = "Tor hides your IP address from your contacts, and whom \
+                                         you talk to from your network. It does not hide that \
+                                         you use Tor, and whoever has your card can tell when \
+                                         you are online.";
+
 /// What the last check of Tor found, and what to do about it: the same
 /// words in the Tor details and on the Tor page of the settings.
 pub(crate) fn tor_words(check: Option<&TorCheck>) -> String {
@@ -39,15 +52,13 @@ pub(crate) fn tor_words(check: Option<&TorCheck>) -> String {
             progress: Some(percent),
         }) => format!("Tor is starting up ({percent}%)."),
         Some(TorCheck::Connecting { progress: None }) => "Tor is starting up.".to_owned(),
-        Some(TorCheck::NotRunning) => "Tor is not running, or not at the endpoints of the \
-                                       connection settings. Open Tor Browser and leave it \
-                                       open, or start the Tor service, then press Check again."
-            .to_owned(),
-        Some(TorCheck::NoControl) => "Monolith cannot reach the control port of Tor. Tor is \
-                                      not running, or its control port is not at the endpoint \
-                                      of the connection settings. Open Tor Browser and leave it \
-                                      open, or start the Tor service, then press Check again."
-            .to_owned(),
+        Some(TorCheck::NotRunning) => format!(
+            "Tor is not running, or not at the endpoints of the connection settings. {START_TOR}"
+        ),
+        Some(TorCheck::NoControl) => format!(
+            "Monolith cannot reach the control port of Tor. Tor is not running, or its control \
+             port is not at the endpoint of the connection settings. {START_TOR}"
+        ),
         Some(TorCheck::SocksUnavailable) => "Monolith cannot use the SOCKS port of Tor. Check \
                                              the SOCKS endpoint in the connection settings."
             .to_owned(),

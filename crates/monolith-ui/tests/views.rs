@@ -1691,6 +1691,35 @@ fn tor_is_said_the_same_in_its_details_and_in_the_settings() {
 }
 
 #[test]
+fn the_tor_details_say_where_tor_comes_from_and_what_it_does_not_hide() {
+    let mut window = Window::new("tor-unavailable", WIDE);
+    window.app.model.open(Dialog::TorDetails);
+    window.settle();
+    assert!(
+        window.shows_part("choose it there and start Monolith again"),
+        "{:#?}",
+        window.shown()
+    );
+    assert!(window.shows_part("Tor Browser comes from torproject.org."));
+    assert!(window.shows_part("It does not hide that you use Tor"));
+    assert!(window.shows_part("whoever has your card can tell when you are online"));
+}
+
+#[test]
+fn the_profile_is_said_to_be_the_only_copy_at_creation_and_in_the_settings() {
+    let window = Window::new("welcome", WIDE);
+    assert!(
+        window.shows_part("and nowhere else: if this profile or the passphrase is lost"),
+        "{:#?}",
+        window.shown()
+    );
+    let window = Window::new("settings-data", WIDE);
+    assert!(window.shows("The only copy"), "{:#?}", window.shown());
+    assert!(window.shows_part("Monolith keeps no backup."));
+    assert!(window.shows_part("deleting the folder deletes your identities for good"));
+}
+
+#[test]
 fn a_control_port_that_does_not_answer_is_named_where_tor_may_be_running() {
     let mut window = Window::new("tor-unavailable", WIDE);
     window.app.model.open(Dialog::TorDetails);

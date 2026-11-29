@@ -120,13 +120,14 @@ impl Failure {
             Self::RecoveryNeeded => {
                 "A save was interrupted, and Monolith cannot tell which copy of the profile to \
                  keep. Nothing was changed, and Monolith does not repair it. Keep the profile \
-                 folder; to start a new profile, move the folder elsewhere and start Monolith \
-                 again."
+                 folder: it holds the only copy of your identities. To start a new profile, \
+                 move the folder elsewhere and start Monolith again."
             }
             Self::Damaged => {
                 "The profile is damaged and cannot be opened. Nothing was changed, and Monolith \
-                 does not repair it. Keep the profile folder; to start a new profile, move the \
-                 folder elsewhere and start Monolith again."
+                 does not repair it. Keep the profile folder: it holds the only copy of your \
+                 identities. To start a new profile, move the folder elsewhere and start \
+                 Monolith again."
             }
             Self::NewerProfile => {
                 "This profile was saved by a newer version of Monolith, which this version \
@@ -134,8 +135,8 @@ impl Failure {
             }
             Self::MessageStoreMismatch => {
                 "The saved messages belong to a different profile. Nothing was changed. Keep \
-                 the profile folder; to start a new profile, move the folder elsewhere and start \
-                 Monolith again."
+                 the profile folder: it holds the only copy of your identities. To start a new \
+                 profile, move the folder elsewhere and start Monolith again."
             }
             Self::Disk => {
                 "The disk could not be read or written. Check that it is connected and has free \
@@ -233,6 +234,22 @@ mod tests {
             crate::present::MAX_PASSPHRASE_CHARS
         );
         assert!(Failure::UnusablePassphrase.message().contains(&limit));
+    }
+
+    #[test]
+    fn a_profile_that_does_not_open_is_kept_as_the_only_copy() {
+        for failure in [
+            Failure::RecoveryNeeded,
+            Failure::Damaged,
+            Failure::MessageStoreMismatch,
+        ] {
+            assert!(
+                failure.message().contains(
+                    "Keep the profile folder: it holds the only copy of your identities."
+                ),
+                "{failure:?}"
+            );
+        }
     }
 
     #[test]

@@ -1883,6 +1883,8 @@ fn tor_details(ctx: &Context, app: &mut App) {
                 &theme,
                 "Monolith only connects through Tor. Nothing is delivered while Tor is unavailable; messages wait until it is back.",
             );
+            ui.add_space(theme.space.xs);
+            caption(ui, &theme, common::WHAT_TOR_HIDES);
         },
         |ui| {
             // Close at the left, as in the other dialogs. While Tor works

@@ -930,6 +930,16 @@ fn data(ui: &mut Ui, app: &mut App, theme: &Theme) {
                     )
                     .icon(icons::LOCK),
             );
+            rows.row(
+                SettingsRow::new("only-copy", "The only copy")
+                    .description(
+                        "Your identities exist only in this folder, and only your passphrase \
+                         opens it. Monolith keeps no backup. Removing or updating the program \
+                         leaves the folder as it is; deleting the folder deletes your \
+                         identities for good.",
+                    )
+                    .icon(icons::TRIANGLE_ALERT),
+            );
         }
     });
     section(ui, theme, "Privacy");

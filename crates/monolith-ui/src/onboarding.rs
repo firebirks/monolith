@@ -390,7 +390,8 @@ fn welcome(ui: &mut Ui, app: &mut App) {
         text(
             ui,
             "Your identities, contacts and messages are kept encrypted on this device under \
-             this passphrase. Nothing can be recovered without it.",
+             this passphrase, and nowhere else: if this profile or the passphrase is lost, \
+             nothing can be recovered.",
             &theme.text.caption,
             theme.color.text_tertiary,
         );
