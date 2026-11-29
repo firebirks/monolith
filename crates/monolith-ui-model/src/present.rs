@@ -328,11 +328,22 @@ pub fn progress(bytes: u64, total: u64) -> String {
     format!("{} of {}", size(bytes.min(total)), size(total))
 }
 
+/// A path as the user typed or pasted it, without the spaces at its ends
+/// and without one pair of double quotes around it, as Explorer's "Copy as
+/// path" puts them. A path never holds a double quote on Windows, and one
+/// at both ends of a path on Linux is far less likely than a pasted path.
+pub fn typed_path(path: &str) -> &str {
+    let path = path.trim();
+    path.strip_prefix('"')
+        .and_then(|inner| inner.strip_suffix('"'))
+        .unwrap_or(path)
+}
+
 /// The name shown for the local file at `path` before it is offered: the
 /// last part of the path, made ready to draw on one line. Only for the
 /// user's own screen; the runtime makes the name the contact sees.
 pub fn local_file_name(path: &str) -> String {
-    let trimmed = path.trim().trim_end_matches(['/', '\\']);
+    let trimmed = typed_path(path).trim_end_matches(['/', '\\']);
     let last = trimmed.rsplit(['/', '\\']).next().unwrap_or_default();
     file_name(last, FILE_NAME_CHARS)
 }
@@ -551,6 +562,27 @@ mod tests {
         assert_eq!(percent(u64::MAX - 1, u64::MAX), 99);
         assert_eq!(progress(41_000_000, 64_000_000), "41\u{a0}MB of 64\u{a0}MB");
         assert_eq!(progress(70, 64), "64\u{a0}bytes of 64\u{a0}bytes");
+    }
+
+    #[test]
+    fn a_typed_path_loses_the_quotes_of_copy_as_path() {
+        // Explorer's "Copy as path" puts the path in double quotes.
+        assert_eq!(
+            typed_path("\"C:\\Users\\me\\report.pdf\""),
+            "C:\\Users\\me\\report.pdf"
+        );
+        assert_eq!(typed_path("  \"/home/me/a b.txt\" \n"), "/home/me/a b.txt");
+        assert_eq!(typed_path("  /tmp/notes.txt  "), "/tmp/notes.txt");
+        assert_eq!(typed_path("\"\""), "");
+        // One pair, at both ends, only.
+        assert_eq!(typed_path("\"C:\\a.txt"), "\"C:\\a.txt");
+        assert_eq!(typed_path("C:\\a.txt\""), "C:\\a.txt\"");
+        assert_eq!(typed_path("\"\"C:\\a.txt\"\""), "\"C:\\a.txt\"");
+        assert_eq!(typed_path("\""), "\"");
+        assert_eq!(
+            local_file_name("\"C:\\Users\\me\\report.pdf\""),
+            "report.pdf"
+        );
     }
 
     #[test]

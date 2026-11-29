@@ -744,7 +744,7 @@ fn send_file(ctx: &Context, app: &mut App) {
     if let Some(dropped) = dropped {
         *path = dropped.display().to_string();
     }
-    let has_path = !path.trim().is_empty();
+    let has_path = !present::typed_path(path).is_empty();
     let error = *error;
     let (mut main, mut cancel, mut submitted, mut clicked) = (false, false, false, false);
     let out = Modal::new(("send-file", contact), "Send a file")
@@ -805,7 +805,7 @@ fn save_file(ctx: &Context, app: &mut App) {
     let busy = busy.is_some();
     let suggesting = suggesting.is_some();
     let (place_error, error) = split_error(*error, SAVE_ERRORS);
-    let has_place = !place.trim().is_empty();
+    let has_place = !present::typed_path(place).is_empty();
     let (mut main, mut cancel, mut submitted) = (false, false, false);
     let out = Modal::new(("save-file", transfer), "Save file")
         .dismissable(!busy)
@@ -962,7 +962,7 @@ fn add_contact_dialog(ctx: &Context, app: &mut App) {
                     Vec2::new(ui.available_width(), theme.size.control),
                     Layout::right_to_left(Align::Center),
                     |ui| {
-                        let can_open = !busy && !card_path.trim().is_empty();
+                        let can_open = !busy && !present::typed_path(card_path).is_empty();
                         open_clicked = ui
                             .add(Button::secondary("Open").enabled(can_open))
                             .clicked();
@@ -1003,7 +1003,9 @@ fn add_contact_dialog(ctx: &Context, app: &mut App) {
     }
     let requested = open_clicked || open_path.is_some();
     let path = if open_clicked {
-        Some(std::path::PathBuf::from(app.card_path.trim()))
+        Some(std::path::PathBuf::from(present::typed_path(
+            &app.card_path,
+        )))
     } else {
         open_path
     };

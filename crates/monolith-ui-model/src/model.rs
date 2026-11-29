@@ -1799,7 +1799,7 @@ impl Model {
         } = &mut dialog
         {
             let contact = *contact;
-            let typed = path.trim().to_owned();
+            let typed = present::typed_path(path).to_owned();
             if typed.is_empty() {
                 self.dialog = Some(dialog);
                 return;
@@ -1867,9 +1867,9 @@ impl Model {
             Dialog::DeleteIdentity { identity, .. } => Some(Command::DeleteIdentity(*identity)),
             Dialog::SaveFile {
                 transfer, place, ..
-            } if !place.trim().is_empty() => Some(Command::SaveTransfer {
+            } if !present::typed_path(place).is_empty() => Some(Command::SaveTransfer {
                 transfer: *transfer,
-                destination: PathBuf::from(place.trim()),
+                destination: PathBuf::from(present::typed_path(place)),
             }),
             Dialog::CancelTransfer { transfer, .. } => Some(Command::CancelTransfer(*transfer)),
             Dialog::RemoveFile { transfer, .. } => Some(Command::RemoveTransfer(*transfer)),
