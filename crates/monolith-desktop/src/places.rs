@@ -189,6 +189,39 @@ fn windows_tor_browser(home: &Path) -> PathBuf {
     }
 }
 
+/// The folder of Tor Browser on Linux: unpacked in the home folder `home`,
+/// as its download page says, or where torbrowser-launcher puts it under
+/// the data folder `data` when only that one exists.
+#[cfg(any(not(windows), test))]
+fn linux_tor_browser(home: &Path, data: &Path) -> PathBuf {
+    let unpacked = home.join("tor-browser");
+    let launcher = data
+        .join("torbrowser")
+        .join("tbb")
+        .join("x86_64")
+        .join("tor-browser");
+    if !unpacked.is_dir() && launcher.is_dir() {
+        launcher
+    } else {
+        unpacked
+    }
+}
+
+/// Whether Tor Browser comes first among the Tor settings on Linux, and so
+/// is the default: it is installed in `folder`, and no Tor service runs
+/// (`run`, the folder of its control socket, does not exist).
+#[cfg(any(not(windows), test))]
+fn tor_browser_first(folder: &Path, run: &Path) -> bool {
+    folder.is_dir() && !run.exists()
+}
+
+/// The data folder of the user on Linux, where torbrowser-launcher keeps
+/// Tor Browser.
+#[cfg(not(windows))]
+fn user_data(home: &Path) -> PathBuf {
+    absolute("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local").join("share"))
+}
+
 /// The Tor of Tor Browser, as it is installed by default.
 fn tor_browser() -> TorSettings {
     // Tor Browser installs into a folder of the user's choice; on Windows
@@ -196,7 +229,7 @@ fn tor_browser() -> TorSettings {
     #[cfg(windows)]
     let folder = home().map(|home| windows_tor_browser(&home));
     #[cfg(not(windows))]
-    let folder = home().map(|home| home.join("tor-browser"));
+    let folder = home().map(|home| linux_tor_browser(&home, &user_data(&home)));
     let cookie = folder
         .map(|folder| {
             folder
@@ -249,16 +282,34 @@ pub fn tor_presets() -> Vec<TorPreset> {
         },
     ];
     #[cfg(not(windows))]
-    return vec![
-        TorPreset {
-            name: "System Tor".to_owned(),
-            settings: system_tor(),
-        },
-        TorPreset {
-            name: "Tor Browser".to_owned(),
-            settings: tor_browser(),
-        },
-    ];
+    return linux_presets();
+}
+
+/// The Tor settings to pick from on Linux: the Tor service and Tor
+/// Browser. Tor Browser is the default where it is installed and no Tor
+/// service runs; never on Tails or Whonix, whose Tor is the platform's own.
+#[cfg(not(windows))]
+fn linux_presets() -> Vec<TorPreset> {
+    let system = TorPreset {
+        name: "System Tor".to_owned(),
+        settings: system_tor(),
+    };
+    let browser = TorPreset {
+        name: "Tor Browser".to_owned(),
+        settings: tor_browser(),
+    };
+    let browser_first = !filtered_tor()
+        && home().is_some_and(|home| {
+            tor_browser_first(
+                &linux_tor_browser(&home, &user_data(&home)),
+                Path::new("/run/tor"),
+            )
+        });
+    if browser_first {
+        vec![browser, system]
+    } else {
+        vec![system, browser]
+    }
 }
 
 #[cfg(test)]
@@ -290,6 +341,35 @@ mod tests {
             table,
             Path::new("/home/amnesia/Persistent/monolith")
         ));
+    }
+
+    #[test]
+    fn tor_browser_on_linux_comes_first_when_installed_and_no_tor_service_runs() {
+        let home =
+            std::env::temp_dir().join(format!("monolith-places-linux-{}", std::process::id()));
+        let data = home.join(".local").join("share");
+        let run = home.join("run-tor");
+        let unpacked = home.join("tor-browser");
+        let launcher = data
+            .join("torbrowser")
+            .join("tbb")
+            .join("x86_64")
+            .join("tor-browser");
+        // Nothing installed: the folder of its download page, not first.
+        assert_eq!(linux_tor_browser(&home, &data), unpacked);
+        assert!(!tor_browser_first(&linux_tor_browser(&home, &data), &run));
+        // Installed by torbrowser-launcher.
+        std::fs::create_dir_all(&launcher).unwrap();
+        assert_eq!(linux_tor_browser(&home, &data), launcher);
+        assert!(tor_browser_first(&launcher, &run));
+        // Unpacked in the home folder: that one.
+        std::fs::create_dir_all(&unpacked).unwrap();
+        assert_eq!(linux_tor_browser(&home, &data), unpacked);
+        assert!(tor_browser_first(&unpacked, &run));
+        // A Tor service runs: it stays first.
+        std::fs::create_dir_all(&run).unwrap();
+        assert!(!tor_browser_first(&unpacked, &run));
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]

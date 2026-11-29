@@ -40,10 +40,12 @@ Tor your system runs:
   SOCKS on 127.0.0.1:9050, control on the socket /run/tor/control, cookie
   /run/tor/control.authcookie. Your user must be in the group debian-tor to
   read the cookie and use the socket: sudo adduser "$USER" debian-tor, then
-  log in again. These are the default settings of Monolith.
-- Tor Browser (from torproject.org), while it runs and is connected: in
-  Settings > Tor press "Tor Browser" and check the path of the cookie file,
-  which is in the Tor Browser folder, under
+  log in again.
+- Tor Browser (from torproject.org), while it runs and is connected.
+  Monolith uses it on its first start when it finds it in ~/tor-browser,
+  or where torbrowser-launcher puts it, and no Tor service runs; otherwise
+  in Settings > Tor press "Tor Browser" and check the path of the cookie
+  file, which is in the Tor Browser folder, under
   Browser/TorBrowser/Data/Tor/control_auth_cookie; then Save, and close and
   open Monolith again. Keep Tor Browser open while Monolith runs. While it
   is closed, messages wait, and Monolith sends them once it is back.
