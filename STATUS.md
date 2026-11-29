@@ -583,6 +583,7 @@ because what it finds may change them.
 | P9-H | Controlled beta acceptance | proposed |
 | P9-I | Independent review | proposed |
 | P9-J | Final verification and beta gate | proposed |
+| Beta preparation | Product changes toward a usable first beta, on the branch `beta-preparation` (from `cb6be71`), local commits only | in progress: `BETA_PROGRESS.md` holds the blockers, the log and the checks; it covers parts of P9-D, P9-E, P9-G and P9-B |
 
 ## 12. Independent review of the first draft
 

@@ -78,9 +78,11 @@ the identities, and the client and the READMEs say so.
 - Not tried on a clean Windows machine with the static C runtime; not
   tried on Tails or Whonix.
 - Messages arrive only while Monolith is open on both sides. A contact with
-  nothing to send does not dial, so after a long absence a waiting message
-  can take up to 45 minutes to be retried; "Try now" in the conversation
-  retries at once.
+  nothing to send does not dial, so after a contact's long absence a
+  waiting message can take up to 45 minutes to be retried; "Try now" in
+  the conversation retries at once. After the local Tor's own absence
+  (Tor Browser closed), the identity and the queue are back within about
+  a minute and a half of Tor.
 - A first dial to a contact can fail and succeed on the automatic retry
   ten seconds or so later (`CLEAN_MACHINE_RESULTS.md`, T-CLEAN-9 and 10).
 - No passphrase change, no backup and restore, no rotation of the

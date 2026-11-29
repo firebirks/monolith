@@ -33,6 +33,8 @@ Monolith. Windows: built, and run on the development machine only.
 | 7 | Nothing says the profile is the only copy of the identities; the Windows README says to delete the data folder | fixed in `1d3884c` and the READMEs |
 | 8 | A message to a contact that was away for an hour can wait up to 30 more minutes (45 with the jitter) after the contact is back, with no way to try again | eased in `e4629eb`: "Try now" retries at once; the automatic schedule is unchanged |
 | 9 | Distribution: no update or uninstall text, no `uninstall.sh`, no release document, `SECURITY.md` stale | fixed in `ae75b62` (`docs/RELEASE.md`, both READMEs, `uninstall.sh`) |
+| 11 | On Linux the default is always the Tor service; with Tor Browser alone (Ubuntu U24 in T-CLEAN-5) Monolith said "Tor unavailable" until the user changed Settings > Tor and restarted | fixed in `2b45516` |
+| 10 | After Tor Browser stayed closed for an hour or more, the identity stayed unreachable ("Tor unavailable") and the queue unsent for up to 45 minutes after Tor was back, while "Check again" said Tor ran | fixed in `35f2b53` |
 
 Blockers only the owner can lift: a private channel for vulnerability
 reports (D17, the repository host's private reporting is off); the beta
@@ -91,9 +93,44 @@ two platforms; the decision to publish.
   and nothing else (tried in WSL with a scratch home); `SECURITY.md` no
   longer says design phase.
 
+- 2026-11-30: the first Linux run of the whole workspace (WSL Debian 13,
+  as CI runs it) found the new test of `5fe24ac` failing there: the test
+  made the profile folder itself, open to others, and Monolith refused it
+  as it should. `2113ad8` lets Monolith make it. The same run: fmt and
+  clippy clean, `cargo +1.85.1 check` clean, and
+  `packaging/linux/build.sh` built
+  `monolith-desktop-0.1.0-beta.1-linux-x86_64.tar.gz` (sha256
+  `ce0872f5...`) with `uninstall.sh` in it.
+- 2026-11-30: `35f2b53`: an attempt that reaches only the local Tor, to
+  publish a service again or a dial that the SOCKS endpoint did not take,
+  is followed by delays bounded by `LOCAL_TOR_RETRY_MAX` (60 s) instead of
+  30 min; dials that reached the network keep the 30 min bound, and the
+  schedule of a contact is not advanced by local failures. Two core tests
+  with paused time, both seen failing first: three hours without Tor, then
+  the service back within 90 s; two hours without the SOCKS endpoint, then
+  the queue delivered within 90 s. T-CLEAN-13 and 14 had measured 65 to
+  100 s after a seven-minute outage; the bound mattered only for long
+  ones.
+- 2026-11-30: `0e5e83d`: with the SOCKS port closed, as Tor Browser keeps
+  it until it is connected, the Tor details ask to press Connect in Tor
+  Browser.
+
+- 2026-11-30: second Linux run of the whole workspace at `0e5e83d` (WSL
+  Debian 13, `--no-fail-fast`): 86 test binaries, all passed; clippy, fmt
+  and `cargo +1.85.1 check --workspace --all-targets` clean.
+- 2026-11-30: on Linux, Tor Browser is the default Tor on a first start
+  when it is in `~/tor-browser` (or where torbrowser-launcher puts it) and
+  no Tor service runs (`/run/tor` missing); never on Tails or Whonix. Unit
+  test on scratch folders (runs on Windows too); desktop clippy and tests
+  on Linux.
+
 ## Verification so far
 
-On Windows (the development machine), after the last code change:
+Linux (WSL Debian 13), the whole workspace at `0e5e83d` as CI runs it:
+fmt, clippy, `cargo test --workspace` (86 binaries, all passed), and
+`cargo +1.85.1 check`; the desktop crate again with the Linux Tor
+Browser default. On Windows (the development machine), after the code
+changes:
 `cargo fmt --check`; `cargo clippy --workspace --all-targets -D warnings`
 and the same for `monolith-ui` with `fixtures`; the tests of
 `monolith-core` (all), `monolith-runtime`, `monolith-desktop`,
@@ -110,7 +147,5 @@ Tor network.
   a transfer resumes after a restart, so nothing is lost.
 - A start that fails on Windows shows nothing (no console); D14 proposes
   the README only.
-- Tor Browser on Linux needs a choice in Settings > Tor and a restart; a
-  check of the places where Tor Browser keeps its cookie could offer it.
 - No passphrase change, backup, restore or key rotation in the client
   (`STATUS.md` D4, D5, D7, D16).
