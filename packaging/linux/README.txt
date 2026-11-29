@@ -6,12 +6,16 @@ accounts. This folder holds the desktop client:
 
   monolith-desktop    the program
   install.sh          installs it for you, without root
+  uninstall.sh        removes what install.sh installed
   monolith.desktop    its entry for the application menu
   monolith.png        its icon
   LICENSE, licenses/  the licence of Monolith and of the fonts and icons
   THIRD-PARTY-NOTICES.txt
                       the licences and notices of the code of others in
                       the program
+
+This is a beta. Settings > About shows its version and the commit it was
+built from; give both when you report a problem.
 
 Running
 -------
@@ -23,6 +27,8 @@ It needs a graphical session (X11 or Wayland) with OpenGL 2.1 or OpenGL ES
 2.0, as Mesa provides, and libxkbcommon. Nothing else is needed: the fonts
 are part of the program. For Chinese, Japanese, Korean and some other
 scripts it also uses DejaVu Sans and Noto Sans CJK if they are installed.
+If the window cannot open, the program says why on the terminal it was
+started from and exits.
 
 Tor
 ---
@@ -35,15 +41,35 @@ Tor your system runs:
   /run/tor/control.authcookie. Your user must be in the group debian-tor to
   read the cookie and use the socket: sudo adduser "$USER" debian-tor, then
   log in again. These are the default settings of Monolith.
-- Tor Browser, while it runs: in Settings > Tor choose "Tor Browser" and
-  check the path of the cookie file, which is in the Tor Browser folder,
-  under Browser/TorBrowser/Data/Tor/control_auth_cookie.
+- Tor Browser (from torproject.org), while it runs and is connected: in
+  Settings > Tor press "Tor Browser" and check the path of the cookie file,
+  which is in the Tor Browser folder, under
+  Browser/TorBrowser/Data/Tor/control_auth_cookie; then Save, and close and
+  open Monolith again. Keep Tor Browser open while Monolith runs. While it
+  is closed, messages wait, and Monolith sends them once it is back.
 
 The settings take effect when Monolith starts again. Settings > Tor shows
 whether Tor answers.
 
-Tails and Whonix need a filter for the control port of Tor; see the folder
-integrations/ of the Monolith source.
+Tor hides your IP address from your contacts, and whom you talk to from
+your network. It does not hide that you use Tor, and whoever has your card
+can tell when you are online.
+
+Tails and Whonix need a filter for the control port of Tor (the folder
+integrations/ of the Monolith source) and have not been tried with this
+beta.
+
+Contacts
+--------
+
+There is no directory: you and your contact each save your card (the main
+screen, "Share my card") and give it to the other over a channel you both
+trust, then add the other's card with "Add contact". Anyone who can change
+a card on its way can put their own in its place: compare the fingerprint
+shown in the contact's details with the one your contact sees, over a
+channel you trust. Messages arrive only while Monolith is open on both
+sides; until then they wait, and Monolith tries again on its own. When you
+know your contact is back, "Try now" in the conversation tries at once.
 
 Your data
 ---------
@@ -53,5 +79,20 @@ Your data
 - The settings of the window (size, theme, Tor endpoints):
   ~/.config/monolith/desktop.conf.
 
-Monolith keeps no log, sends no telemetry and checks for no updates. A
-card you save goes to your Downloads folder.
+The profile is the only copy of your identities. Nothing recovers it, or
+a forgotten passphrase. Monolith keeps no log, sends no telemetry and checks
+for no updates. A card you save goes to your Downloads folder.
+
+Updating
+--------
+
+Close Monolith, unpack the new archive, and run its ./install.sh, or run
+the new program from its folder. The profile and the settings stay as they
+are. A profile saved by a newer version cannot be opened by an older one.
+
+Removing
+--------
+
+Run ./uninstall.sh, or delete the program if you never installed it. Your
+profile and settings are not removed: delete them yourself only if you no
+longer want your identities, contacts and messages. That cannot be undone.

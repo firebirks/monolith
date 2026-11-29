@@ -2,8 +2,9 @@
 # Installs the Monolith desktop client for the current user, without root:
 # the binary in ~/.local/bin, the icon and the desktop entry where desktop
 # environments look for them. Run it from the unpacked folder. To remove
-# the client, delete the three files it names. Tor is not installed: Monolith
-# uses the Tor the system runs (README.txt).
+# the client, run uninstall.sh, which deletes the three files it names and
+# leaves the profile. Tor is not installed: Monolith uses the Tor the system
+# runs (README.txt).
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)

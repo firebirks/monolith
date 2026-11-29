@@ -32,12 +32,12 @@ built=$(cargo metadata --format-version 1 --no-deps --locked |
 host=$(rustc -vV | sed -n 's/^host: //p')
 
 cp "$built/release/monolith-desktop" "$out/"
-cp packaging/linux/monolith.desktop packaging/linux/install.sh "$out/"
+cp packaging/linux/monolith.desktop packaging/linux/install.sh packaging/linux/uninstall.sh "$out/"
 cp packaging/linux/README.txt "$out/"
 cp LICENSE "$out/"
 cp crates/monolith-ui-kit/assets/licenses/* "$out/licenses/"
 python3 packaging/notices.py "$host" "$out/THIRD-PARTY-NOTICES.txt"
-chmod 0755 "$out/monolith-desktop" "$out/install.sh"
+chmod 0755 "$out/monolith-desktop" "$out/install.sh" "$out/uninstall.sh"
 chmod 0644 "$out/monolith.png" "$out/monolith.desktop" "$out/README.txt" "$out/LICENSE" \
     "$out/THIRD-PARTY-NOTICES.txt" "$out"/licenses/*
 

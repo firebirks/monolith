@@ -2,14 +2,15 @@
 
 ## Status
 
-Monolith is in its design phase. No release exists. No part of it has been
-audited. Pre-audit builds are for development and testing only and make no
-promise of security.
+Monolith is experimental. Beta builds (`0.1.0-beta.N`) are given by the
+maintainer to invited testers; no public release exists. No part of
+Monolith has been audited, and a beta makes no promise of security.
 
 ## Supported versions
 
-None yet. Once releases exist, only the latest release receives security
-fixes until stated otherwise here.
+Only the latest beta. A fix comes as a new beta; an older one receives
+none. Settings > About in the desktop client shows the version and the
+commit of a build.
 
 ## Reporting a vulnerability
 

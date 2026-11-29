@@ -29,7 +29,9 @@ Each comes with a `.sha256` file. The Linux archive holds the binary, a
 desktop entry, a 256 pixel icon drawn by the same code as the window's
 (`cargo run -p monolith-desktop --example icon -- <file> [side]`), an
 installer for the user's home (`install.sh`: `~/.local/bin`,
-`~/.local/share/applications`, `~/.local/share/icons`), a README for
+`~/.local/share/applications`, `~/.local/share/icons`), `uninstall.sh`,
+which removes those three files and nothing else (the profile stays and
+its paths are printed), a README for
 the user, `LICENSE`, the licences of the fonts and icons, and
 `THIRD-PARTY-NOTICES.txt`. Its files are sorted, owned by nobody and dated
 at the commit, so that the same commit and toolchain give the same
@@ -90,7 +92,8 @@ file, the target and the files it reads.
 
 ## Tails and Whonix
 
-The archive runs from the user's home on both. On Tails the program has to
+Not tried with the beta. On Tails the archive's binary does not match the
+onion-grater profile, which names `/usr/bin/monolith`; the program has to
 be kept in the persistent storage, and the control port of Tor is reached
 through onion-grater with the profile in `integrations/tails/`; on Whonix
 the profile and the firewall rule are in `integrations/whonix/`

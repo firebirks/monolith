@@ -9,13 +9,18 @@ accounts. This folder holds the desktop client:
   THIRD-PARTY-NOTICES.txt the licences and notices of the code of others in
                           the program
 
+This is a beta. Settings > About shows its version and the commit it was
+built from; give both when you report a problem. The program is not signed,
+so Windows may warn before it runs it the first time.
+
 Running
 -------
 
 Run monolith-desktop.exe. It needs Windows 10 or 11 (64-bit) and a graphics
 driver with OpenGL 2.1; no runtime or other program has to be installed
-first. Nothing is installed; to remove Monolith, delete
-this folder and the data folder named below.
+first, and nothing is installed. If no window appears, the graphics driver
+does not offer OpenGL 2.1, as in many virtual machines without 3D
+acceleration.
 
 Tor
 ---
@@ -23,9 +28,9 @@ Tor
 Monolith does not include Tor and never connects without it. It uses a Tor
 that runs on this computer:
 
-- Tor Browser, while it runs. These are the default settings of Monolith:
-  SOCKS 127.0.0.1:9150, control 127.0.0.1:9151, and the cookie file in the
-  Tor Browser folder, by default
+- Tor Browser (from torproject.org), while it runs and is connected. These
+  are the default settings of Monolith: SOCKS 127.0.0.1:9150, control
+  127.0.0.1:9151, and the cookie file in the Tor Browser folder, by default
   %USERPROFILE%\Desktop\Tor Browser\Browser\TorBrowser\Data\Tor\control_auth_cookie,
   or under %USERPROFILE%\OneDrive\Desktop\Tor Browser when OneDrive backs
   up the desktop and Tor Browser is there.
@@ -41,6 +46,22 @@ that runs on this computer:
 The settings take effect when Monolith starts again. Settings > Tor shows
 whether Tor answers.
 
+Tor hides your IP address from your contacts, and whom you talk to from
+your network. It does not hide that you use Tor, and whoever has your card
+can tell when you are online.
+
+Contacts
+--------
+
+There is no directory: you and your contact each save your card (the main
+screen, "Share my card") and give it to the other over a channel you both
+trust, then add the other's card with "Add contact". Anyone who can change
+a card on its way can put their own in its place: compare the fingerprint
+shown in the contact's details with the one your contact sees, over a
+channel you trust. Messages arrive only while Monolith is open on both
+sides; until then they wait, and Monolith tries again on its own. When you
+know your contact is back, "Try now" in the conversation tries at once.
+
 Your data
 ---------
 
@@ -49,7 +70,22 @@ Your data
 - The settings of the window (size, theme, Tor endpoints):
   %LOCALAPPDATA%\Monolith\desktop.conf.
 
-On Windows, Monolith does not check who else may read the profile folder;
-it relies on the permissions Windows gives the user's own AppData folder.
-Monolith keeps no log, sends no telemetry and checks for no updates. A card
-you save goes to your Downloads folder.
+The profile is the only copy of your identities. Nothing recovers it, or
+a forgotten passphrase. On Windows, Monolith does not check who else may
+read the profile folder; it relies on the permissions Windows gives the
+user's own AppData folder. Monolith keeps no log, sends no telemetry and
+checks for no updates. A card you save goes to your Downloads folder.
+
+Updating
+--------
+
+Close Monolith, then replace this folder with the new one. The profile and
+the settings are not in this folder and stay as they are. A profile saved
+by a newer version cannot be opened by an older one.
+
+Removing
+--------
+
+Delete this folder. The profile and the settings are not in it and stay:
+delete %LOCALAPPDATA%\Monolith yourself only if you no longer want your
+identities, contacts and messages. That cannot be undone.
