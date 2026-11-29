@@ -21,7 +21,6 @@ pub mod window;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Instant;
@@ -122,6 +121,53 @@ impl Options {
     }
 }
 
+/// Why the client did not start, in words for whoever started it from a
+/// terminal. On Windows nothing shows them: the program has no console.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartError {
+    /// The memory of the process could not be kept out of core dumps.
+    MemoryNotPrivate,
+    /// The window could not be opened.
+    Window,
+}
+
+impl core::fmt::Display for StartError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::MemoryNotPrivate => {
+                "Monolith could not keep its memory out of crash dumps, so it did not start."
+            }
+            Self::Window => {
+                "Monolith could not open its window. It needs a graphical session and a \
+                 graphics driver with OpenGL 2.1 or OpenGL ES 2.0."
+            }
+        })
+    }
+}
+
+impl core::error::Error for StartError {}
+
+/// Keeps keys, passphrases and message text out of core dumps, on Linux:
+/// the limit of a core file is made zero, and the process not dumpable,
+/// which a core pattern that pipes to a handler (`systemd-coredump`,
+/// `apport`) obeys as well, and which also keeps another process of the
+/// same user from attaching to this one. To be called first, before any
+/// thread starts, so that every thread has it. Does nothing elsewhere.
+pub fn keep_memory_private() -> Result<(), StartError> {
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::process::{DumpableBehavior, Resource, Rlimit};
+        let none = Rlimit {
+            current: Some(0),
+            maximum: Some(0),
+        };
+        rustix::process::setrlimit(Resource::Core, none)
+            .and_then(|()| rustix::process::set_dumpable_behavior(DumpableBehavior::NotDumpable))
+            .map_err(|_| StartError::MemoryNotPrivate)?;
+    }
+    Ok(())
+}
+
 /// The Tor the runtime uses: the settings if they are complete, and the
 /// default otherwise. Authentication is SAFECOOKIE in either case, even
 /// with no cookie file to read: then Tor refuses Monolith, and the screens
@@ -177,7 +223,7 @@ fn cookie_here(path: &Path) -> bool {
 }
 
 /// Runs the client until its window closes.
-pub fn run(options: Options) -> ExitCode {
+pub fn run(options: Options) -> Result<(), StartError> {
     let presets = places::tor_presets();
     let default_tor = presets
         .first()
@@ -210,7 +256,7 @@ pub fn run(options: Options) -> ExitCode {
     }
     // The default endpoints always parse; nothing else is ever used.
     let Some(tor) = backend_config(&config.preferences.tor, filtered) else {
-        return ExitCode::FAILURE;
+        return Err(StartError::Window);
     };
     let (data_dir, data_dir_refused) =
         named_or_default(options.data_dir, kept, || places::data_dir().filter(here));
@@ -275,10 +321,7 @@ pub fn run(options: Options) -> ExitCode {
         }),
     );
     drop(threads);
-    match started {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(_) => ExitCode::FAILURE,
-    }
+    started.map_err(|_| StartError::Window)
 }
 
 #[cfg(test)]

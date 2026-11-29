@@ -2,7 +2,8 @@
 
 // No console window on Windows.
 #![windows_subsystem = "windows"]
-// Wrong arguments are told to whoever started the client from a terminal.
+// Wrong arguments, and a start that failed, are told to whoever started the
+// client from a terminal.
 #![allow(clippy::print_stderr)]
 
 use std::process::ExitCode;
@@ -10,11 +11,18 @@ use std::process::ExitCode;
 use monolith_desktop::Options;
 
 fn main() -> ExitCode {
-    match Options::parse(std::env::args_os().skip(1)) {
-        Ok(options) => monolith_desktop::run(options),
-        Err(usage) => {
-            eprintln!("{usage}");
-            ExitCode::from(64)
+    // First, before any thread starts.
+    let started = monolith_desktop::keep_memory_private().and_then(|()| {
+        match Options::parse(std::env::args_os().skip(1)) {
+            Ok(options) => monolith_desktop::run(options).map(|()| ExitCode::SUCCESS),
+            Err(usage) => {
+                eprintln!("{usage}");
+                Ok(ExitCode::from(64))
+            }
         }
-    }
+    });
+    started.unwrap_or_else(|error| {
+        eprintln!("{error}");
+        ExitCode::FAILURE
+    })
 }

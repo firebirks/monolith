@@ -349,8 +349,12 @@ the core or of the `monolith` binary.
   at the minimum Rust version without `unsafe` in Monolith: opening a file
   relative to a directory handle with `O_NOFOLLOW`, `fstat` of a handle,
   the user id for the owner check, `flock` for the single-instance lock,
-  and `fsync` of a directory. Monolith keeps `unsafe_code = "forbid"`.
-- Enabled: `std`, `fs`, `process` (for `getuid`). On Linux it uses its
+  and `fsync` of a directory. Since the beta it is also a dependency of
+  `monolith-desktop` on Linux, which sets the core file limit to zero and
+  makes the process not dumpable at its start (`setrlimit`, `prctl`
+  `PR_SET_DUMPABLE`). Monolith keeps `unsafe_code = "forbid"`.
+- Enabled: `std`, `fs`, `process` (for `getuid`, `setrlimit` and
+  `prctl`). On Linux it uses its
   raw system call back end (`linux-raw-sys`), not `libc`.
 - Advisories: RUSTSEC-2026-0486 (2026-10-27, after the final
   verification of Phase 8): from 1.0.0 to 1.1.5 the extended-attribute

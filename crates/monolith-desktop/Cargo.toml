@@ -28,6 +28,11 @@ monolith-ui-model = { path = "../monolith-ui-model" }
 tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
 zeroize = { workspace = true, features = ["alloc"] }
 
+# On Linux the client keeps its memory out of core dumps before any thread
+# starts (`keep_memory_private` in src/lib.rs).
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix.workspace = true
+
 # The tests of src/files.rs make pipes and watch them on Unix. A card file
 # is opened by monolith_storage::local, without waiting.
 [target.'cfg(unix)'.dev-dependencies]
