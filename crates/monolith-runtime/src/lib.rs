@@ -67,6 +67,10 @@ pub enum OpenError {
     /// vault: the vault is one from before Phase 5 put back beside a newer
     /// store. Nothing was changed; the user decides which to keep.
     MessageStore,
+    /// The vault or a store beside it was written by a newer version of
+    /// Monolith, in a format or payload version this build does not read.
+    /// Nothing was changed; a newer build opens it.
+    Newer,
     /// The disk failed.
     Io,
 }
@@ -83,6 +87,7 @@ impl fmt::Display for OpenError {
             Self::RecoveryNeeded => "an interrupted write needs a decision",
             Self::Invalid => "the stored state does not validate",
             Self::MessageStore => "the message store belongs to another vault",
+            Self::Newer => "written by a newer version",
             Self::Io => "disk failure",
         })
     }
@@ -99,6 +104,7 @@ fn storage(error: StorageError) -> OpenError {
         StorageError::Exists => OpenError::Exists,
         StorageError::Permissions => OpenError::Permissions,
         StorageError::RecoveryNeeded => OpenError::RecoveryNeeded,
+        StorageError::UnsupportedVersion => OpenError::Newer,
         StorageError::Io => OpenError::Io,
         _ => OpenError::Invalid,
     }

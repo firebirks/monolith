@@ -239,6 +239,7 @@ pub(crate) fn open_error(error: OpenError) -> Failure {
         OpenError::Permissions => Failure::UnsafePermissions,
         OpenError::RecoveryNeeded => Failure::RecoveryNeeded,
         OpenError::Invalid => Failure::Damaged,
+        OpenError::Newer => Failure::NewerProfile,
         OpenError::MessageStore => Failure::MessageStoreMismatch,
         OpenError::Io => Failure::Disk,
         // Not found where one was seen, or found where none was: the
@@ -296,6 +297,12 @@ mod tests {
         assert_eq!(handle.identity(), identity(&owner));
         assert_eq!(contact_ids(handle).unwrap(), (owner, record));
         assert_eq!(identity_id(identity(&owner)).unwrap(), owner);
+    }
+
+    #[test]
+    fn a_profile_of_a_newer_version_is_not_said_damaged() {
+        assert_eq!(open_error(OpenError::Newer), Failure::NewerProfile);
+        assert_eq!(open_error(OpenError::Invalid), Failure::Damaged);
     }
 
     #[test]

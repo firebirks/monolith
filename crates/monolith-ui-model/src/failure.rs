@@ -17,6 +17,8 @@ pub enum Failure {
     RecoveryNeeded,
     /// The stored data does not validate.
     Damaged,
+    /// The profile was saved by a newer version of Monolith.
+    NewerProfile,
     /// The message store belongs to another vault.
     MessageStoreMismatch,
     /// The disk failed.
@@ -126,6 +128,10 @@ impl Failure {
                  does not repair it. Keep the profile folder; to start a new profile, move the \
                  folder elsewhere and start Monolith again."
             }
+            Self::NewerProfile => {
+                "This profile was saved by a newer version of Monolith, which this version \
+                 cannot open. Nothing was changed. Open it with that version or a later one."
+            }
             Self::MessageStoreMismatch => {
                 "The saved messages belong to a different profile. Nothing was changed. Keep \
                  the profile folder; to start a new profile, move the folder elsewhere and start \
@@ -227,6 +233,16 @@ mod tests {
             crate::present::MAX_PASSPHRASE_CHARS
         );
         assert!(Failure::UnusablePassphrase.message().contains(&limit));
+    }
+
+    #[test]
+    fn a_profile_of_a_newer_version_is_kept_for_the_newer_version() {
+        let words = Failure::NewerProfile.message();
+        assert!(words.contains("newer version of Monolith"), "{words}");
+        assert!(words.contains("Nothing was changed"), "{words}");
+        // Not the advice for a damaged profile: it is not set aside.
+        assert!(!words.contains("start a new profile"), "{words}");
+        assert!(!words.contains("damaged"), "{words}");
     }
 
     #[test]

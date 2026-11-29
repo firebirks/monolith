@@ -412,6 +412,9 @@ file.
   away by hand and start a new identity.
 - A newer `format_version` is refused. An older one is migrated by writing
   the new format through the normal atomic replace. There is no downgrade.
+  A vault or store of a newer format or payload version is reported as
+  `OpenError::Newer`, which the desktop says as a profile saved by a newer
+  version, nothing changed; it is not said to be damaged.
 - Only one process may use a data directory. A second one finds the lock
   held and exits.
 
