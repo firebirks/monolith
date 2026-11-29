@@ -356,7 +356,9 @@ $saveFaults = [ordered]@{
     'before the flush' = @{ fn = 'Write-P9SStateRegistryValue'; body = { param($C, $Name, $Text) $k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($C.AnchorKey, $true); try { $k.SetValue($Name, $Text, [Microsoft.Win32.RegistryValueKind]::String) } finally { $k.Dispose() }; throw 'injected: flush failed' } }
     'anchor read-back' = @{ fn = 'Write-P9SStateRegistryValue'; body = { param($C, $Name, $Text) throw 'injected: the value read back is not the one written' } }
 }
-function Save-WithFault($E, $C, [string]$Fault) {
+# One fault of a save applied around $Body (given the context), then put back.
+function Save-WithFault($E, $C, [string]$Fault) { Use-SaveFault $E $C $Fault { param($cc) Save-Again $cc } }
+function Use-SaveFault($E, $C, [string]$Fault, [scriptblock]$Body) {
     $fx = $saveFaults[$Fault]; $ov = $null; $rule = $null
     if ($fx.ctx) { foreach ($k in $fx.ctx.Keys) { $C | Add-Member -NotePropertyName $k -NotePropertyValue $fx.ctx[$k] -Force } }
     if ($fx.fn) { $ov = Set-Override $fx.fn $fx.body }
@@ -365,7 +367,7 @@ function Save-WithFault($E, $C, [string]$Fault) {
         $sec = $kk.GetAccessControl(); $rule = [Security.AccessControl.RegistryAccessRule]::new([Security.Principal.SecurityIdentifier]::new($me), [Security.AccessControl.RegistryRights]::SetValue, [Security.AccessControl.AccessControlType]::Deny)
         $sec.AddAccessRule($rule); $kk.SetAccessControl($sec); $kk.Dispose()
     }
-    try { Save-Again $C } finally {
+    try { & $Body $C } finally {
         if ($ov) { Reset-Override $ov }
         if ($rule) { $kk = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($E.key, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, [Security.AccessControl.RegistryRights]'ReadKey, ChangePermissions'); $sec = $kk.GetAccessControl(); $null = $sec.RemoveAccessRule($rule); $kk.SetAccessControl($sec); $kk.Dispose() }
         foreach ($k in 'WriteLedger', 'WriteLedgerRevision') { $C.PSObject.Properties.Remove($k) }
@@ -422,12 +424,16 @@ Case 'N05' 'the state folder changed between the recheck under the lock and the 
         else { Expect ($r2.outcome -ceq 'REFUSED' -and (Has $r2 $changes[$ck].want) -and $c.Calls.Count -eq 0) "${ck}: the next action: $(Why $r2)" }
     }
 }
-Case 'N06' 'an emergency whose state folder changes after its recheck: with no validation the stop request records the request and the dispatch is refused (spent, unresolved); with an unresolved validation the ledger cannot take the mark and nothing is sent; once re-anchored the request stays spent' {
+Case 'N06' 'an emergency whose state folder changes after its recheck: the ledger record of its request (an emergency request of its own, or the request of an unresolved validation) cannot take the mark and nothing is sent; the ledger keeps the request, and once re-anchored it stays spent' {
     $e = New-Env 'n06a'; Install-New $e; $c = New-EnvCoordCtx $e; $null = Open $c
     $c.Prov.onVmRead = { param($vm) Remove-Anchor $e }.GetNewClosure()
     $r = Act $c @{ Action = 'emergency.acpi-shutdown'; Vm = 'P9S-D12' }
-    $q = Read-P9SStopRequestState $c
-    Expect ($r.outcome -ceq 'FAILED' -and (Has $r 'EMERGENCY_UNRESOLVED') -and (Has $r 'STATE_NOT_READY:ANCHOR_MISSING') -and $c.Calls.Count -eq 0 -and $q.ok -and $q.doc.acpi.Contains('P9S-D12')) "no validation: $(Why $r); calls $($c.Calls.Count); recorded $($q.ok -and $q.doc.acpi.Contains('P9S-D12'))"
+    $q = Read-P9SStopRequestState $c; $oq = @(Get-P9SAcpiOpenEmergency (Read-P9SAcpiLedger $c).doc 'P9S-D12')
+    Expect ($r.outcome -ceq 'FAILED' -and (Has $r 'EMERGENCY_UNRESOLVED') -and (Has $r 'ACPI_REQUEST_NOT_SENT') -and $c.Calls.Count -eq 0 -and -not ($q.ok -and $q.doc.acpi.Contains('P9S-D12')) -and $oq.Count -eq 1) "no validation: $(Why $r); calls $($c.Calls.Count); in the stop request $($q.ok -and $q.doc.acpi.Contains('P9S-D12')); open ledger requests $($oq.Count)"
+    $ri = New-P9SStateInitContext -State (New-EnvCtx $e) -VmNames @('P9S-D12', 'P9S-U24') -ReadVmStateIn { param($vm, $dir) 'off' } -CountVmProcesses { 0 }
+    $ra = Invoke-P9SStateReanchor -I $ri
+    $r = Act $c @{ Action = 'emergency.acpi-shutdown'; Vm = 'P9S-D12' }
+    Expect ($ra.outcome -ceq 'DONE' -and $r.outcome -ceq 'REFUSED' -and (Has $r 'ACPI_ALREADY_REQUESTED') -and $c.Calls.Count -eq 0) "no validation, once re-anchored: $(Why $ra) / $(Why $r)"
     $e = New-Env 'n06b'; Install-New $e; $c = New-EnvCoordCtx $e; $null = Open $c
     $lg = Read-P9SAcpiLedger $c
     $lg.doc.entries = @([ordered]@{ authorization_id = 'acpiauth-20261127-0000aaaa'; target_vm = 'P9S-D12'; phase = 'RUNNING'; startups_used = 1; acpi_used = 0; acpi_source = $null; events = @() })
@@ -633,7 +639,9 @@ Case 'N11' 'another process changes the state folder while an action of this one
         if (-not $j) { Expect $false "${tag}: no result: $(Get-WorkerErr $x.w)"; continue }
         if ($x.change -ceq 'none') { Expect ($sent.Count -eq 1 -and $j.outcome -cin 'DISPATCHED', 'DONE') "${tag}: $($j.outcome) [$(@($j.reasons) -join ',')]; dispatched $($sent.Count)" }
         else {
-            Expect ($sent.Count -eq 0 -and $j.outcome -cin 'REFUSED', 'FAILED' -and (@($j.reasons) -ccontains $changes[$plan[$x.change]].want)) "${tag}: $($j.outcome) [$(@($j.reasons) -join ',')]; dispatched $($sent.Count)"
+            # an emergency fails already at the anchor mark of its ledger record
+            $want = if ($x.what -ceq 'emergency') { 'ACPI_REQUEST_NOT_SENT' } else { $changes[$plan[$x.change]].want }
+            Expect ($sent.Count -eq 0 -and $j.outcome -cin 'REFUSED', 'FAILED' -and (@($j.reasons) -ccontains $want)) "${tag}: $($j.outcome) [$(@($j.reasons) -join ',')]; dispatched $($sent.Count)"
         }
         Expect (-not (Get-WorkerErr $x.w)) "${tag}: errors: $(Get-WorkerErr $x.w)"
     }
@@ -777,6 +785,225 @@ Case 'N17' 'while another process makes the first save of a migrated version 1 l
         Expect ($j -and $j.saved -eq $true -and (Get-MarkPosition $x.e) -ceq 'equal' -and -not (Get-WorkerErr $x.w)) "$($x.pt): saved $(if ($j) { $j.saved } else { 'no result' }); anchor $(Get-MarkPosition $x.e) the ledger; errors: $(Get-WorkerErr $x.w)"
         $null = Test-Status $x.e 'READY' -Label "$($x.pt), after the save"
     }
+}
+
+# ================================================================ emergency requests in the ledger
+# A child process running one emergency.acpi-shutdown, session.close or
+# session.open on a synthetic installed folder, through the real ledger
+# save, the real classifier and the anchor in a test key. Its points are
+# counted (<name>#<n>): before the ledger is written, after it, after its
+# revision record, after the registry write before its flush (anchor-set,
+# with -Point naming it), after the mark, before and after a stop request
+# write, after a session record write, at the dispatch and after it. At the
+# point -Point names it writes <out>.reached, then ends by TerminateProcess,
+# or with -Events waits there until the parent lets it go on. The VM states
+# come from a file the parent writes; the dispatch is appended to a log.
+$emWorker = Join-Path $OutDir 'emerg-worker.ps1'
+[IO.File]::WriteAllText($emWorker, @'
+param([string]$Kit, [string]$Lad, [string]$Tmp, [string]$Key, [string]$Out, [string]$Action, [string]$Target, [string]$Point, [string]$Events, [string]$VmFile, [string]$Log, [string]$Monitor, [long]$Now, [long]$Freq, [int]$WaitMs = 10000)
+$ErrorActionPreference = 'Stop'
+. (Join-Path $Kit 'hostmon-lib.ps1'); . (Join-Path $Kit 'coordinator-lib.ps1'); . (Join-Path $Kit 'p9s-state.ps1'); . (Join-Path $Kit 'p9s-state-init.ps1')
+$script:sc = New-P9SStateContext -LocalAppData $Lad -TempPath $Tmp -AnchorKey $Key
+$script:point = $Point; $script:out = $Out; $script:events = $Events; $script:n = @{}; $script:vmFile = $VmFile; $script:log = $Log
+$script:mon = [IO.File]::ReadAllText($Monitor); $script:now = $Now
+function Stop-Here([string]$P) {
+    $script:n[$P] = 1 + [int]$script:n[$P]
+    if ("$P#$($script:n[$P])" -cne $script:point) { return }
+    [IO.File]::WriteAllText("$($script:out).reached", $script:point)
+    if (-not $script:events) { [Diagnostics.Process]::GetCurrentProcess().Kill() }
+    $null = [Threading.EventWaitHandle]::OpenExisting("$($script:events)-reached").Set()
+    if (-not [Threading.EventWaitHandle]::OpenExisting("$($script:events)-go").WaitOne(120000)) { throw 'not let go' }
+}
+$script:origSession = Get-Content -LiteralPath function:script:Save-P9SSession
+$script:origStop = Get-Content -LiteralPath function:script:Save-P9SStopRequest
+$script:origRaise = Get-Content -LiteralPath function:script:Add-P9SStopRequestIfAbsent
+Set-Item -LiteralPath function:script:Save-P9SSession -Value { param($C, $S) & $script:origSession $C $S; Stop-Here 'session-saved' }
+Set-Item -LiteralPath function:script:Save-P9SStopRequest -Value { param($C, $R) Stop-Here 'before-stop'; & $script:origStop $C $R; Stop-Here 'stop-saved' }
+Set-Item -LiteralPath function:script:Add-P9SStopRequestIfAbsent -Value { param($C) $x = & $script:origRaise $C; Stop-Here 'raised'; $x }
+if ($Point -clike 'anchor-set#*') {
+    Set-Item -LiteralPath function:script:Write-P9SStateRegistryValue -Value { param($C, $Name, $Text) $k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($C.AnchorKey, $true); $k.SetValue($Name, $Text, [Microsoft.Win32.RegistryValueKind]::String); Stop-Here 'anchor-set'; $k.Flush(); $k.Dispose() }
+}
+$dir = $script:sc.StateDir; $me = Get-Process -Id $PID
+$ctx = [pscustomobject]@{
+    StatePath = Join-Path $dir 'state.json'; SessionPath = Join-Path $dir 'coordinator-session.json'; LockPath = Join-Path $dir 'coordinator.lock'
+    StopRequestPath = Join-Path $dir 'coordinator-stop.request'; AuditPath = Join-Path $dir 'coordinator-audit.jsonl'; ThresholdsPath = Join-Path $Kit 'paging-thresholds.json'
+    ReadState = { param($p) [pscustomobject]@{ ok = $true; text = $script:mon; error = $null } }
+    NowQpc = { $script:now }; QpcFrequency = $Freq; IsMonitorAlive = { param($a, $b) $true }
+    ReadVmState = { param($vmName) Stop-Here 'vm-read'; [string]([IO.File]::ReadAllText($script:vmFile) | ConvertFrom-Json -AsHashtable)[$vmName] }
+    ReadVmConfig = { param($vmName) @() }
+    Dispatch = @{ 'vm.acpi' = { param($vmName) Stop-Here 'dispatch-entered'; [IO.File]::AppendAllText($script:log, "vm.acpi $vmName $PID`n"); Stop-Here 'dispatch-returned' }
+        'vm.start' = { param($vmName) [IO.File]::AppendAllText($script:log, "vm.start $vmName $PID`n") } }
+    Sleep = { param($ms) }; Pid = $PID; ProcessStartTicks = $me.StartTime.ToUniversalTime().Ticks
+    EmergencyLockWaitMs = $WaitMs; CalibrationHostChecks = { @() }
+    ObservationPath = Join-Path $dir 'vm-observations.jsonl'; LedgerPath = Join-Path $dir 'acpi-validation-ledger.json'; UtcNow = { [DateTime]::UtcNow }; AcpiValidationLive = $true
+    CountVmProcesses = { 0 }
+    StateGate = { Get-P9SStateGateOf $script:sc }
+    UpdateLedgerMark = { param($rev, $sha) $ok = Update-P9SStateLedgerMarkOf $script:sc $rev $sha; Stop-Here 'mark-written'; $ok }
+    WriteLedger = { param($p, $t) Stop-Here 'before-ledger'; Write-StateAtomic -Path $p -Text $t; Stop-Here 'ledger-written' }
+    WriteLedgerRevision = { param($p, $t) Write-StateAtomic -Path $p -Text $t; Stop-Here 'revision-written' }
+}
+$req = switch ($Action) { 'emergency' { @{ Action = 'emergency.acpi-shutdown'; Vm = $Target; Seconds = 4 } } 'close' { @{ Action = 'session.close' } } default { @{ Action = 'session.open'; Kind = 'Test' } } }
+$r = Invoke-P9SAction -Ctx $ctx -Request $req
+[IO.File]::WriteAllText("$Out.json", ([ordered]@{ outcome = $r.outcome; reasons = @($r.reasons); dispatched = $r.dispatched; lines = @($r.lines) } | ConvertTo-Json -Compress))
+'@, [Text.UTF8Encoding]::new($false))
+# the VM states the children read, and the dispatches they make
+function Set-VmFile($E, [hashtable]$Vms) { $t = [ordered]@{ 'P9S-D12' = 'off'; 'P9S-U24' = 'off' }; foreach ($k in $Vms.Keys) { $t[$k] = $Vms[$k] }; Write-Text (Join-Path $E.base 'vms.json') ($t | ConvertTo-Json) }
+function Get-AcpiLog($E) { $p = Join-Path $E.base 'acpi.log'; if (Test-Path -LiteralPath $p) { @([IO.File]::ReadAllLines($p) | Where-Object { $_ -like 'vm.acpi *' }) } else { @() } }
+function Start-EmWorker($E, [string]$Action, [string]$Point = '', $Ev = $null, [string]$Target = 'P9S-D12', [int]$WaitMs = 10000) {
+    $o = Join-Path $OutDir "em-$([guid]::NewGuid().ToString('N').Substring(0, 10))"; $q = { param($s) '"' + $s + '"' }
+    $al = @('-NoProfile', '-NonInteractive', '-File', (& $q $emWorker), '-Kit', (& $q $kit), '-Lad', (& $q $E.lad), '-Tmp', (& $q $E.tmp), '-Key', (& $q $E.key), '-Out', (& $q $o), '-Action', $Action, '-Target', $Target,
+        '-VmFile', (& $q (Join-Path $E.base 'vms.json')), '-Log', (& $q (Join-Path $E.base 'acpi.log')), '-Monitor', (& $q $monFile), '-Now', [string]$QNOW, '-Freq', [string]$QF, '-WaitMs', [string]$WaitMs)
+    if ($Point) { $al += @('-Point', $Point) }
+    if ($Ev) { $al += @('-Events', (& $q $Ev.name)) }
+    $p = Start-Process -FilePath $pw -PassThru -WindowStyle Hidden -ArgumentList $al -RedirectStandardOutput "$o.stdout" -RedirectStandardError "$o.stderr"; $null = $p.Handle
+    [pscustomobject]@{ p = $p; out = $o; point = $Point }
+}
+# a context of this process on the same folder and the same VM file and log
+function New-EmCtx($E) {
+    $c = New-EnvCoordCtx $E
+    $vf = Join-Path $E.base 'vms.json'; $lg = Join-Path $E.base 'acpi.log'
+    $c.ReadVmState = { param($vmName) [string]([IO.File]::ReadAllText($vf) | ConvertFrom-Json -AsHashtable)[$vmName] }.GetNewClosure()
+    $c.Dispatch['vm.acpi'] = { param($vmName) [IO.File]::AppendAllText($lg, "vm.acpi $vmName $PID`n") }.GetNewClosure()
+    $c
+}
+function EmAct($c, [string]$Target = 'P9S-D12') { Act $c @{ Action = 'emergency.acpi-shutdown'; Vm = $Target; Seconds = 4 } }
+function Get-OpenQ($E) { $lg = Read-P9SAcpiLedger ([pscustomobject]@{ LedgerPath = (Get-LedgerPath $E); SessionPath = (Join-Path $E.state 'coordinator-session.json'); StopRequestPath = (Join-Path $E.state 'coordinator-stop.request') }); if ($lg.ok) { @(Get-P9SAcpiOpenEmergency $lg.doc '') } else { $null } }
+function Wait-Reached($Ev, $W) { $sw = [Diagnostics.Stopwatch]::StartNew(); while ($sw.ElapsedMilliseconds -lt 120000) { if ($Ev.reached.WaitOne(200)) { return $true }; if ($W.p.HasExited) { return $Ev.reached.WaitOne(0) } }; $false }
+$emPoints = [ordered]@{
+    'before-ledger#1' = 'none'; 'ledger-written#1' = 'recorded'; 'revision-written#1' = 'recorded'; 'anchor-set#1' = 'recorded'; 'mark-written#1' = 'recorded'
+    'stop-saved#1' = 'recorded'; 'dispatch-entered#1' = 'recorded'; 'dispatch-returned#1' = 'sent'; 'mark-written#2' = 'sent'; 'ledger-written#3' = 'sent'
+}
+Case 'N18' 'an emergency ended by TerminateProcess at each point of its record and its dispatch (before the ledger, after it, after its revision record, after the registry write before its flush, after the mark, after the stop request, at the dispatch, after it, after the record that it was sent, with the outcome written): READY; once the ledger holds the request it is spent and never sent again; at most one request reaches the VM; the close ends it only once the VM is off' {
+    $runs = @(foreach ($pt in $emPoints.Keys) {
+        $e = New-Env "n18-$($pt -replace '[#]', '-')"; Install-New $e; Set-VmFile $e @{ 'P9S-D12' = 'running' }
+        $c = New-EmCtx $e; $null = Open $c
+        [pscustomobject]@{ pt = $pt; e = $e; c = $c; w = (Start-EmWorker $e 'emergency' $pt); rev = (Get-Mark (Get-LedgerPath $e)).revision }
+    })
+    foreach ($x in $runs) {
+        $null = $x.w.p.WaitForExit(120000)
+        $kind = $emPoints[$x.pt]
+        Expect ((Test-Path -LiteralPath "$($x.w.out).reached") -and -not (Test-Path -LiteralPath "$($x.w.out).json")) "$($x.pt): the process was not ended at its point $(Get-WorkerErr $x.w)"
+        $null = Test-Status $x.e 'READY' -Label $x.pt
+        $pos = Get-MarkPosition $x.e; $oq = @(Get-OpenQ $x.e); $sent0 = @(Get-AcpiLog $x.e).Count
+        Expect ($pos -cin 'equal', 'behind' -and $oq.Count -eq [int]($kind -cne 'none') -and $sent0 -eq [int]($kind -ceq 'sent')) "$($x.pt): anchor $pos; open requests $($oq.Count); sent $sent0"
+        $m = EmAct $x.c
+        $sent1 = @(Get-AcpiLog $x.e).Count
+        if ($kind -ceq 'none') { Expect ($m.dispatched -eq 1 -and $sent1 -eq 1) "$($x.pt): the next emergency: $(Why $m); sent $sent1" }
+        else { Expect ($m.outcome -ceq 'REFUSED' -and (Has $m 'ACPI_ALREADY_REQUESTED') -and $sent1 -eq $sent0) "$($x.pt): the next emergency: $(Why $m); sent $sent1" }
+        $cl = Act $x.c @{ Action = 'session.close' }
+        Expect ($cl.outcome -ceq 'REFUSED' -and (Has $cl 'EMERGENCY_UNRESOLVED')) "$($x.pt): close while the VM runs: $(Why $cl)"
+        Set-VmFile $x.e @{}
+        $cl2 = Act $x.c @{ Action = 'session.close' }
+        Expect ($cl2.outcome -ceq 'DONE' -and @(Get-OpenQ $x.e).Count -eq 0 -and -not (Test-Path -LiteralPath $x.c.StopRequestPath) -and (Get-MarkPosition $x.e) -ceq 'equal') "$($x.pt): close once off: $(Why $cl2); anchor $(Get-MarkPosition $x.e)"
+        $null = Test-Status $x.e 'READY' -Label "$($x.pt), closed"
+    }
+}
+Case 'N19' 'the record of an emergency failing at each fault of a save (the ledger write, its read-back, its revision record, the registry write refused, the flush, the anchor read-back): nothing is sent; READY; a request the ledger holds stays spent, one it does not is sent once' {
+    $i = 0
+    foreach ($fk in $saveFaults.Keys) {
+        $i++; $e = New-Env "n19-$i"; Install-New $e; Set-VmFile $e @{ 'P9S-D12' = 'running' }; $c = New-EmCtx $e
+        $m = Use-SaveFault $e $c $fk { param($cc) EmAct $cc }
+        Expect ($m.outcome -ceq 'FAILED' -and (Has $m 'ACPI_REQUEST_NOT_SENT') -and @(Get-AcpiLog $e).Count -eq 0) "${fk}: $(Why $m)"
+        $null = Test-Status $e 'READY' -Label $fk
+        $held = @(Get-OpenQ $e).Count
+        Expect ($held -eq [int]($fk -cne 'ledger write')) "${fk}: open requests $held"
+        $m2 = EmAct $c
+        if ($held) { Expect ($m2.outcome -ceq 'REFUSED' -and (Has $m2 'ACPI_ALREADY_REQUESTED') -and @(Get-AcpiLog $e).Count -eq 0) "${fk}: the next emergency: $(Why $m2)" }
+        else { Expect ($m2.dispatched -eq 1 -and @(Get-AcpiLog $e).Count -eq 1) "${fk}: the next emergency: $(Why $m2)" }
+        Expect ((Get-MarkPosition $e) -cin 'equal', 'behind') "${fk}: anchor $(Get-MarkPosition $e)"
+    }
+}
+Case 'N20' 'two processes, ordered by named events: a second emergency while the first holds its recorded request under the lock refuses at once; an emergency while a close holds the hold after ending the request in the ledger sends nothing; a close while an emergency holds the hold after its raise keeps the stop request; one request per opportunity' {
+    # a: A held after the mark of its record, B from another process
+    $e = New-Env 'n20a'; Install-New $e; Set-VmFile $e @{ 'P9S-D12' = 'running' }; $c = New-EmCtx $e
+    $ev = New-Events 'n20a'; $wa = Start-EmWorker $e 'emergency' 'mark-written#1' $ev
+    if (-not (Wait-Reached $ev $wa)) { Expect $false "a: A not held $(Get-WorkerErr $wa)" } else {
+        $wb = Start-EmWorker $e 'emergency'; $null = $wb.p.WaitForExit(120000); $jb = Get-WorkerResult $wb
+        $null = $ev.go.Set(); $null = $wa.p.WaitForExit(120000); $ja = Get-WorkerResult $wa
+        Expect ($jb.outcome -ceq 'REFUSED' -and @($jb.reasons) -ccontains 'ACPI_ALREADY_REQUESTED' -and $ja.dispatched -eq 1 -and @(Get-AcpiLog $e).Count -eq 1 -and @(Get-OpenQ $e).Count -eq 1) "a: B $($jb.outcome) [$(@($jb.reasons) -join ',')]; A $($ja.outcome) $($ja.dispatched); sent $(@(Get-AcpiLog $e).Count)"
+    }
+    # b: a close held after it ended the request in the ledger (it holds the
+    # lock and the hold); the VM started again; an emergency of this process
+    $e = New-Env 'n20b'; Install-New $e; Set-VmFile $e @{ 'P9S-D12' = 'running' }; $c = New-EmCtx $e
+    $m0 = EmAct $c; Set-VmFile $e @{}
+    $ev = New-Events 'n20b'; $wc = Start-EmWorker $e 'close' 'ledger-written#1' $ev
+    if (-not (Wait-Reached $ev $wc)) { Expect $false "b: the close not held $(Get-WorkerErr $wc)" } else {
+        Set-VmFile $e @{ 'P9S-D12' = 'running' }
+        $m1 = EmAct $c
+        $null = $ev.go.Set(); $null = $wc.p.WaitForExit(120000); $jc = Get-WorkerResult $wc
+        Expect ($m0.dispatched -eq 1 -and $m1.outcome -ceq 'REFUSED' -and $m1.dispatched -eq 0 -and @(Get-AcpiLog $e).Count -eq 1 -and $jc.outcome -ceq 'DONE') "b: emergency during the close $(Why $m1); close $($jc.outcome) [$(@($jc.reasons) -join ',')]; sent $(@(Get-AcpiLog $e).Count)"
+        $m2 = EmAct $c
+        Expect ($m2.dispatched -eq 1 -and @(Get-AcpiLog $e).Count -eq 2) "b: after the close, a new opportunity: $(Why $m2)"
+    }
+    # c: an emergency held after its raise (it holds the hold, not the lock);
+    # a close of this process
+    $e = New-Env 'n20c'; Install-New $e; Set-VmFile $e @{ 'P9S-D12' = 'running' }; $c = New-EmCtx $e
+    $ev = New-Events 'n20c'; $wa = Start-EmWorker $e 'emergency' 'raised#1' $ev
+    if (-not (Wait-Reached $ev $wa)) { Expect $false "c: A not held $(Get-WorkerErr $wa)" } else {
+        $cl = Act $c @{ Action = 'session.close' }
+        $kept = Test-Path -LiteralPath $c.StopRequestPath
+        $null = $ev.go.Set(); $null = $wa.p.WaitForExit(120000); $ja = Get-WorkerResult $wa
+        Expect ($cl.outcome -ceq 'REFUSED' -and (Has $cl 'EMERGENCY_IN_PROGRESS') -and $kept -and $ja.dispatched -eq 1 -and @(Get-AcpiLog $e).Count -eq 1) "c: close $(Why $cl); stop request kept $kept; A $($ja.outcome)"
+    }
+}
+Case 'N21' 'a session.close ended by TerminateProcess at each point (before the ledger, after it, after its revision record, after the registry write before its flush, after the mark, after the session record): READY; nothing is sent while what it did not finish stays; the next close ends it; the VM started again gets one new request' {
+    $cp = 'before-ledger#1', 'ledger-written#1', 'revision-written#1', 'anchor-set#1', 'mark-written#1', 'session-saved#1'
+    $runs = @(foreach ($pt in $cp) {
+        $e = New-Env "n21-$($pt -replace '[#]', '-')"; Install-New $e; Set-VmFile $e @{ 'P9S-D12' = 'running' }
+        $c = New-EmCtx $e; $null = Open $c; $m0 = EmAct $c; Set-VmFile $e @{}
+        [pscustomobject]@{ pt = $pt; e = $e; c = $c; m0 = $m0; w = (Start-EmWorker $e 'close' $pt) }
+    })
+    foreach ($x in $runs) {
+        $null = $x.w.p.WaitForExit(120000)
+        Expect ($x.m0.dispatched -eq 1 -and (Test-Path -LiteralPath "$($x.w.out).reached") -and -not (Test-Path -LiteralPath "$($x.w.out).json")) "$($x.pt): setup $(Why $x.m0); not ended at its point $(Get-WorkerErr $x.w)"
+        $null = Test-Status $x.e 'READY' -Label $x.pt
+        $oq = @(Get-OpenQ $x.e).Count; $closedQ = [int]($x.pt -cne 'before-ledger#1')
+        Expect ($oq -eq 1 - $closedQ -and (Test-Path -LiteralPath $x.c.StopRequestPath)) "$($x.pt): open requests $oq; stop request $(Test-Path -LiteralPath $x.c.StopRequestPath)"
+        Set-VmFile $x.e @{ 'P9S-D12' = 'running' }
+        $m = EmAct $x.c
+        Expect ($m.outcome -ceq 'REFUSED' -and (Has $m 'ACPI_ALREADY_REQUESTED') -and @(Get-AcpiLog $x.e).Count -eq 1) "$($x.pt): the emergency before the next close: $(Why $m)"
+        Set-VmFile $x.e @{}
+        $cl = Act $x.c @{ Action = 'session.close' }
+        Expect ($cl.outcome -ceq 'DONE' -and @(Get-OpenQ $x.e).Count -eq 0 -and -not (Test-Path -LiteralPath $x.c.StopRequestPath)) "$($x.pt): the next close: $(Why $cl)"
+        Set-VmFile $x.e @{ 'P9S-D12' = 'running' }
+        $m2 = EmAct $x.c
+        Expect ($m2.dispatched -eq 1 -and @(Get-AcpiLog $x.e).Count -eq 2 -and (Get-MarkPosition $x.e) -cin 'equal', 'behind') "$($x.pt): a new opportunity: $(Why $m2)"
+    }
+}
+Case 'N22' 'the stop request deleted or replaced by an older copy while an emergency of another process holds its recorded request before the dispatch: another emergency refuses on the ledger; the first sends once; the close ends it once the VM is off' {
+    foreach ($how in 'deleted', 'older copy') {
+        $e = New-Env "n22-$($how -replace ' ', '-')"; Install-New $e; Set-VmFile $e @{ 'P9S-D12' = 'running' }; $c = New-EmCtx $e
+        $ev = New-Events "n22-$($how -replace ' ', '-')"; $wa = Start-EmWorker $e 'emergency' 'dispatch-entered#1' $ev
+        if (-not (Wait-Reached $ev $wa)) { Expect $false "${how}: A not held $(Get-WorkerErr $wa)"; continue }
+        if ($how -ceq 'deleted') { [IO.File]::Delete($c.StopRequestPath) } else { Write-Doc $c.StopRequestPath ([ordered]@{ reason = 'EMERGENCY_ACPI_SHUTDOWN'; utc = (Get-Utc); pid = 4242; acpi = [ordered]@{}; unresolved = [ordered]@{} }) }
+        $wb = Start-EmWorker $e 'emergency'; $null = $wb.p.WaitForExit(120000); $jb = Get-WorkerResult $wb
+        $null = $ev.go.Set(); $null = $wa.p.WaitForExit(120000); $ja = Get-WorkerResult $wa
+        Expect ($jb.outcome -ceq 'REFUSED' -and @($jb.reasons) -ccontains 'ACPI_ALREADY_REQUESTED' -and $ja.dispatched -eq 1 -and @(Get-AcpiLog $e).Count -eq 1) "${how}: B $($jb.outcome) [$(@($jb.reasons) -join ',')]; A $($ja.outcome); sent $(@(Get-AcpiLog $e).Count)"
+        Set-VmFile $e @{}
+        $cl = Act $c @{ Action = 'session.close' }
+        Expect ($cl.outcome -ceq 'DONE' -and @(Get-OpenQ $e).Count -eq 0) "${how}: close: $(Why $cl)"
+    }
+}
+function Add-FileDeny([string]$Path, [string]$Rights) {
+    $r = [Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new($me), [Security.AccessControl.FileSystemRights]$Rights, [Security.AccessControl.AccessControlType]::Deny)
+    $a = [IO.FileSystemAclExtensions]::GetAccessControl([IO.FileInfo]::new($Path)); $a.AddAccessRule($r); [IO.FileSystemAclExtensions]::SetAccessControl([IO.FileInfo]::new($Path), $a)
+    [pscustomobject]@{ path = $Path; rule = $r }
+}
+function Remove-FileDeny($D) { $a = [IO.FileSystemAclExtensions]::GetAccessControl([IO.FileInfo]::new($D.path)); $null = $a.RemoveAccessRule($D.rule); [IO.FileSystemAclExtensions]::SetAccessControl([IO.FileInfo]::new($D.path), $a) }
+Case 'N23' 'read access to the stop request, then to the ledger, taken away after a request was sent and given back: while either cannot be read nothing is sent and nothing is closed; once both are readable the request is still spent, and the close ends it once the VM is off' {
+    $e = New-Env 'n23'; Install-New $e; Set-VmFile $e @{ 'P9S-D12' = 'running' }; $c = New-EmCtx $e
+    $m0 = EmAct $c
+    foreach ($which in 'stop request', 'ledger') {
+        $p = if ($which -ceq 'ledger') { Get-LedgerPath $e } else { $c.StopRequestPath }
+        $d = Add-FileDeny $p 'ReadData'
+        try {
+            $m = EmAct $c; Set-VmFile $e @{}; $cl = Act $c @{ Action = 'session.close' }; Set-VmFile $e @{ 'P9S-D12' = 'running' }
+            Expect ($m.outcome -cin 'REFUSED', 'FAILED' -and $m.dispatched -eq 0 -and $cl.outcome -ceq 'REFUSED' -and @(Get-AcpiLog $e).Count -eq 1) "${which} unreadable: emergency $(Why $m) / close $(Why $cl)"
+        } finally { Remove-FileDeny $d }
+    }
+    $null = Test-Status $e 'READY' -Label 'readable again'
+    $m2 = EmAct $c; Set-VmFile $e @{}; $cl2 = Act $c @{ Action = 'session.close' }
+    Expect ($m0.dispatched -eq 1 -and $m2.outcome -ceq 'REFUSED' -and (Has $m2 'ACPI_ALREADY_REQUESTED') -and $cl2.outcome -ceq 'DONE' -and @(Get-OpenQ $e).Count -eq 0 -and @(Get-AcpiLog $e).Count -eq 1) "readable again: emergency $(Why $m2) / close $(Why $cl2)"
 }
 
 # ================================================================ the entry points on the real locations

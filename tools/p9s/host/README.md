@@ -68,12 +68,12 @@ does not touch Tor, Monolith or its profiles.
 | `tests/stagec-tests.ps1` | Configuration, credentials, ACPI shutdown, calibration, publication checks |
 | `tests/vbox-tests.ps1` | The VirtualBox layer: serialization, timeouts, crashes, recovery, coordinator use |
 | `tests/decouple-tests.ps1` | The monitor without VirtualBox; the VM-state observer |
-| `tests/acpival-tests.ps1` | The restricted ACPI validation: authorization, targets, budgets, recovery, races, damaged ledgers, the two ledger versions, low memory |
+| `tests/acpival-tests.ps1` | The restricted ACPI validation: authorization, targets, budgets, recovery, races, damaged ledgers, the two ledger versions, the emergency requests in the ledger and the stop request against it, low memory |
 | `tests/persist-tests.ps1` | The state status: the 17 statuses and their order, access errors, junctions, hard links, ACLs, no side effects; `state.init` in process: refusals, supersede, the VMs, the clock, the authorization rule |
 | `tests/setup-tests.ps1` | `state.init` in separate processes: every step as a crash point, the races |
 | `tests/migrate-tests.ps1` | `state.migrate` in process: the laboratory shape, every shape it refuses, the readers and the audit witness, locks, VMs, free space, resume and restart, writers at a given step |
 | `tests/migproc-tests.ps1` | `state.migrate` in separate processes: every step as a crash point, resume and restart crashes, the races, the coordinator's lock and hold against a migration |
-| `tests/enforce-tests.ps1` | The persistent state as the coordinator enforces it: the anchor mark of every ledger save, its faults and crash points, the state changed under an action in process and from another process, `state.reanchor`, the earlier folder after a migration, STOP and ABORT across a restart, the real context and the monitor on the default location |
+| `tests/enforce-tests.ps1` | The persistent state as the coordinator enforces it: the anchor mark of every ledger save, its faults and crash points, the state changed under an action in process and from another process, `state.reanchor`, the earlier folder after a migration, STOP and ABORT across a restart, the real context and the monitor on the default location; an emergency and a `session.close` from other processes, ended at or held at each point of their ledger record, dispatch and close, the faults of the record, read access taken away and given back |
 | `tests/run-all.ps1` | Runs and checks the eleven suites, and the mutants (local and CI) |
 | `tests/mutants.json` | The targeted faults and the tests that must detect them |
 
@@ -215,7 +215,7 @@ actions check again between chunks or every 5 s.
 | Action | What it does |
 | --- | --- |
 | `session.open -Kind Test` | Opens a test session on the current monitor run |
-| `session.close` | Closes it; discards an in-flight record and the stop request once each VM it records a request for is seen off, also when there is no session record; refused while an emergency waits for the lock |
+| `session.close` | Closes it; once each VM is seen off, closes the open emergency requests of the ledger first, then discards an in-flight record and the stop request, also when there is no session record; refused while an emergency waits for the lock |
 | `vm.start` | `VBoxManage startvm <vm> --type gui` |
 | `guest.type -Text` | Letters, digits, space, `-` `.` `~` (em dash); 120 at most; never Enter |
 | `guest.key -Key` | One of 18 named keys (Enter, Tab, CtrlQ, ...) |
@@ -254,21 +254,49 @@ state. A monitor STOP or ABORT changes none of this. The emergency
 cannot start a VM or send text.
 
 It sends a request only when it can establish that none has been sent
-to that VM: the stop request records each emergency request before it
-is sent, and the validation ledger records the request of an
-unresolved validation. Both are read again under the coordinator lock,
-so that a request another process sent while this one waited is seen.
-`session.close` reads the stop request, observes its VMs and removes it
-under the same lock, so no request is recorded or sent between its
-check and the removal. It does the same when there is no session record
+to that VM. The ACPI validation ledger is the record of every ACPI
+request: under the coordinator lock, before anything is sent, the
+emergency records its request there, as the one request of the
+unresolved validation of that VM when there is one, otherwise as an
+emergency request of its own (see the ledger below); then the stop
+request records it too, with the ledger revision and the ledger record
+of the request (`ledger_revision`, `ledger_requests`); then the request
+is dispatched. A request the ledger holds is spent, whether its dispatch
+happened, failed or never came (a crash in between): it is never sent
+again by the toolkit, also when the stop request is deleted, replaced
+by an older copy or lost. The stop request is an auxiliary record that
+halts the other actions; it grants nothing. Both are read again under
+the lock, so that a request another process recorded while this one
+waited is seen. A context without a ledger path has nothing to record a
+request in: its emergency sends nothing.
+
+`session.close` reads the stop request and the ledger, observes the VMs
+they name and, once it has observed each of them off (or aborted after
+its request), under the same lock closes the open emergency requests of
+the ledger and saves it, then the session record, then removes the stop
+request: no request is
+recorded or sent between its check and the removal, and a close that
+stops half way leaves the stop request, which the next close removes. A
+VM running, in another state, unreadable, not of this configuration or
+not observable (VirtualBox in doubt) keeps the request open and the
+close refused (`EMERGENCY_UNRESOLVED`); so does a ledger that cannot be
+read or written. The close does the same when there is no session record
 (an emergency under a monitor that has not halted writes none): the
 checks are the same and do not read the session record, a dry run
 changes nothing, only the stop request the close read is removed, and
-its audit record names the VMs that stop request recorded.
-When either record cannot be read, is missing after use or does not
-match (see "Uncertain request history"), the history is unknown and
+its audit record names the VMs that stop request recorded and the
+requests it closed. A closed request stays in the ledger as history and
+gives nothing back: the next request to that VM needs a VM running
+again, a new opportunity. While an emergency request is open,
+`session.open` and `acpi.open` are refused (`EMERGENCY_REQUEST_OPEN`), and
+the validation steps stop at their next check, also when the stop
+request was lost; `emergency.status` lists the open requests.
+When either record cannot be read, is missing after use, or the two
+disagree (see "Uncertain request history"), the history is unknown and
 nothing is sent (`SHUTDOWN_HISTORY_UNCERTAIN`). A request that cannot be
-recorded first is not sent either (`ACPI_REQUEST_NOT_SENT`).
+recorded first, in the ledger with its revision record and anchor mark
+and then in the stop request, is not sent either
+(`ACPI_REQUEST_NOT_SENT`).
 
 The emergency hold: an emergency takes `coordinator-emergency.hold`
 (shared) before it writes or relies on the stop request and keeps it
@@ -557,24 +585,37 @@ restored backup), not against someone who edits both files under the
 same Windows account.
 
 The ledger has two versions. Version 2 (`p9s-acpi-validation-ledger/2`)
-is version 1 plus `emergency`, the list that is to hold the ACPI requests
-of the emergency path, each with its id and its target VM, the ids
-unique. Version 1, the Debian session's among them, is read as it is,
-with or without a revision; every save writes version 2. The first save
-of a version 1 ledger keeps each entry byte for byte, keeps the revision
-count (the next revision, or 1 when there was none) and adds an empty
-`emergency` list; it is an ordinary save, with its revision record and,
-in an installed folder, the anchor mark last. Nothing converts a ledger
-on its own: a version 1 ledger stays version 1 until a validation step
-or an emergency writes the ledger anyway. This version records no
-emergency request and reads none. A version 2 ledger whose `emergency`
-list is missing or not a list, holds a request without its id or its VM
-or two requests of one id, a version 1 ledger with an `emergency` list,
-and a version 2 ledger that records any emergency request at all (only a
-later version or an edit writes one) are `ACPI_LEDGER_UNREADABLE`: a
-history the toolkit cannot interpret is not an unused budget. Recording
-the emergency requests in the ledger, and reading them, is a later step;
-until then the stop request alone records them, as before.
+is version 1 plus `emergency`, the list of the ACPI requests of the
+emergency path that no validation entry counts. Version 1, the Debian
+session's among them, is read as it is, with or without a revision;
+every save writes version 2. The first save of a version 1 ledger keeps
+each entry byte for byte, keeps the revision count (the next revision,
+or 1 when there was none) and adds the `emergency` list; it is an
+ordinary save, with its revision record and, in an installed folder,
+the anchor mark last. Nothing converts a ledger on its own: a version 1
+ledger stays version 1 until a validation step or an emergency writes
+the ledger anyway.
+
+An emergency request: `id` (`emergency-<UTC time>-<8 hex digits>`),
+`target_vm`, `session_id` (or none), `requested_utc`, `phase`,
+`closed_utc`, `closed_by` and `events`. Its phase is `REQUESTING` from
+the record until the dispatch returns (a request left there was never
+confirmed), `REQUESTED` once it returned, then `OFF_OBSERVED`,
+`ABORTED_OBSERVED` or `UNRESOLVED` at the end of the watch or when the
+dispatch failed. The phase informs; it gives nothing back. A request is
+open, and spends the one request of its VM, until a `session.close` that
+observes the VM off or aborted closes it (`closed_utc`, `closed_by`
+`session.close`); it then stays in the list as history. A version 2
+ledger whose `emergency` list is missing or not a list, or holds a
+request without its id or its VM, an id of another form, a VM name the
+configuration cannot hold, a session that is no text, a time that is no
+UTC time, an unknown phase, no events, a request closed by halves or by
+anything but `session.close`, two requests of one id or two open
+requests of one VM, and a version 1 ledger with an `emergency` list, are
+`ACPI_LEDGER_UNREADABLE`: an impossible history is not an unused budget.
+The toolkit of `ccf9b64` reads a ledger that records any emergency
+request as unreadable; earlier versions read any version 2 ledger as
+unreadable (see "Earlier versions and a version 2 ledger").
 
 | Phase | Meaning | What is possible next |
 | --- | --- | --- |
@@ -619,13 +660,20 @@ Outcomes: `VALIDATED`, `SHUTDOWN_LATE`, `OFF_AFTER_UNCONFIRMED_REQUEST`,
 | --- | --- | --- |
 | Normal validation | `acpi.open` ... `acpi.finalize` | A valid authorization, a readable ledger whose entry matches the session, and the monitor conditions above |
 | Emergency observation | `emergency.status`, `emergency.wait-off`, `session.status` | Nothing more: available with a damaged ledger, low memory, STOP, ABORT, or a stale or missing monitor; grants no ACPI request |
-| Emergency ACPI dispatch | `emergency.acpi-shutdown` | A readable stop request and ledger, no request recorded for the VM, the VM observed running, VirtualBox not quarantined, the coordinator lock; the request recorded before it is sent |
+| Emergency ACPI dispatch | `emergency.acpi-shutdown` | A readable stop request and ledger that agree, no request recorded for the VM in either, the VM observed running, VirtualBox not quarantined, the coordinator lock; the request recorded in the ledger, then in the stop request, before it is sent |
 | Operator-assisted recovery | Outside the coordinator | Whenever the request history is uncertain |
 
-When the ledger is missing after use, unreadable, stale or
-inconsistent, when a ledger entry no longer matches its validation
-session, or when the stop request cannot be read, the toolkit cannot
-tell whether an ACPI request was sent. It reports
+When the ledger is missing after use (its revision record, a validation
+session record or a stop request naming a ledger revision shows that it
+was used), unreadable, stale or inconsistent, when a ledger entry no
+longer matches its validation session, when the stop request cannot be
+read, names a ledger revision newer than the ledger (`ACPI_LEDGER_STALE`:
+the ledger was written back from an older copy with its revision
+record) or a ledger record of a request the ledger does not hold for that
+VM (`STOP_REQUEST_DIVERGENT`), or when the context has no ledger
+(`ACPI_LEDGER_UNAVAILABLE`), the toolkit cannot tell whether an ACPI
+request was sent. A ledger at a later revision than the stop request
+names is the expected case: other saves raise it. It reports
 `SHUTDOWN_HISTORY_UNCERTAIN` with the reason, and then:
 
 - no ACPI request is sent, by the validation or by the emergency path,
@@ -637,7 +685,7 @@ tell whether an ACPI request was sent. It reports
   measuring;
 - the files are kept as they are: no action repairs, resets or
   recreates the ledger or the stop request, and `session.close` keeps an
-  unreadable stop request;
+  unreadable stop request, and both files when they disagree;
 - `emergency.status` names the reason and the size, write time and
   digest prefix of each ledger file, and the audit records the same;
 - every new validation and every test session stays refused.
@@ -1106,20 +1154,24 @@ by this version alone:
 The cutover therefore also needs every earlier kit removed from the host
 and no earlier version running; nothing in this version can enforce that.
 
-Earlier versions and a version 2 ledger. Every earlier version knows only
-version 1 of the ledger and reads a version 2 ledger as unreadable
-(`ACPI_LEDGER_UNREADABLE`), so it opens no validation and no session and
-writes no ledger. From `b0e8876` an unreadable ledger also refuses every
-ACPI request, the emergency's included, and a version of the persistent
-state folder (from `d22bc96`) reports such a folder as `STATE_UNCERTAIN`
-and refuses everything but the observe actions. Going back to one of
-those kits after the first version 2 save therefore stops the validation
-and test actions until this version or a later one runs again; it never
-gives a budget back. The three versions before `b0e8876` (`f574cfd`,
-`2f4c609`, `67c62cc`) take an unreadable ledger for one that records no
-validation request: started with `-StatePath` on the persistent state
-folder while a validation is unresolved, their emergency could send a
-second request. Their default folder is the earlier one, which the
+Earlier versions and a version 2 ledger. Every version before `ccf9b64`
+knows only version 1 of the ledger and reads a version 2 ledger as
+unreadable (`ACPI_LEDGER_UNREADABLE`), so it opens no validation and no
+session and writes no ledger; `ccf9b64` reads version 2 but takes a
+ledger that records any emergency request as unreadable. From `b0e8876`
+an unreadable ledger also refuses every ACPI request, the emergency's
+included, and a version of the persistent state folder (from `d22bc96`)
+reports such a folder as `STATE_UNCERTAIN` and refuses everything but the
+observe actions. Going back to one of those kits after the first version
+2 save, or after the first emergency request, therefore stops the
+validation and test actions until this version or a later one runs
+again; it never gives a budget back, and it is never made safe by this
+version being fail-closed: the older kit decides with its own code. The
+three versions before `b0e8876` (`f574cfd`, `2f4c609`, `67c62cc`) take an
+unreadable ledger for one that records no request: started with
+`-StatePath` on the persistent state folder while a validation is
+unresolved, or while an emergency request of the ledger is open and its
+stop request is lost, their emergency could send a second request. Their default folder is the earlier one, which the
 tombstone closes; it is one more reason for the condition above (every
 earlier kit removed from the host). Putting the version 1 file back is a
 restored copy: older than its revision record (`ACPI_LEDGER_STALE`), or,
@@ -1320,6 +1372,7 @@ VirtualBox layer's records), the key `HKCU\Software\Monolith-P9S`,
 `%TEMP%\p9s-hostmon` of earlier versions and this folder's
 `p9s-local.json`; reverting the commit that added the folder removes the
 rest. Deleting the state also deletes the record of every budget spent.
-An earlier kit cannot read a ledger that this version has saved (version
-2, above): it refuses the validation and test actions; the kits before
-`b0e8876` do not count a validation's request on such a ledger.
+The kits before `ccf9b64` cannot read a ledger that this version has
+saved, and `ccf9b64` cannot read one that records an emergency request
+(version 2, above): such a kit refuses the validation and test actions; the kits before `b0e8876` do not count a
+validation's request or an emergency request on such a ledger.

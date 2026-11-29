@@ -1390,6 +1390,21 @@ function Break-Ledger($c, [string]$How) {
         'request-without-vm' { $q = New-TestEmergencyRequest; $q.Remove('target_vm'); $d.emergency = @($q); $null = Set-LedgerDoc $c $d }
         'request-duplicated-id' { $d.emergency = @((New-TestEmergencyRequest), (New-TestEmergencyRequest -Vm 'P9S-U24')); $null = Set-LedgerDoc $c $d }
         'version1-with-list' { $d.schema = 'p9s-acpi-validation-ledger/1'; $d.emergency = @(); $null = Set-LedgerDoc $c $d }
+        { $_ -clike 'request-bad-*' -or $_ -cin 'request-no-events', 'request-half-closed', 'request-two-open' } {
+            $q = New-TestEmergencyRequest; $q2 = $null
+            switch ($How) {
+                'request-bad-id' { $q.id = 'emergency-1' }
+                'request-bad-vm' { $q.target_vm = 'P9S D12' }
+                'request-bad-session' { $q.session_id = 5 }
+                'request-bad-time' { $q.requested_utc = 'yesterday' }
+                'request-bad-phase' { $q.phase = 'SENT' }
+                'request-no-events' { $q.Remove('events') }
+                'request-half-closed' { $q.closed_utc = '2026-11-28T00:05:00.0000000Z' }
+                'request-bad-close' { $q = New-TestEmergencyRequest -Closed; $q.closed_by = 'operator' }
+                'request-two-open' { $q2 = New-TestEmergencyRequest -Id 'emergency-20261128T000100000Z-0000abce' }
+            }
+            $d.emergency = @(@($q) + @(if ($q2) { $q2 })); $null = Set-LedgerDoc $c $d
+        }
         default { throw "unknown damage $How" }
     }
 }
@@ -1904,9 +1919,9 @@ Case 'I03' 'a request recorded before its dispatch is reported as recorded, not 
     $t3 = $m3.lines -join ' '; $ts = $st.lines -join ' '
     Expect ((Has $m3 'ACPI_ALREADY_REQUESTED') -and $t3 -match 'recorded before its dispatch' -and $t3 -notmatch 'was already sent' -and $ts -match 'ACPI requests recorded for P9S-D12' -and $d.Calls.Count -eq 0) "stop request: $t3 / status: $ts"
 }
-Case 'I04' 'a finished validation is never finalized again: after an unresolved emergency, also under STOP, acpi.finalize closes the session record and keeps the entry as it is' {
+Case 'I04' 'a finished validation is never finalized again: after an unresolved emergency, also under STOP, acpi.finalize closes the session record and keeps the entry as it is; the emergency''s own request is recorded in the ledger and closed by the close that observes the VM off' {
     $c = New-VCtx; $a = Finished-Debian $c
-    $deb = EntryJson $c $a; $f0 = LFiles $c
+    $deb = EntryJson $c $a
     $c.VmTable['P9S-D12'] = 'running'; $c.Prov.mon = $STOP
     $m = Act $c @{ Action = 'emergency.acpi-shutdown'; Vm = 'P9S-D12'; Seconds = 10 }
     $s1 = Sess $c
@@ -1914,7 +1929,9 @@ Case 'I04' 'a finished validation is never finalized again: after an unresolved 
     $c.VmTable['P9S-D12'] = 'off'
     $cl = Act $c @{ Action = 'session.close' }; $fin = AFinal $c; $cl2 = Act $c @{ Action = 'session.close' }
     Expect ((Has $cl 'ACPI_VALIDATION_USE_FINALIZE') -and $fin.outcome -eq 'DONE' -and ($fin.lines -join ' ') -match 'finalized before' -and $cl2.outcome -eq 'DONE' -and -not (Test-Path -LiteralPath $c.StopRequestPath)) "close $(Why $cl) / finalize $(Why $fin) / close $(Why $cl2)"
-    Expect ((EntryJson $c $a) -eq $deb -and (LFiles $c) -eq $f0) "the finished validation was rewritten: $(EntryJson $c $a)"
+    Expect ((EntryJson $c $a) -eq $deb) "the finished validation was rewritten: $(EntryJson $c $a)"
+    $q = @((Ledger $c).emergency)
+    Expect ($q.Count -eq 1 -and [string]$q[0].target_vm -ceq 'P9S-D12' -and [string]$q[0].phase -ceq 'UNRESOLVED' -and [string]$q[0].closed_by -ceq 'session.close' -and $null -ne $q[0].closed_utc) "the emergency request: $(@($q | ForEach-Object { "$($_.target_vm) $($_.phase) $($_.closed_by)" }) -join '; ')"
 }
 Case 'I05' 'an ABORT gives no request back: an aborted test session keeps the stop request while the VM runs, after a restart, during the watch and after the abort is acknowledged; an aborted validation keeps its request spent in the ledger after finalize and close' {
     # a coordinator that ended after recording its emergency request, in
@@ -2146,20 +2163,33 @@ Case 'L36' 'a version 1 ledger with its revision and revision record, as a save 
     foreach ($x in $y) { Expect ($x.outcome -eq 'REFUSED' -and (Has $x 'ACPI_LEDGER_STALE')) "$($x.action) on the version 1 file: $(Why $x)" }
     Expect ((Count $c 'vm.start') -eq 2 -and (Count $c 'vm.acpi') -eq 1 -and (LFiles $c) -eq $f0) "after: $(Kinds $c); files changed: $((LFiles $c) -ne $f0)"
 }
-Case 'L37' 'a version 2 ledger that records emergency requests, open or closed (a later version, or an edit with its revision record): unreadable here; the emergency sends nothing to the running VM, no validation and no test session opens, emergency.status answers, the files stay as they are' {
-    foreach ($closed in $false, $true) {
-        $tag = if ($closed) { 'closed' } else { 'open' }
-        $c = New-VCtx; $null = Finished-Debian $c; $c.Prov.mon = $READYAPP
-        $d = Ledger $c; $d.emergency = @(New-TestEmergencyRequest -Closed:$closed); $null = Set-LedgerDoc $c $d
+Case 'L37' 'a version 2 ledger that records emergency requests, as the toolkit of ccf9b64 refused it whole: an open request is read and spends its VM''s request (no emergency request, no validation, no test session), a closed one is history and spends nothing, a corrupt one is unreadable' {
+    foreach ($tag in 'open', 'closed', 'corrupt') {
+        $c = New-VCtx; $null = Finished-Debian $c; $c.Prov.mon = $READYAPP; $c.Prov.offAfter = 0
+        $d = Ledger $c; $q0 = New-TestEmergencyRequest -Closed:($tag -ceq 'closed')
+        if ($tag -ceq 'corrupt') { $q0.phase = 'SENT' }
+        $d.emergency = @($q0); $null = Set-LedgerDoc $c $d
         $c.VmTable['P9S-D12'] = 'running'
         $f0 = LFiles $c
         $l = Read-P9SAcpiLedger $c
-        Expect (-not $l.ok -and $l.reason -ceq 'ACPI_LEDGER_UNREADABLE' -and $l.detail -ceq 'emergency requests recorded: 1; this version reads none') "${tag}: read $($l.ok) $($l.reason) ($($l.detail))"
         $m = Emerg $c 'P9S-D12'
-        Expect ($m.outcome -eq 'REFUSED' -and (Has $m 'ACPI_LEDGER_UNREADABLE') -and (Has $m 'SHUTDOWN_HISTORY_UNCERTAIN') -and $m.dispatched -eq 0) "${tag}: emergency $(Why $m)"
-        $op = AOpen $c (New-Auth -Target 'P9S-U24'); $so = Act $c @{ Action = 'session.open'; Kind = 'Test' }; $es = Act $c @{ Action = 'emergency.status' }
-        Expect ($op.outcome -eq 'REFUSED' -and (Has $op 'ACPI_LEDGER_UNREADABLE') -and $so.outcome -eq 'REFUSED' -and (Has $so 'ACPI_LEDGER_UNREADABLE')) "${tag}: open $(Why $op) / session $(Why $so)"
-        Expect ($es.outcome -ceq 'DONE' -and (Count $c 'vm.acpi') -eq 1 -and (LFiles $c) -eq $f0) "${tag}: status $(Why $es); $(Kinds $c); files changed: $((LFiles $c) -ne $f0)"
+        $op = AOpen $c (New-Auth -Target 'P9S-U24'); $es = Act $c @{ Action = 'emergency.status' }
+        if ($tag -ceq 'open') {
+            Expect ($l.ok -and @(Get-P9SAcpiOpenEmergency $l.doc 'P9S-D12').Count -eq 1) "open: read $($l.ok) $($l.reason) ($($l.detail))"
+            Expect ($m.outcome -eq 'REFUSED' -and (Has $m 'ACPI_ALREADY_REQUESTED') -and $m.dispatched -eq 0 -and ($m.lines -join ' ') -match [regex]::Escape($q0.id)) "open: emergency $(Why $m)"
+            $so = Act $c @{ Action = 'session.open'; Kind = 'Test' }
+            Expect ($op.outcome -eq 'REFUSED' -and (Has $op 'EMERGENCY_REQUEST_OPEN') -and $so.outcome -eq 'REFUSED' -and (Has $so 'EMERGENCY_REQUEST_OPEN')) "open: acpi.open $(Why $op) / session $(Why $so)"
+            Expect ($es.outcome -ceq 'DONE' -and ($es.lines -join ' ') -match "$([regex]::Escape($q0.id)) to P9S-D12: open, REQUESTING \(its dispatch is not confirmed\)") "open: status $(@($es.lines) -join ' / ')"
+            Expect ((Count $c 'vm.acpi') -eq 1 -and (LFiles $c) -eq $f0) "open: $(Kinds $c); files changed: $((LFiles $c) -ne $f0)"
+        } elseif ($tag -ceq 'closed') {
+            Expect ($l.ok -and @(Get-P9SAcpiOpenEmergency $l.doc '').Count -eq 0) "closed: read $($l.ok) $($l.reason) ($($l.detail))"
+            $q = @((Ledger $c).emergency)
+            Expect ($m.outcome -eq 'DONE' -and $m.dispatched -eq 1 -and (Count $c 'vm.acpi') -eq 2 -and $q.Count -eq 2 -and [string]$q[0].id -ceq $q0.id -and $null -ne $q[0].closed_utc -and $null -eq $q[1].closed_utc) "closed: a new opportunity: $(Why $m); $(Kinds $c); requests $($q.Count)"
+        } else {
+            Expect (-not $l.ok -and $l.reason -ceq 'ACPI_LEDGER_UNREADABLE' -and $l.detail -ceq 'emergency request phase') "corrupt: read $($l.ok) $($l.reason) ($($l.detail))"
+            Expect ($m.outcome -eq 'REFUSED' -and (Has $m 'ACPI_LEDGER_UNREADABLE') -and (Has $m 'SHUTDOWN_HISTORY_UNCERTAIN') -and $m.dispatched -eq 0 -and $op.outcome -eq 'REFUSED' -and (Has $op 'ACPI_LEDGER_UNREADABLE')) "corrupt: emergency $(Why $m) / acpi.open $(Why $op)"
+            Expect ((Count $c 'vm.acpi') -eq 1 -and (LFiles $c) -eq $f0) "corrupt: $(Kinds $c); files changed: $((LFiles $c) -ne $f0)"
+        }
     }
 }
 Case 'L38' 'two processes race for the first save of a version 1 ledger (the one start of its validation): exactly one dispatch, the ledger version 2 with the start spent once and the other entries as they were' {
@@ -2177,6 +2207,288 @@ Case 'L38' 'two processes race for the first save of a version 1 ledger (the one
     Expect (@(DispatchLog $c | Where-Object { $_ -like 'vm.start *' }).Count -eq 1) "dispatches: $(@(DispatchLog $c) -join '; ')"
     Expect (@($outs | Where-Object { $_.outcome -eq 'DISPATCHED' }).Count -eq 1 -and @($outs | Where-Object { $_.outcome -eq 'REFUSED' -and @($_.reasons) -contains 'ACPI_STARTUP_BUDGET_EXHAUSTED' }).Count -eq 1) "outcomes: $(@($outs | ForEach-Object { "$($_.outcome) $(@($_.reasons) -join ',')" }) -join ' / ')"
     Expect ($l.ok -and [string]$l.doc.schema -ceq 'p9s-acpi-validation-ledger/2' -and [long]$l.doc.revision -gt $n -and (Entry $c $a).startups_used -eq 1 -and (RawEntry $t2 0) -ceq (RawEntry $t1 0)) "ledger after the race: $($l.ok) $($l.detail) $($l.doc.schema); start $((Entry $c $a).startups_used)"
+}
+$v2Bad = [ordered]@{
+    'request-bad-id' = 'emergency request id'; 'request-bad-vm' = 'emergency request VM name'; 'request-bad-session' = 'emergency request session'
+    'request-bad-time' = 'emergency request time'; 'request-bad-phase' = 'emergency request phase'; 'request-no-events' = 'emergency request events'
+    'request-half-closed' = 'emergency request closed by halves'; 'request-bad-close' = 'emergency request close'; 'request-two-open' = 'two open emergency requests for one VM'
+}
+Case 'L39' 'a version 2 ledger holding a malformed or impossible emergency request (an id of another form, a VM name the configuration cannot hold, a session that is no text, a time that is no UTC time, an unknown phase, no events, a request closed by halves or by something else than session.close, two open requests of one VM) is unreadable: no request by either path, nothing rewritten' {
+    foreach ($k in $v2Bad.Keys) { Test-BrokenLedger $k 'ACPI_LEDGER_UNREADABLE' $v2Bad[$k] }
+}
+
+# ---- emergency requests in the ledger (version 2, R13) -------------------------------------------
+# The ledger records every ACPI request of the emergency path that no
+# validation counts, before the stop request and the dispatch; the stop
+# request only adds to it. A request stays spent until a session.close
+# observes its VM off.
+function Stop($c) { Read-P9SStopRequest $c }
+function OpenQ($c, [string]$Vm = '') { $l = Ledger $c; if ($l) { , @(Get-P9SAcpiOpenEmergency $l $Vm) } else { , @() } }
+function AllQ($c) { $l = Ledger $c; if ($l -and $l.Contains('emergency')) { , @($l.emergency) } else { , @() } }
+function Close($c) { Act $c @{ Action = 'session.close' } }
+function SOpen($c) { Act $c @{ Action = 'session.open'; Kind = 'Test' } }
+function EmergS($c, [string]$Vm = 'P9S-D12') { Act $c @{ Action = 'emergency.acpi-shutdown'; Vm = $Vm; Seconds = 10 } }
+# an emergency request sent to a VM that stays running (no session record)
+function Requested([string]$Vm = 'P9S-D12') {
+    $c = New-VCtx -Vms @{ $Vm = 'running' }
+    $m = EmergS $c $Vm
+    if ($m.dispatched -ne 1 -or (OpenQ $c $Vm).Count -ne 1) { throw "setup: $(Why $m)" }
+    $c
+}
+# a kit function replaced for one case and put back
+function Use-Override([string]$Name, [scriptblock]$Body, [scriptblock]$During) {
+    $scope = if (Test-Path -LiteralPath "function:global:$Name") { 'global' } else { 'script' }
+    $orig = Get-Content -LiteralPath "function:${scope}:$Name"
+    if ($orig -isnot [scriptblock]) { throw "the definition of $Name was not read" }
+    Set-Item -LiteralPath "function:${scope}:$Name" -Value $Body
+    try { & $During } finally { Set-Item -LiteralPath "function:${scope}:$Name" -Value $orig }
+}
+Case 'E01' 'an emergency request is recorded in the ledger before its dispatch, then in the stop request with the ledger revision and the request id; the dispatch follows; the ledger then records it as sent and its end' {
+    $c = New-VCtx -Vms @{ 'P9S-D12' = 'running' }; $c.Prov.offAfter = 0
+    $seen = @{}
+    $c.Prov.onAcpi = { $l = Read-P9SAcpiLedger $c; $q = @(Get-P9SAcpiOpenEmergency $l.doc 'P9S-D12'); $sq = Read-P9SStopRequest $c
+        $seen.n = $q.Count; $seen.phase = [string]$q[0].phase; $seen.id = [string]$q[0].id; $seen.rev = [long]$l.doc.revision
+        $seen.stopRev = $sq.ledger_revision; $seen.link = [string]$sq.ledger_requests['P9S-D12']; $seen.acpi = $sq.acpi.Contains('P9S-D12') }.GetNewClosure()
+    $m = Emerg $c 'P9S-D12'
+    Expect ($m.outcome -eq 'DONE' -and $m.dispatched -eq 1 -and (Count $c 'vm.acpi') -eq 1) "emergency: $(Why $m); $(Kinds $c)"
+    Expect ($seen.n -eq 1 -and $seen.phase -ceq 'REQUESTING' -and $seen.acpi -and $seen.stopRev -eq $seen.rev -and $seen.link -ceq $seen.id) "at the dispatch: requests $($seen.n) $($seen.phase); stop request acpi $($seen.acpi), revision $($seen.stopRev) of $($seen.rev), link $($seen.link) for $($seen.id)"
+    $q = Get-P9SAcpiEmergencyRequest (Ledger $c) $seen.id
+    Expect ($q -and $null -eq $q.closed_utc -and [string]$q.phase -ceq 'OFF_OBSERVED' -and $null -eq $q.session_id -and (@($q.events | ForEach-Object { [string]$_.what }) -join ',') -ceq 'recorded,emergency-result,emergency-result') "after the watch: $($q.phase); events $(@($q.events | ForEach-Object { "$($_.what) $($_.detail)" }) -join '; ')"
+    Expect ($seen.id -cmatch '^emergency-\d{8}T\d{9}Z-[0-9a-f]{8}$') "id $($seen.id)"
+}
+Case 'E02' 'a record that cannot be written sends nothing: the ledger write, its read-back, its revision record and the anchor mark; a ledger that was written keeps the request spent, one that was not leaves it to be sent once' {
+    foreach ($fault in 'ledger write', 'ledger read-back', 'revision record', 'anchor mark') {
+        $c = New-VCtx -Vms @{ 'P9S-D12' = 'running' }
+        $wrote = $fault -cne 'ledger write'
+        switch ($fault) {
+            'ledger write' { $c.WriteLedger = { param($p, $t) throw 'injected: ledger not written' } }
+            'ledger read-back' { $c.WriteLedger = { param($p, $t) Write-StateAtomic -Path $p -Text ($t + ' ') } }
+            'revision record' { $c | Add-Member -NotePropertyName WriteLedgerRevision -NotePropertyValue { param($p, $t) throw 'injected: revision record not written' } }
+            'anchor mark' { $c | Add-Member -NotePropertyName UpdateLedgerMark -NotePropertyValue { param($r, $s) $false } }
+        }
+        $m = EmergS $c
+        $sq = Stop $c
+        Expect ($m.outcome -eq 'FAILED' -and (Has $m 'ACPI_REQUEST_NOT_SENT') -and (Has $m 'EVIDENCE_WRITE_FAILED') -and (Count $c 'vm.acpi') -eq 0 -and -not ($sq -and $sq.acpi.Contains('P9S-D12'))) "${fault}: $(Why $m); $(Kinds $c); stop request records it: $([bool]($sq -and $sq.acpi.Contains('P9S-D12')))"
+        foreach ($k in 'WriteLedgerRevision', 'UpdateLedgerMark') { $c.PSObject.Properties.Remove($k) }
+        $c.WriteLedger = $null
+        $l = Read-P9SAcpiLedger $c
+        Expect ($l.ok -and @(Get-P9SAcpiOpenEmergency $l.doc 'P9S-D12').Count -eq [int]$wrote) "${fault}: the ledger after the failure: $($l.ok) $($l.reason); open requests $(if ($l.ok) { @(Get-P9SAcpiOpenEmergency $l.doc 'P9S-D12').Count })"
+        $m2 = EmergS $c
+        if ($wrote) { Expect ($m2.outcome -eq 'REFUSED' -and (Has $m2 'ACPI_ALREADY_REQUESTED') -and (Count $c 'vm.acpi') -eq 0) "${fault}: the next emergency: $(Why $m2); $(Kinds $c)" }
+        else { Expect ($m2.dispatched -eq 1 -and (Count $c 'vm.acpi') -eq 1 -and (OpenQ $c 'P9S-D12').Count -eq 1) "${fault}: the next emergency: $(Why $m2); $(Kinds $c)" }
+    }
+}
+Case 'E03' 'a stop request that cannot be written after the ledger record sends nothing; the ledger keeps the request spent' {
+    $c = New-VCtx -Vms @{ 'P9S-D12' = 'running' }
+    Use-Override 'Save-P9SStopRequest' { param($Ctx, $Req) throw 'injected: stop request not written' } { $script:e03 = EmergS $c }
+    $m = $script:e03
+    Expect ($m.outcome -eq 'FAILED' -and (Has $m 'ACPI_REQUEST_NOT_SENT') -and (Count $c 'vm.acpi') -eq 0 -and (OpenQ $c 'P9S-D12').Count -eq 1) "emergency: $(Why $m); $(Kinds $c); open requests $((OpenQ $c 'P9S-D12').Count)"
+    $m2 = EmergS $c
+    Expect ($m2.outcome -eq 'REFUSED' -and (Has $m2 'ACPI_ALREADY_REQUESTED') -and (Count $c 'vm.acpi') -eq 0) "the next emergency: $(Why $m2)"
+}
+Case 'E04' 'R11x / X1 / Y2: the stop request of a sent request deleted while the VM runs: the next emergency, acpi.open and session.open refuse, the close refuses while the VM runs; once it is off the close closes the request and a session opens; the VM started again is a new opportunity, sent once' {
+    $c = Requested; $c.Prov.mon = $READYAPP
+    Remove-Item -LiteralPath $c.StopRequestPath
+    $m = EmergS $c; $o = AOpen $c (New-Auth -Target 'P9S-U24'); $s = SOpen $c; $cl = Close $c
+    Expect ($m.outcome -eq 'REFUSED' -and (Has $m 'ACPI_ALREADY_REQUESTED') -and (Count $c 'vm.acpi') -eq 1) "the next emergency: $(Why $m); $(Kinds $c)"
+    Expect ($o.outcome -eq 'REFUSED' -and (Has $o 'EMERGENCY_REQUEST_OPEN') -and $s.outcome -eq 'REFUSED' -and (Has $s 'EMERGENCY_REQUEST_OPEN')) "acpi.open $(Why $o) / session.open $(Why $s)"
+    Expect ($cl.outcome -eq 'REFUSED' -and (Has $cl 'EMERGENCY_UNRESOLVED') -and (OpenQ $c).Count -eq 1) "close while running: $(Why $cl)"
+    $c.VmTable['P9S-D12'] = 'off'
+    $cl2 = Close $c; $q = (AllQ $c)
+    Expect ($cl2.outcome -eq 'DONE' -and $q.Count -eq 1 -and [string]$q[0].closed_by -ceq 'session.close' -and (@($q[0].events)[-1].detail -match 'observed off')) "close once off: $(Why $cl2); $(@($q | ForEach-Object { "$($_.id) $($_.closed_by)" }) -join ', ')"
+    $s2 = SOpen $c
+    Expect ($s2.outcome -eq 'DONE') "session.open after the close: $(Why $s2)"
+    $null = Close $c
+    $c.VmTable['P9S-D12'] = 'running'
+    $m3 = EmergS $c
+    Expect ($m3.dispatched -eq 1 -and (Count $c 'vm.acpi') -eq 2 -and (AllQ $c).Count -eq 2 -and (OpenQ $c).Count -eq 1) "a new opportunity: $(Why $m3); $(Kinds $c)"
+}
+Case 'E05' 'X3: the stop request replaced by an older copy (the empty request raised before the record): the ledger keeps the request spent, nothing is sent' {
+    $c = New-VCtx -Vms @{ 'P9S-D12' = 'running' }
+    $m = EmergS $c
+    $old = [ordered]@{ reason = 'EMERGENCY_ACPI_SHUTDOWN'; utc = [DateTime]::UtcNow.ToString('o'); pid = 4242; acpi = [ordered]@{}; unresolved = [ordered]@{} }
+    Save-P9SStopRequest $c $old
+    $m2 = EmergS $c; $cl = Close $c
+    Expect ($m.dispatched -eq 1 -and $m2.outcome -eq 'REFUSED' -and (Has $m2 'ACPI_ALREADY_REQUESTED') -and (Count $c 'vm.acpi') -eq 1) "the next emergency: $(Why $m2); $(Kinds $c)"
+    Expect ($cl.outcome -eq 'REFUSED' -and (Has $cl 'EMERGENCY_UNRESOLVED')) "close while running: $(Why $cl)"
+}
+Case 'E06' 'X7: the ledger written back from before the emergency (alone: older than its revision record; with its revision record: older than the revision the stop request names): the history is uncertain, nothing is sent, the close keeps everything' {
+    foreach ($how in 'ledger alone', 'both ledger files') {
+        $c = New-VCtx -Vms @{ 'P9S-D12' = 'running' }
+        $null = Save-P9SAcpiLedger $c (Read-P9SAcpiLedger $c).doc
+        $lt0 = LText $c; $lr0 = [IO.File]::ReadAllText((Get-P9SAcpiLedgerRevisionPath $c))
+        $m = EmergS $c
+        [IO.File]::WriteAllText($c.LedgerPath, $lt0, [Text.UTF8Encoding]::new($false))
+        if ($how -ceq 'both ledger files') { [IO.File]::WriteAllText((Get-P9SAcpiLedgerRevisionPath $c), $lr0, [Text.UTF8Encoding]::new($false)) }
+        $m2 = EmergS $c
+        $f0 = LFiles $c; $s0 = [IO.File]::ReadAllText($c.StopRequestPath)
+        $cl = Close $c; $c.VmTable['P9S-D12'] = 'off'; $cl2 = Close $c; $es = Act $c @{ Action = 'emergency.status' }
+        Expect ($m.dispatched -eq 1 -and $m2.outcome -eq 'REFUSED' -and (Has $m2 'ACPI_LEDGER_STALE') -and (Has $m2 'SHUTDOWN_HISTORY_UNCERTAIN') -and (Count $c 'vm.acpi') -eq 1) "${how}: the next emergency: $(Why $m2); $(Kinds $c)"
+        Expect ($cl.outcome -eq 'REFUSED' -and $cl2.outcome -eq 'REFUSED' -and (Has $cl2 'ACPI_LEDGER_STALE') -and (LFiles $c) -eq $f0 -and [IO.File]::ReadAllText($c.StopRequestPath) -ceq $s0) "${how}: close $(Why $cl) / once off $(Why $cl2); files kept: $((LFiles $c) -eq $f0)"
+        Expect ((Has $es 'ACPI_LEDGER_STALE') -and (Has $es 'SHUTDOWN_HISTORY_UNCERTAIN')) "${how}: emergency.status $(Why $es)"
+    }
+}
+Case 'E07' 'a stop request that contradicts the ledger (it names a request the ledger does not hold, a request of another VM, a malformed list or revision): STOP_REQUEST_DIVERGENT, nothing is sent, the close keeps everything' {
+    foreach ($how in 'unknown id', 'id of another VM', 'not a list', 'revision not a count') {
+        $c = Requested
+        $c.VmTable['P9S-U24'] = 'running'; $null = EmergS $c 'P9S-U24'
+        $sq = Stop $c; $u = [string]$sq.ledger_requests['P9S-U24']
+        switch ($how) {
+            'unknown id' { $sq.ledger_requests['P9S-D12'] = 'emergency-20261128T000000000Z-0000ffff' }
+            'id of another VM' { $sq.ledger_requests['P9S-D12'] = $u }
+            'not a list' { $sq.ledger_requests = 'P9S-D12' }
+            'revision not a count' { $sq.ledger_revision = 'latest' }
+        }
+        Save-P9SStopRequest $c $sq
+        $c.VmTable['P9S-D12'] = 'off'; $c.VmTable['P9S-U24'] = 'off'
+        $f0 = LFiles $c
+        $cl = Close $c; $c.VmTable['P9S-D12'] = 'running'; $m = EmergS $c
+        Expect ($cl.outcome -eq 'REFUSED' -and (Has $cl 'STOP_REQUEST_DIVERGENT') -and (Has $cl 'SHUTDOWN_HISTORY_UNCERTAIN') -and (Test-Path -LiteralPath $c.StopRequestPath) -and (LFiles $c) -eq $f0) "${how}: close $(Why $cl)"
+        Expect ($m.outcome -eq 'REFUSED' -and (Has $m 'SHUTDOWN_HISTORY_UNCERTAIN') -and (Count $c 'vm.acpi') -eq 2) "${how}: emergency $(Why $m); $(Kinds $c)"
+    }
+}
+Case 'E08' 'X4: both ledger files deleted while the stop request names the ledger revision of its request: ACPI_LEDGER_MISSING, nothing is sent, the close keeps the stop request' {
+    $c = Requested
+    Remove-Item -LiteralPath $c.LedgerPath, (Get-P9SAcpiLedgerRevisionPath $c)
+    $l = Read-P9SAcpiLedger $c
+    $m = EmergS $c; $c.VmTable['P9S-D12'] = 'off'; $cl = Close $c
+    Expect (-not $l.ok -and $l.reason -ceq 'ACPI_LEDGER_MISSING' -and $l.detail -match 'the stop request records ledger revision') "read: $($l.ok) $($l.reason) ($($l.detail))"
+    Expect ($m.outcome -eq 'REFUSED' -and (Has $m 'ACPI_LEDGER_MISSING') -and (Count $c 'vm.acpi') -eq 1) "emergency: $(Why $m)"
+    Expect ($cl.outcome -eq 'REFUSED' -and (Has $cl 'ACPI_LEDGER_MISSING') -and (Test-Path -LiteralPath $c.StopRequestPath) -and -not (Test-Path -LiteralPath $c.LedgerPath)) "close: $(Why $cl)"
+}
+Case 'E09' 'lawful saves raise the ledger past the revision the stop request names (the outcome of the watch, another VM''s request): the request stays spent and certain, and the close of both closes both' {
+    $c = Requested
+    $r1 = [long](Stop $c).ledger_revision
+    $c.VmTable['P9S-U24'] = 'running'; $m2 = EmergS $c 'P9S-U24'
+    $null = Save-P9SAcpiLedger $c (Read-P9SAcpiLedger $c).doc
+    $n = [long](Ledger $c).revision; $h = Get-P9SAcpiRequestHistory $c 'P9S-D12'
+    Expect ($m2.dispatched -eq 1 -and $n -gt [long](Stop $c).ledger_revision -and $n -gt $r1 -and $h.spent -and -not $h.uncertain) "revisions $r1, stop $((Stop $c).ledger_revision), ledger ${n}: spent $([bool]$h.spent), uncertain $($h.uncertain) [$(@($h.reasons) -join ',')]"
+    $c.VmTable['P9S-D12'] = 'off'; $c.VmTable['P9S-U24'] = 'off'
+    $cl = Close $c
+    Expect ($cl.outcome -eq 'DONE' -and (OpenQ $c).Count -eq 0 -and (AllQ $c).Count -eq 2 -and -not (Test-Path -LiteralPath $c.StopRequestPath)) "close: $(Why $cl)"
+}
+Case 'E10' 'a request whose dispatch failed or was not made (the state changed at the dispatch) stays spent: never sent again by the toolkit, closed only once its VM is seen off' {
+    foreach ($how in 'dispatch failed', 'state changed at the dispatch') {
+        $c = New-VCtx -Vms @{ 'P9S-D12' = 'running' }
+        if ($how -ceq 'dispatch failed') { $c.Prov.acpiThrows = $true } else { $script:e10n = 0; $c.StateGate = { $script:e10n++; if ($script:e10n -ge 3) { [pscustomobject]@{ status = 'ANCHOR_MISSING'; installation_id = $null; reasons = @('ANCHOR_MISSING') } } else { [pscustomobject]@{ status = 'READY'; installation_id = 'inst-test-installed'; reasons = @() } } } }
+        $m = EmergS $c
+        if ($how -ceq 'state changed at the dispatch') { $c.StateGate = { [pscustomobject]@{ status = 'READY'; installation_id = 'inst-test-installed'; reasons = @() } } }
+        $q = (OpenQ $c 'P9S-D12')
+        Expect ($m.outcome -eq 'FAILED' -and $m.dispatched -eq 0 -and $q.Count -eq 1 -and [string]$q[0].phase -ceq 'UNRESOLVED') "${how}: $(Why $m); request $(@($q | ForEach-Object { $_.phase }) -join ',')"
+        $c.Prov.acpiThrows = $false
+        $m2 = EmergS $c; $cl = Close $c
+        Expect ($m2.outcome -eq 'REFUSED' -and (Has $m2 'ACPI_ALREADY_REQUESTED') -and $cl.outcome -eq 'REFUSED' -and (Has $cl 'EMERGENCY_UNRESOLVED')) "${how}: again $(Why $m2) / close $(Why $cl)"
+        $c.VmTable['P9S-D12'] = 'off'; $cl2 = Close $c
+        Expect ($cl2.outcome -eq 'DONE' -and (OpenQ $c).Count -eq 0 -and (Count $c 'vm.acpi') -eq [int]($how -ceq 'dispatch failed')) "${how}: close once off $(Why $cl2); $(Kinds $c)"
+    }
+}
+Case 'E11' 'the close needs each VM of an open request observed off or aborted: running, unreadable, quarantined or not a VM of the configuration keep the request and the stop request; aborted closes it; a dry run and a close refused by the emergency hold write nothing' {
+    foreach ($st in 'running', 'unreadable', 'starting') {
+        $c = Requested; Remove-Item -LiteralPath $c.StopRequestPath; $c.VmTable['P9S-D12'] = $st; $f0 = LFiles $c
+        $cl = Close $c
+        Expect ($cl.outcome -eq 'REFUSED' -and (Has $cl 'EMERGENCY_UNRESOLVED') -and (LFiles $c) -eq $f0 -and (OpenQ $c).Count -eq 1) "${st}: $(Why $cl)"
+    }
+    $c = Requested; $d = Ledger $c; $d.emergency[0].target_vm = 'P9S-OTHER'; $null = Set-LedgerDoc $c $d; Remove-Item -LiteralPath $c.StopRequestPath; $f0 = LFiles $c
+    $cl = Close $c
+    Expect ($cl.outcome -eq 'REFUSED' -and ($cl.lines -join ' ') -match 'not a VM of this configuration' -and (LFiles $c) -eq $f0) "another VM: $(Why $cl)"
+    $c = Requested; $c.VmTable['P9S-D12'] = 'off'; $f0 = LFiles $c
+    $dr = Act $c @{ Action = 'session.close'; DryRun = $true }
+    Expect ($dr.outcome -eq 'DRYRUN' -and (LFiles $c) -eq $f0 -and (Test-Path -LiteralPath $c.StopRequestPath) -and ($dr.lines -join ' ') -match 'would close the emergency ACPI requests') "dry run: $(Why $dr)"
+    $hold = [IO.FileStream]::new((Get-P9SEmergencyHoldPath $c), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    try { $ch = Close $c } finally { $hold.Dispose() }
+    Expect ($ch.outcome -eq 'REFUSED' -and (Has $ch 'EMERGENCY_IN_PROGRESS') -and (LFiles $c) -eq $f0 -and (OpenQ $c).Count -eq 1) "hold held: $(Why $ch)"
+    Remove-Item -LiteralPath $c.StopRequestPath; $c.VmTable['P9S-D12'] = 'aborted'; $ca = Close $c
+    Expect ($ca.outcome -eq 'DONE' -and (OpenQ $c).Count -eq 0 -and (@((AllQ $c)[0].events)[-1].detail -match 'observed aborted')) "aborted: $(Why $ca)"
+}
+Case 'E12' 'a closed request gives nothing back: it stays in the ledger as it was closed, a validation request an emergency spent stays spent, and only a VM started again gets one new request' {
+    $c = Requested; $c.VmTable['P9S-D12'] = 'off'; $null = Close $c
+    $closed = (AllQ $c)[0] | ConvertTo-Json -Depth 6 -Compress
+    $m = EmergS $c
+    Expect ($m.outcome -eq 'DONE' -and $m.dispatched -eq 0 -and ($m.lines -join ' ') -match 'already off') "the VM off: $(Why $m)"
+    $c.VmTable['P9S-D12'] = 'running'; $m2 = EmergS $c; $m3 = EmergS $c
+    Expect ($m2.dispatched -eq 1 -and $m3.outcome -eq 'REFUSED' -and (Count $c 'vm.acpi') -eq 2 -and ((AllQ $c)[0] | ConvertTo-Json -Depth 6 -Compress) -ceq $closed) "a new opportunity: $(Why $m2) / $(Why $m3); the closed request unchanged: $(((AllQ $c)[0] | ConvertTo-Json -Depth 6 -Compress) -ceq $closed)"
+    $x = Started; $c = $x.c
+    $e = EmergS $c
+    $en = Entry $c $x.a
+    $c.VmTable['P9S-D12'] = 'off'; $null = AConfirm $c; $null = AFinal $c; $null = Close $c
+    $en2 = Entry $c $x.a
+    Expect ($e.dispatched -eq 1 -and [int]$en.acpi_used -eq 1 -and [string]$en.acpi_source -ceq 'emergency' -and [int]$en2.acpi_used -eq 1 -and (AllQ $c).Count -eq 0) "the validation's request: $(Why $e); used $($en.acpi_used) $($en.acpi_source), after the close $($en2.acpi_used); emergency requests $((AllQ $c).Count)"
+}
+Case 'E13' 'emergency.status lists each open emergency request (VM, phase, whether its dispatch is confirmed) and names a stop request that contradicts the ledger' {
+    $c = Requested
+    $c.VmTable['P9S-U24'] = 'running'; $c.Prov.acpiThrows = $true; $null = EmergS $c 'P9S-U24'
+    $es = Act $c @{ Action = 'emergency.status' }; $t = $es.lines -join ' / '
+    $q = (OpenQ $c)
+    Expect ($es.outcome -eq 'DONE' -and $q.Count -eq 2 -and $t -match "$([regex]::Escape([string]$q[0].id)) to P9S-D12: open, UNRESOLVED" -and $t -match "$([regex]::Escape([string]$q[1].id)) to P9S-U24: open, UNRESOLVED" -and @($es.reasons).Count -eq 0) "status: $t [$(@($es.reasons) -join ',')]"
+    $sq = Stop $c; $sq.ledger_revision = [long]$sq.ledger_revision + 5; Save-P9SStopRequest $c $sq
+    $es2 = Act $c @{ Action = 'emergency.status' }
+    Expect ((Has $es2 'ACPI_LEDGER_STALE') -and (Has $es2 'SHUTDOWN_HISTORY_UNCERTAIN') -and ($es2.lines -join ' ') -match 'stop request and ledger') "status with a newer stop request: $(Why $es2)"
+}
+Case 'E14' 'an emergency during a validation spends the validation''s one request (the stop request names it), records no emergency request of its own, and the validation request is then refused; the close after finalize removes the stop request' {
+    $x = Started; $c = $x.c
+    $e = EmergS $c; $sq = Stop $c
+    Expect ($e.dispatched -eq 1 -and (AllQ $c).Count -eq 0 -and [string]$sq.ledger_requests['P9S-D12'] -ceq "validation:$(AuthId $x.a)" -and [long]$sq.ledger_revision -ge 1) "emergency: $(Why $e); requests $((AllQ $c).Count); link $($sq.ledger_requests['P9S-D12'])"
+    $s = AShut $c
+    Expect ($s.outcome -eq 'REFUSED' -and ((Has $s 'ACPI_BUDGET_EXHAUSTED') -or (Has $s 'EMERGENCY_STOP_REQUESTED')) -and (Count $c 'vm.acpi') -eq 1) "the validation request: $(Why $s)"
+    Remove-Item -LiteralPath $c.StopRequestPath
+    $s2 = AShut $c; $m2 = EmergS $c
+    Expect ($s2.outcome -eq 'REFUSED' -and (Has $s2 'ACPI_BUDGET_EXHAUSTED') -and $m2.outcome -eq 'REFUSED' -and (Has $m2 'ACPI_ALREADY_REQUESTED') -and (Count $c 'vm.acpi') -eq 1) "the stop request deleted: validation $(Why $s2) / emergency $(Why $m2)"
+}
+Case 'E15' 'an emergency without a session record (F4): the close that observes the VM off closes its ledger request and removes its stop request, and a session opens' {
+    $c = Requested; $c.VmTable['P9S-D12'] = 'off'; $c.Prov.mon = $READYAPP
+    Expect (-not (Test-Path -LiteralPath $c.SessionPath)) 'a session record exists'
+    $cl = Close $c; $s = SOpen $c
+    Expect ($cl.outcome -eq 'DONE' -and ($cl.lines -join ' ') -match 'no session to close' -and ($cl.lines -join ' ') -match 'closed the emergency ACPI requests' -and -not (Test-Path -LiteralPath $c.StopRequestPath) -and (OpenQ $c).Count -eq 0) "close: $(Why $cl) $(@($cl.lines) -join ' / ')"
+    Expect ($s.outcome -eq 'DONE') "session.open: $(Why $s)"
+}
+Case 'E16' 'a context without a ledger path has no record to write before a dispatch: the emergency sends nothing (ACPI_LEDGER_UNAVAILABLE, history uncertain)' {
+    $c = New-VCtx -Vms @{ 'P9S-D12' = 'running' }; $c.LedgerPath = $null
+    $m = EmergS $c
+    Expect ($m.outcome -eq 'REFUSED' -and (Has $m 'ACPI_LEDGER_UNAVAILABLE') -and (Has $m 'SHUTDOWN_HISTORY_UNCERTAIN') -and (Count $c 'vm.acpi') -eq 0) "emergency: $(Why $m)"
+}
+Case 'E17' 'an open emergency request halts the validation like its stop request, also once the stop request is lost: acpi.start refused, acpi.preflight reports it, a new validation refused' {
+    $c = New-VCtx -Vms @{ 'P9S-U24' = 'running' }; $a = New-Auth
+    $o = AOpen $c $a
+    $m = EmergS $c 'P9S-U24'
+    Remove-Item -LiteralPath $c.StopRequestPath
+    $s = AStart $c; $pf = Act $c @{ Action = 'acpi.preflight'; Authorization = (New-Auth -Target 'P9S-U24') }
+    Expect ($o.outcome -eq 'DONE' -and $m.dispatched -eq 1 -and $s.outcome -eq 'REFUSED' -and (Has $s 'EMERGENCY_REQUEST_OPEN') -and (Count $c 'vm.start') -eq 0) "open $(Why $o); emergency $(Why $m); start $(Why $s)"
+    Expect ((Has $pf 'EMERGENCY_REQUEST_OPEN') -and ($pf.lines -join ' ') -match 'open emergency ACPI requests to P9S-U24') "preflight: $(Why $pf)"
+}
+Case 'E18' 'two processes send an emergency for one VM at once: exactly one dispatch and one ledger request; an emergency racing a session.close of the running VM: one dispatch, the request kept' {
+    foreach ($pair in 'two emergencies', 'emergency and close') {
+        $c = New-VCtx -RealClock; $tag = ($pair -replace ' ', '')
+        $vms = @{ 'P9S-D12' = 'running'; 'P9S-U24' = 'off' }
+        $go = New-Event "Global\P9S-TEST-$run-e18$tag-go"; $r1 = New-Event "Global\P9S-TEST-$run-e18$tag-r1"; $r2 = New-Event "Global\P9S-TEST-$run-e18$tag-r2"
+        $w1 = Start-AWorker $c @{ Action = 'emergency.acpi-shutdown'; Vm = 'P9S-D12'; Seconds = 4 } $vms -Go "Global\P9S-TEST-$run-e18$tag-go" -Ready "Global\P9S-TEST-$run-e18$tag-r1"
+        $rq2 = if ($pair -ceq 'two emergencies') { @{ Action = 'emergency.acpi-shutdown'; Vm = 'P9S-D12'; Seconds = 4 } } else { @{ Action = 'session.close' } }
+        $w2 = Start-AWorker $c $rq2 $vms -Go "Global\P9S-TEST-$run-e18$tag-go" -Ready "Global\P9S-TEST-$run-e18$tag-r2"
+        Expect ($r1.WaitOne(60000) -and $r2.WaitOne(60000)) "${pair}: workers not ready"
+        $null = $go.Set()
+        $outs = @((Wait-AWorker $w1), (Wait-AWorker $w2))
+        $sent = @(DispatchLog $c | Where-Object { $_ -like 'vm.acpi *' })
+        Expect ($sent.Count -eq 1 -and (OpenQ $c 'P9S-D12').Count -eq 1 -and (AllQ $c).Count -eq 1 -and (Test-Path -LiteralPath $c.StopRequestPath)) "${pair}: dispatches $($sent.Count); requests $((AllQ $c).Count); outcomes $(@($outs | ForEach-Object { "$($_.outcome) $(@($_.reasons) -join ',')" }) -join ' / ')"
+    }
+}
+Case 'E19' 'a session.close whose ledger write fails closes nothing: the stop request, the session and the open request stay; the next close ends them' {
+    $c = New-VCtx -Vms @{ 'P9S-D12' = 'running' }; $c.Prov.mon = $READYAPP
+    $so = SOpen $c; $m = EmergS $c; $c.VmTable['P9S-D12'] = 'off'
+    $c.WriteLedger = { param($p, $t) throw 'injected: ledger not written' }
+    $cl = Close $c
+    $c.WriteLedger = $null
+    Expect ($so.outcome -eq 'DONE' -and $m.dispatched -eq 1 -and $cl.outcome -eq 'REFUSED' -and (Has $cl 'EVIDENCE_WRITE_FAILED') -and (Test-Path -LiteralPath $c.StopRequestPath) -and (OpenQ $c).Count -eq 1 -and [string](Sess $c).lifecycle -cne 'CLOSED') "close with the ledger not written: $(Why $cl); session $((Sess $c).lifecycle)"
+    $cl2 = Close $c
+    Expect ($cl2.outcome -eq 'DONE' -and (OpenQ $c).Count -eq 0 -and -not (Test-Path -LiteralPath $c.StopRequestPath) -and [string](Sess $c).lifecycle -ceq 'CLOSED') "the next close: $(Why $cl2)"
+}
+Case 'E20' 'a stop request an earlier version left (its request and an unresolved VM, nothing in the ledger): the emergency refuses on it, the close keeps it while the VM runs or has only aborted, and removes it once the VM is off' {
+    $c = New-VCtx -Vms @{ 'P9S-D12' = 'running' }
+    $q = New-P9SStopRequestDoc $c; $q.acpi['P9S-D12'] = '2026-11-23T10:00:00.0000000Z'; $q.unresolved['P9S-D12'] = '2026-11-23T10:00:00.0000000Z'; Save-P9SStopRequest $c $q
+    $m = EmergS $c; $cl = Close $c
+    $c.VmTable['P9S-D12'] = 'aborted'; $cl2 = Close $c
+    Expect ($m.outcome -eq 'REFUSED' -and (Has $m 'ACPI_ALREADY_REQUESTED') -and (Count $c 'vm.acpi') -eq 0 -and (OpenQ $c).Count -eq 0) "emergency: $(Why $m)"
+    Expect ($cl.outcome -eq 'REFUSED' -and (Has $cl 'EMERGENCY_UNRESOLVED') -and $cl2.outcome -eq 'REFUSED' -and (Has $cl2 'EMERGENCY_UNRESOLVED') -and (Test-Path -LiteralPath $c.StopRequestPath)) "close while running $(Why $cl) / aborted $(Why $cl2)"
+    $c.VmTable['P9S-D12'] = 'off'; $cl3 = Close $c
+    Expect ($cl3.outcome -eq 'DONE' -and -not (Test-Path -LiteralPath $c.StopRequestPath)) "close once off: $(Why $cl3)"
 }
 
 # ---- low memory: no new workload, observation and recovery stay available ---------------------

@@ -12,8 +12,9 @@
 #   session      session.open (Test; Calibration only as a dry run),
 #                session.close
 #   emergency    emergency.status, emergency.acpi-shutdown (one ACPI
-#                power-button request per VM, then the VM state is watched;
-#                success only when the VM is off), emergency.wait-off: no gate
+#                power-button request per VM, recorded in the ACPI ledger
+#                before it is sent, then the VM state is watched; success
+#                only when the VM is off), emergency.wait-off: no gate
 #   observe      session.status, audit.oob, audit.vmconfig, vbox.status:
 #                read only
 #   calibration  calib.preflight (read only), calib.dry-run (simulated): no
@@ -251,10 +252,15 @@ function Read-P9SSession($Ctx) {
 function Save-P9SSession($Ctx, $Session) { Write-StateAtomic -Path $Ctx.SessionPath -Text ($Session | ConvertTo-Json -Depth 6) }
 # The stop request: written by an emergency action, honoured by every
 # checkpoint, removed only by session.close. It also records the ACPI
-# request sent to each VM (never repeated in the same emergency) and the VMs
-# whose shutdown is unresolved. present and not ok: it exists but cannot be
-# read (locked, not JSON, another shape), so the requests it records are
-# unknown; it is then kept as it is, never replaced.
+# request sent to each VM (never repeated in the same emergency), the VMs
+# whose shutdown is unresolved, and, for each request, the ledger record of
+# it and the ledger revision (ledger_requests, ledger_revision). It is an
+# auxiliary record: the ledger decides, and a stop request deleted,
+# replaced or older than the ledger gives no request back; one that names a
+# newer ledger revision or a record the ledger does not hold makes the
+# history uncertain (p9s-acpival.ps1). present and not ok: it exists but
+# cannot be read (locked, not JSON, another shape), so the requests it
+# records are unknown; it is then kept as it is, never replaced.
 function Read-P9SStopRequestState($Ctx) {
     $r = Read-StateFile -Path $Ctx.StopRequestPath
     if (-not $r.ok) { return [pscustomobject]@{ present = ($r.error -ne 'missing'); ok = $false; doc = $null } }
@@ -784,6 +790,35 @@ function Invoke-P9SSessionAction($Ctx, [hashtable]$Request, $V, $Res) {
                 return $Res
             }
         }
+        # The ledger is the record of every ACPI request: each open emergency
+        # request is closed only here, once its VM is observed off or
+        # aborted, and the stop request must agree with the ledger. A ledger
+        # that cannot establish the history, a VM not observed, or a stop
+        # request the ledger contradicts keeps every record as it is.
+        $lgc = $null; $eps = @(); $seen = @{}
+        if (Get-Prop $Ctx 'LedgerPath') {
+            $lgc = Read-P9SAcpiLedger $Ctx
+            $why = @(if (-not $lgc.ok) { $lgc.reason } elseif ($stopReq) { Get-P9SAcpiStopLinkReasons $stopReq $lgc.doc })
+            if ($why.Count) {
+                Set-P9SRefused $Res (@($why) + @('SHUTDOWN_HISTORY_UNCERTAIN')) $null
+                $Res.lines.Add("not closed: the ACPI ledger cannot establish the request history ($(if (-not $lgc.ok) { "$($lgc.reason): $($lgc.detail)" } else { "the stop request and the ledger disagree: $($why -join ', ')" })); the stop request, the ledger and the session are kept as they are, and the operator decides outside the coordinator.")
+                Add-P9SAudit -Ctx $Ctx -Res $Res -Request $Request -V $V
+                return $Res
+            }
+            $eps = @(Get-P9SAcpiOpenEmergency $lgc.doc '')
+            $still = @(foreach ($q in $eps) {
+                $qv = [string]$q.target_vm
+                if ($qv -cnotin (Get-P9SVmNames)) { "$qv (not a VM of this configuration)"; continue }
+                $o = Get-P9SVmObservation $Ctx $qv 'session'
+                if ($o.observed -and [string]$o.state -cin 'off', 'aborted') { $seen[[string]$q.id] = [string]$o.state } else { "$qv ($($o.state))" }
+            })
+            if ($still.Count) {
+                Set-P9SRefused $Res @('EMERGENCY_UNRESOLVED') $null
+                $Res.lines.Add("not closed: the ledger records an open emergency ACPI request to $($still -join ', '), not observed off or aborted; the request stays spent. The operator decides outside the coordinator, then closes the session.")
+                Add-P9SAudit -Ctx $Ctx -Res $Res -Request $Request -V $V
+                return $Res
+            }
+        }
         # an emergency that holds the emergency hold raised the stop request
         # or relies on it, and has not decided yet: it is kept for it
         $xhold = Enter-P9SEmergencyHoldExclusive $Ctx
@@ -803,13 +838,31 @@ function Invoke-P9SSessionAction($Ctx, [hashtable]$Request, $V, $Res) {
         if (-not $sess -and $stopReq) {
             $note = "$(if ($dry) { 'dry run: would remove' } else { 'removed' }) the stop request without a session record (ACPI requests to $(if ($stopReq.acpi.Count) { @($stopReq.acpi.Keys) -join ', ' } else { 'no VM' }); unresolved $(if ($stopReq.unresolved.Count) { @($stopReq.unresolved.Keys) -join ', ' } else { 'none' })); this close observed each VM it names off (or aborted, after its ACPI request)"
         }
+        if ($eps.Count) {
+            $qn = "$(if ($dry) { 'dry run: would close' } else { 'closed' }) the emergency ACPI requests $(@($eps | ForEach-Object { "$($_.id) to $($_.target_vm) ($($seen[[string]$_.id]))" }) -join ', ') in the ledger; they stay there as history and their budget stays spent"
+            $note = if ($note) { "$note; $qn" } else { $qn }
+        }
         try {
-            if (-not $dry -and $sess) {
-                $sess.lifecycle = 'CLOSED'; $sess.inflight = $null
-                Save-P9SSession $Ctx $sess
-            }
-            if (-not $dry -and ($sess -or $stopReq)) {
-                if (Test-Path -LiteralPath $Ctx.StopRequestPath) { Remove-Item -LiteralPath $Ctx.StopRequestPath }
+            if (-not $dry) {
+                # the ledger first: a close that stops after it leaves the
+                # stop request in place, and the next close removes it
+                if ($eps.Count) {
+                    $u = [DateTime]::UtcNow.ToString('o')
+                    foreach ($q in $eps) { $q.closed_utc = $u; $q.closed_by = 'session.close'; Add-P9SAcpiEvent $q 'closed' "$($q.target_vm) observed $($seen[[string]$q.id]) by session.close$(if ($sess -and $sess.session_id) { " of $($sess.session_id)" })" }
+                    if (-not (Save-P9SAcpiLedger $Ctx $lgc.doc)) {
+                        Set-P9SRefused $Res @('EVIDENCE_WRITE_FAILED') $null
+                        $Res.lines.Add('not closed: the ledger could not be written; the stop request and the session are kept as they are, and the emergency requests stay open')
+                        Add-P9SAudit -Ctx $Ctx -Res $Res -Request $Request -V $V
+                        return $Res
+                    }
+                }
+                if ($sess) {
+                    $sess.lifecycle = 'CLOSED'; $sess.inflight = $null
+                    Save-P9SSession $Ctx $sess
+                }
+                if ($sess -or $stopReq) {
+                    if (Test-Path -LiteralPath $Ctx.StopRequestPath) { Remove-Item -LiteralPath $Ctx.StopRequestPath }
+                }
             }
         } finally { $xhold.Dispose() }
         $Res.outcome = $(if ($dry) { 'DRYRUN' } else { 'DONE' })
@@ -840,6 +893,9 @@ function Invoke-P9SSessionAction($Ctx, [hashtable]$Request, $V, $Res) {
     if (Get-Prop $Ctx 'LedgerPath') {
         $lg = Read-P9SAcpiLedger $Ctx
         if (-not $lg.ok) { $reasons.Add($lg.reason) } elseif (@(Get-P9SAcpiUnresolved $lg.doc '').Count) { $reasons.Add('ACPI_VALIDATION_UNRESOLVED') }
+        # an emergency request a session.close has not closed, also when its
+        # stop request was lost
+        if ($lg.ok -and @(Get-P9SAcpiOpenEmergency $lg.doc '').Count) { $reasons.Add('EMERGENCY_REQUEST_OPEN') }
     }
     $ackOk = $false
     if ($sess -and $sess.halt) {
@@ -915,6 +971,17 @@ function Invoke-P9SEmergency($Ctx, [hashtable]$Request, $V, $Res) {
         if ($vg.ok) { foreach ($n in Get-P9SVmNames) { $Res.lines.Add((Format-P9SVmObservation (Get-P9SVmObservation $Ctx $n 'status'))) } }
         else { foreach ($n in Get-P9SVmNames) { $Res.lines.Add("$n unknown (not read while VirtualBox is quarantined; see vbox.status)") } }
         $lg = Read-P9SAcpiLedger $Ctx
+        if ($lg.ok) {
+            foreach ($q in @(Get-P9SAcpiOpenEmergency $lg.doc '')) { $Res.lines.Add("emergency ACPI request $($q.id) to $($q.target_vm): open, $($q.phase)$(if ([string]$q.phase -ceq 'REQUESTING') { ' (its dispatch is not confirmed)' }), recorded $(Format-P9SAcpiTime $q.requested_utc); spent until a session.close observes $($q.target_vm) off") }
+            $sq0 = Read-P9SStopRequestState $Ctx
+            if ($sq0.ok) {
+                $lr = @(Get-P9SAcpiStopLinkReasons $sq0.doc $lg.doc)
+                if ($lr.Count) {
+                    $Res.lines.Add("stop request and ledger: $($lr -join ', ') / SHUTDOWN_HISTORY_UNCERTAIN: the stop request names a ledger revision or a request the ledger does not hold; no ACPI request is sent through the toolkit and both are kept as they are.")
+                    foreach ($r in @($lr) + @('SHUTDOWN_HISTORY_UNCERTAIN')) { if (-not $Res.reasons.Contains($r)) { $Res.reasons.Add($r) } }
+                }
+            }
+        }
         if ($lg.ok -and @(Get-P9SAcpiUnresolved $lg.doc '').Count) { foreach ($u in @(Get-P9SAcpiUnresolved $lg.doc '')) { $Res.lines.Add("ACPI validation $($u.authorization_id) of $($u.target_vm): $($u.phase) (unresolved; acpi.confirm-off)") } }
         elseif (-not $lg.ok -and (Get-Prop $Ctx 'LedgerPath')) {
             $Res.lines.Add("ACPI validation ledger: $($lg.reason) / SHUTDOWN_HISTORY_UNCERTAIN: $(Get-P9SAcpiLedgerDiagnosis $Ctx $lg). No ACPI request is sent through the toolkit while the history is unknown; the files are kept as they are for the operator.")
@@ -978,7 +1045,7 @@ function Invoke-P9SEmergency($Ctx, [hashtable]$Request, $V, $Res) {
             Add-P9SAudit -Ctx $Ctx -Res $Res -Request $Request -V $V
             return $Res
         }
-        $sent = $false; $note = $null
+        $sent = $false; $note = $null; $qid = $null
         try {
             # the persistent state again, under the lock, before anything is
             # recorded: a history that is no longer the READY one is unknown
@@ -1016,21 +1083,35 @@ function Invoke-P9SEmergency($Ctx, [hashtable]$Request, $V, $Res) {
                 if ($st -eq 'off') { $Res.outcome = 'DONE'; $Res.lines.Add("$vm is already off; no request sent") }
                 elseif ($st -ne 'running') { Set-P9SRefused $Res @("VM_NOT_RUNNING:$st") $g; $Res.lines.Add("$vm is $st; an ACPI request is sent only to a running VM") }
                 else {
-                    # recorded before it is sent: first in the unresolved
-                    # validation of this VM, whose one request it spends,
-                    # then in the stop request; when either cannot be
-                    # written nothing is sent
-                    $recorded = $true
+                    # recorded before it is sent, in the ledger first: in the
+                    # unresolved validation of this VM, whose one request it
+                    # spends, or else as an emergency request of its own,
+                    # which only a session.close that observes the VM off
+                    # closes; then in the stop request, which names that
+                    # record and the ledger revision. When either cannot be
+                    # written nothing is sent; a request the ledger records
+                    # stays spent.
+                    $recorded = $true; $link = $null
                     if ($h.entry) {
                         $ve = $h.entry
                         $ve.acpi_used = [int]$ve.acpi_used + 1; $ve.acpi_source = 'emergency'; $ve.phase = 'SHUTDOWN_REQUESTING'
                         $ve.deadline_utc = (Get-P9SUtcNow $Ctx).AddSeconds($limit).ToString('o')
                         Add-P9SAcpiEvent $ve 'emergency-acpi' 'emergency.acpi-shutdown sends the request'
+                        $link = "validation:$($ve.authorization_id)"
                         if (-not (Save-P9SAcpiLedger $Ctx $h.ledger)) { $recorded = $false; $Res.lines.Add("the ACPI validation ledger could not be written (validation $($ve.authorization_id)); if the write reached the file, the request counts as spent there") }
+                    } else {
+                        $q = New-P9SAcpiEmergencyRequest $vm $(if ($s) { [string]$s.session_id } else { $null })
+                        Add-P9SAcpiEvent $q 'recorded' "emergency.acpi-shutdown records the request before its dispatch (session $(if ($s -and $s.session_id) { $s.session_id } else { 'none' }))"
+                        $h.ledger.emergency = @(if ($h.ledger.Contains('emergency')) { @($h.ledger.emergency) }) + @($q)
+                        $link = $q.id; $qid = $q.id
+                        if (-not (Save-P9SAcpiLedger $Ctx $h.ledger)) { $recorded = $false; $Res.lines.Add("the ACPI ledger could not be written (emergency request $($q.id)); if the write reached the file, the request counts as spent there") }
                     }
                     if ($recorded) {
                         $req = if ($h.stop) { $h.stop } else { New-P9SStopRequestDoc $Ctx }
                         $req.acpi[$vm] = [DateTime]::UtcNow.ToString('o')
+                        $req.ledger_revision = [long]$h.ledger.revision
+                        if ($req.ledger_requests -isnot [System.Collections.IDictionary]) { $req.ledger_requests = [ordered]@{} }
+                        $req.ledger_requests[$vm] = $link
                         try { Save-P9SStopRequest $Ctx $req } catch { $recorded = $false; $Res.lines.Add("the stop request could not be written ($($_.Exception.Message))") }
                     }
                     if (-not $recorded) {
@@ -1039,16 +1120,23 @@ function Invoke-P9SEmergency($Ctx, [hashtable]$Request, $V, $Res) {
                         $null = Set-P9SStopRequestUnresolved $Ctx $vm -Locked
                         if ($s -and $s.session_id) { try { $s.lifecycle = 'EMERGENCY_UNRESOLVED'; Save-P9SSession $Ctx $s } catch {} }
                     } else {
+                        $dispatchOk = $false
                         try {
                             Invoke-P9SDispatch $Ctx $Res 'vm.acpi' @($vm)
-                            $Res.dispatched = 1; $sent = $true
-                            $Res.lines.Add("ACPI power-button request sent to $vm")
+                            $dispatchOk = $true
                         } catch {
                             $Res.outcome = 'FAILED'; $Res.reasons.Add('ACPI_REQUEST_FAILED'); $Res.reasons.Add('EMERGENCY_UNRESOLVED')
                             $Res.lines.Add("*** ACPI request to $vm failed ($($_.Exception.Message)). EMERGENCY UNRESOLVED: nothing else is tried; the operator decides outside the coordinator. ***")
                             $null = Set-P9SStopRequestUnresolved $Ctx $vm -Locked
                             if ($s -and $s.session_id) { $s.lifecycle = 'EMERGENCY_UNRESOLVED'; Save-P9SSession $Ctx $s }
-                            $null = Set-P9SAcpiAfterEmergency $Ctx $vm 'ACPI_VALIDATION_UNRESOLVED' -Locked
+                            $null = Set-P9SAcpiAfterEmergency $Ctx $vm 'ACPI_VALIDATION_UNRESOLVED' -Locked -RequestId $qid
+                        }
+                        if ($dispatchOk) {
+                            $Res.dispatched = 1; $sent = $true
+                            $Res.lines.Add("ACPI power-button request sent to $vm")
+                            # the dispatch returned: the ledger says so (a
+                            # request still REQUESTING was never confirmed)
+                            if ($qid -and -not (Set-P9SAcpiAfterEmergency $Ctx $vm 'REQUESTED' -Locked -RequestId $qid)) { $Res.lines.Add("the ledger could not record that the request $qid was sent; it stays spent as not confirmed") }
                         }
                     }
                 }
@@ -1063,7 +1151,7 @@ function Invoke-P9SEmergency($Ctx, [hashtable]$Request, $V, $Res) {
                 if ($st -in 'off', 'aborted' -or $elapsed -ge $limit) { break }
                 & $Ctx.Sleep 2000; $elapsed += 2
             }
-            $null = Set-P9SAcpiAfterEmergency $Ctx $vm $(if ($vq.ok -and $st -eq 'off') { 'OFF_CONFIRMED' } elseif ($vq.ok -and $st -eq 'aborted') { 'OFF_ABNORMAL' } else { 'ACPI_VALIDATION_UNRESOLVED' })
+            $null = Set-P9SAcpiAfterEmergency $Ctx $vm $(if ($vq.ok -and $st -eq 'off') { 'OFF_CONFIRMED' } elseif ($vq.ok -and $st -eq 'aborted') { 'OFF_ABNORMAL' } else { 'ACPI_VALIDATION_UNRESOLVED' }) -RequestId $qid
             if (-not $vq.ok) {
                 $Res.outcome = 'FAILED'; foreach ($r in $vq.reasons) { $Res.reasons.Add($r) }; $Res.reasons.Add('EMERGENCY_UNRESOLVED')
                 $Res.lines.Add("*** VirtualBox became $($vq.text) while $vm was watched (about $elapsed s after the request). Its state is unknown. EMERGENCY UNRESOLVED: no further query, no second request; the operator decides outside the coordinator. ***")

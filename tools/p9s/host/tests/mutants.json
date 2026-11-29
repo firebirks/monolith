@@ -1,7 +1,7 @@
 {
   "schema": "p9s-mutants/1",
   "note": "Targeted single-line faults of the toolkit. Each must make at least one of its killer tests fail. tests/run-all.ps1 -Mutants applies them to copies of this folder, never to it.",
-  "count": 257,
+  "count": 289,
   "mutants": [
     {
       "id": "SM1",
@@ -39,11 +39,12 @@
     },
     {
       "id": "SM4",
-      "suite": "stagec",
+      "suite": "acpival",
       "file": "p9s-acpival.ps1",
-      "what": "a second ACPI request for the same VM is allowed",
+      "what": "a second ACPI request for the same VM is allowed when only the stop request records the first",
       "killers": [
-        "H18"
+        "E20",
+        "L15"
       ],
       "find": "        if ($sq.doc.acpi.Contains($Vm)) {",
       "replace": "        if ($false) {"
@@ -72,14 +73,15 @@
     },
     {
       "id": "SM7",
-      "suite": "stagec",
+      "suite": "acpival",
       "file": "coordinator-lib.ps1",
       "what": "session.close allowed while an unresolved VM still runs",
       "killers": [
-        "H14"
+        "E20",
+        "I01"
       ],
-      "find": "            if ($still.Count) {",
-      "replace": "            if ($false) {"
+      "find": "            $still += @(foreach ($k in @($stopReq.acpi.Keys)) { if (-not $stopReq.unresolved.Contains($k) -and (Get-P9SVmObservation $Ctx $k 'session').state -notin 'off', 'aborted') { $k } })\n            if ($still.Count) {",
+      "replace": "            $still += @(foreach ($k in @($stopReq.acpi.Keys)) { if (-not $stopReq.unresolved.Contains($k) -and (Get-P9SVmObservation $Ctx $k 'session').state -notin 'off', 'aborted') { $k } })\n            if ($false) {"
     },
     {
       "id": "SM8",
@@ -341,8 +343,8 @@
         "K47",
         "K49"
       ],
-      "find": "            if (-not $dry -and ($sess -or $stopReq)) {",
-      "replace": "            if (-not $dry -and $sess) {"
+      "find": "                if ($sess -or $stopReq) {",
+      "replace": "                if ($sess) {"
     },
     {
       "id": "CM20",
@@ -386,8 +388,8 @@
       "killers": [
         "K44"
       ],
-      "find": "            if (-not $dry -and ($sess -or $stopReq)) {",
-      "replace": "            if ((-not $dry -and $sess) -or (-not $sess -and $stopReq)) {"
+      "find": "            }\n        } finally { $xhold.Dispose() }",
+      "replace": "            }\n            if ($dry -and -not $sess -and $stopReq -and (Test-Path -LiteralPath $Ctx.StopRequestPath)) { Remove-Item -LiteralPath $Ctx.StopRequestPath }\n        } finally { $xhold.Dispose() }"
     },
     {
       "id": "VB1",
@@ -1194,8 +1196,8 @@
       "killers": [
         "L10"
       ],
-      "find": "                        if (-not (Save-P9SAcpiLedger $Ctx $h.ledger)) { $recorded = $false;",
-      "replace": "                        if (-not (Save-P9SAcpiLedger $Ctx $h.ledger) -and $false) { $recorded = $false;"
+      "find": "                        if (-not (Save-P9SAcpiLedger $Ctx $h.ledger)) { $recorded = $false; $Res.lines.Add(\"the ACPI validation ledger could not be written",
+      "replace": "                        if (-not (Save-P9SAcpiLedger $Ctx $h.ledger) -and $false) { $recorded = $false; $Res.lines.Add(\"the ACPI validation ledger could not be written"
     },
     {
       "id": "AV48",
@@ -2843,8 +2845,8 @@
       "killers": [
         "L34"
       ],
-      "find": "            if ($q -isnot [System.Collections.IDictionary] -or $q.id -isnot [string] -or -not $q.id) { return 'emergency request without its id' }\n",
-      "replace": "            if ($q -isnot [System.Collections.IDictionary]) { return 'emergency request without its id' }\n"
+      "find": "    if ($Q -isnot [System.Collections.IDictionary] -or $Q.id -isnot [string] -or -not $Q.id) { return 'emergency request without its id' }\n",
+      "replace": "    if ($Q -isnot [System.Collections.IDictionary]) { return 'emergency request without its id' }\n"
     },
     {
       "id": "LV08",
@@ -2854,8 +2856,8 @@
       "killers": [
         "L34"
       ],
-      "find": "            if ($q.target_vm -isnot [string] -or -not $q.target_vm) { return 'emergency request without its VM' }\n",
-      "replace": "            $null = $q.target_vm\n"
+      "find": "    if ($Q.target_vm -isnot [string] -or -not $Q.target_vm) { return 'emergency request without its VM' }\n",
+      "replace": "    $null = $Q.target_vm\n"
     },
     {
       "id": "LV09",
@@ -2885,10 +2887,11 @@
       "file": "p9s-acpival.ps1",
       "what": "the emergency requests a ledger records are read as if there were none",
       "killers": [
-        "L37"
+        "L37",
+        "E04"
       ],
-      "find": "    if ([string]$d.schema -ceq 'p9s-acpi-validation-ledger/2' -and @($d.emergency).Count) { return (& $no 'ACPI_LEDGER_UNREADABLE' \"emergency requests recorded: $(@($d.emergency).Count); this version reads none\") }\n",
-      "replace": "    $null = $d.emergency\n"
+      "find": "function Get-P9SAcpiOpenEmergency($Doc, [string]$Vm) { @(@($Doc.emergency) |",
+      "replace": "function Get-P9SAcpiOpenEmergency($Doc, [string]$Vm) { @(@() |"
     },
     {
       "id": "LV12",
@@ -2935,6 +2938,376 @@
       ],
       "find": "        $text = $Doc | ConvertTo-Json -Depth 8\n",
       "replace": "        $text = $Doc | ConvertTo-Json -Depth 3\n"
+    },
+    {
+      "id": "EM01",
+      "suite": "acpival",
+      "file": "coordinator-lib.ps1",
+      "what": "the emergency request is not recorded in the ledger before its dispatch",
+      "killers": [
+        "E01",
+        "E04",
+        "E09"
+      ],
+      "find": "                        $h.ledger.emergency = @(if ($h.ledger.Contains('emergency')) { @($h.ledger.emergency) }) + @($q)\n",
+      "replace": "                        $null = $q\n"
+    },
+    {
+      "id": "EM02",
+      "suite": "acpival",
+      "file": "p9s-acpival.ps1",
+      "what": "the decision ignores an open emergency request of the ledger",
+      "killers": [
+        "E04",
+        "L37",
+        "E02"
+      ],
+      "find": "            if ($q -and -not $h.spent) {",
+      "replace": "            if ($false -and $q -and -not $h.spent) {"
+    },
+    {
+      "id": "EM03",
+      "suite": "acpival",
+      "file": "coordinator-lib.ps1",
+      "what": "session.open opens while an emergency request is open",
+      "killers": [
+        "E04",
+        "L37"
+      ],
+      "find": "        if ($lg.ok -and @(Get-P9SAcpiOpenEmergency $lg.doc '').Count) { $reasons.Add('EMERGENCY_REQUEST_OPEN') }",
+      "replace": "        $null = $lg"
+    },
+    {
+      "id": "EM04",
+      "suite": "acpival",
+      "file": "p9s-acpival.ps1",
+      "what": "acpi.open opens while an emergency request is open",
+      "killers": [
+        "E04",
+        "L37",
+        "E17"
+      ],
+      "find": "        if (@(Get-P9SAcpiOpenEmergency $lg.doc '').Count) { $reasons.Add('EMERGENCY_REQUEST_OPEN') }",
+      "replace": "        $null = $lg"
+    },
+    {
+      "id": "EM05",
+      "suite": "acpival",
+      "file": "p9s-acpival.ps1",
+      "what": "a request stays open only while its dispatch is not confirmed: a sent or unresolved request gives its budget back",
+      "killers": [
+        "E04",
+        "E09"
+      ],
+      "find": "$null -eq $_.closed_utc -and (-not $Vm",
+      "replace": "$null -eq $_.closed_utc -and [string]$_.phase -ceq 'REQUESTING' -and (-not $Vm"
+    },
+    {
+      "id": "EM06",
+      "suite": "acpival",
+      "file": "coordinator-lib.ps1",
+      "what": "session.close closes an emergency request without observing its VM off",
+      "killers": [
+        "E04",
+        "E11"
+      ],
+      "find": "                if ($o.observed -and [string]$o.state -cin 'off', 'aborted') { $seen[[string]$q.id] = [string]$o.state } else { \"$qv ($($o.state))\" }",
+      "replace": "                $seen[[string]$q.id] = [string]$o.state"
+    },
+    {
+      "id": "EM07",
+      "suite": "acpival",
+      "file": "coordinator-lib.ps1",
+      "what": "session.close takes any observed state but running for off",
+      "killers": [
+        "E11"
+      ],
+      "find": "[string]$o.state -cin 'off', 'aborted') { $seen",
+      "replace": "[string]$o.state -cne 'running') { $seen"
+    },
+    {
+      "id": "EM08",
+      "suite": "acpival",
+      "file": "coordinator-lib.ps1",
+      "what": "session.close goes on when the ledger cannot be written: the stop request and the session end, the request stays open",
+      "killers": [
+        "E19"
+      ],
+      "find": "                    if (-not (Save-P9SAcpiLedger $Ctx $lgc.doc)) {",
+      "replace": "                    if (-not (Save-P9SAcpiLedger $Ctx $lgc.doc) -and $false) {"
+    },
+    {
+      "id": "EM09",
+      "suite": "acpival",
+      "file": "coordinator-lib.ps1",
+      "what": "the emergency sends a request whose ledger record failed (its revision record or its anchor mark not written: ledger and anchor apart)",
+      "killers": [
+        "E02"
+      ],
+      "find": "                        if (-not (Save-P9SAcpiLedger $Ctx $h.ledger)) { $recorded = $false; $Res.lines.Add(\"the ACPI ledger could not be written (emergency request",
+      "replace": "                        if (-not (Save-P9SAcpiLedger $Ctx $h.ledger) -and $false) { $recorded = $false; $Res.lines.Add(\"the ACPI ledger could not be written (emergency request"
+    },
+    {
+      "id": "EM10",
+      "suite": "acpival",
+      "file": "p9s-acpival.ps1",
+      "what": "an emergency request id of another form is accepted",
+      "killers": [
+        "L39"
+      ],
+      "find": "    if ($Q.id -cnotmatch '^emergency-\\d{8}T\\d{9}Z-[0-9a-f]{8}$') { return 'emergency request id' }\n",
+      "replace": ""
+    },
+    {
+      "id": "EM11",
+      "suite": "acpival",
+      "file": "p9s-acpival.ps1",
+      "what": "an emergency request for a VM name the configuration cannot hold is accepted",
+      "killers": [
+        "L39"
+      ],
+      "find": "    if ($Q.target_vm -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$') { return 'emergency request VM name' }\n",
+      "replace": ""
+    },
+    {
+      "id": "EM12",
+      "suite": "acpival",
+      "file": "p9s-acpival.ps1",
+      "what": "an emergency request whose session is no text is accepted",
+      "killers": [
+        "L39"
+      ],
+      "find": "    if ($null -ne $Q.session_id -and ($Q.session_id -isnot [string] -or -not $Q.session_id)) { return 'emergency request session' }\n",
+      "replace": ""
+    },
+    {
+      "id": "EM13",
+      "suite": "acpival",
+      "file": "p9s-acpival.ps1",
+      "what": "an emergency request whose time is no UTC time is accepted",
+      "killers": [
+        "L39"
+      ],
+      "find": "    if (-not (ConvertTo-P9SAuthTime $Q.requested_utc)) { return 'emergency request time' }\n",
+      "replace": ""
+    },
+    {
+      "id": "EM14",
+      "suite": "acpival",
+      "file": "p9s-acpival.ps1",
+      "what": "an emergency request of an unknown phase is accepted",
+      "killers": [
+        "L39",
+        "L37"
+      ],
+      "find": "    if ($Q.phase -isnot [string] -or $Q.phase -cnotin (Get-P9SAcpiEmergencyPhases)) { return 'emergency request phase' }\n",
+      "replace": ""
+    },
+    {
+      "id": "EM15",
+      "suite": "acpival",
+      "file": "p9s-acpival.ps1",
+      "what": "an emergency request without its events is accepted",
+      "killers": [
+        "L39"
+      ],
+      "find": "    if ($Q.events -isnot [System.Collections.IList]) { return 'emergency request events' }\n",
+      "replace": ""
+    },
+    {
+      "id": "EM16",
+      "suite": "acpival",
+      "file": "p9s-acpival.ps1",
+      "what": "an emergency request closed by halves is accepted",
+      "killers": [
+        "L39"
+      ],
+      "find": "    if ($closed -ne ($null -ne $Q.closed_by)) { return 'emergency request closed by halves' }\n",
+      "replace": ""
+    },
+    {
+      "id": "EM17",
+      "suite": "acpival",
+      "file": "p9s-acpival.ps1",
+      "what": "an emergency request closed by something else than session.close is accepted",
+      "killers": [
+        "L39"
+      ],
+      "find": " -or [string]$Q.closed_by -cne 'session.close')) { return 'emergency request close' }",
+      "replace": ")) { return 'emergency request close' }"
+    },
+    {
+      "id": "EM18",
+      "suite": "acpival",
+      "file": "p9s-acpival.ps1",
+      "what": "two open emergency requests of one VM are accepted",
+      "killers": [
+        "L39"
+      ],
+      "find": "            if ($null -eq $q.closed_utc -and -not $qvms.Add($q.target_vm)) { return 'two open emergency requests for one VM' }\n",
+      "replace": ""
+    },
+    {
+      "id": "EM19",
+      "suite": "acpival",
+      "file": "p9s-acpival.ps1",
+      "what": "a stop request that names a newer ledger revision than the ledger is accepted (a rolled-back ledger)",
+      "killers": [
+        "E06",
+        "E13"
+      ],
+      "find": "        elseif ([long]$Stop.ledger_revision -gt $n) { $r.Add('ACPI_LEDGER_STALE') }",
+      "replace": "        elseif ($false) { $r.Add('ACPI_LEDGER_STALE') }"
+    },
+    {
+      "id": "EM20",
+      "suite": "acpival",
+      "file": "p9s-acpival.ps1",
+      "what": "a stop request that names a record the ledger does not hold is accepted",
+      "killers": [
+        "E07"
+      ],
+      "find": "                if (-not $ok -or -not $Stop.acpi.Contains($vm)) {",
+      "replace": "                if ($false) {"
+    },
+    {
+      "id": "EM21",
+      "suite": "acpival",
+      "file": "p9s-acpival.ps1",
+      "what": "both ledger files deleted under a stop request that names the ledger revision are read as never used",
+      "killers": [
+        "E08"
+      ],
+      "find": "        if ($sq.ok -and $null -ne $sq.doc.ledger_revision) { return \"the stop request records ledger revision $($sq.doc.ledger_revision)\" }",
+      "replace": "        $null = $sq"
+    },
+    {
+      "id": "EM22",
+      "suite": "acpival",
+      "file": "coordinator-lib.ps1",
+      "what": "the stop request does not record the ledger revision of its request",
+      "killers": [
+        "E01",
+        "E08"
+      ],
+      "find": "                        $req.ledger_revision = [long]$h.ledger.revision\n",
+      "replace": ""
+    },
+    {
+      "id": "EM23",
+      "suite": "acpival",
+      "file": "coordinator-lib.ps1",
+      "what": "the stop request does not name the ledger record of its request",
+      "killers": [
+        "E01",
+        "E14"
+      ],
+      "find": "                        $req.ledger_requests[$vm] = $link\n",
+      "replace": ""
+    },
+    {
+      "id": "EM24",
+      "suite": "acpival",
+      "file": "coordinator-lib.ps1",
+      "what": "session.close does not compare the stop request with the ledger",
+      "killers": [
+        "E06",
+        "E07"
+      ],
+      "find": "elseif ($stopReq) { Get-P9SAcpiStopLinkReasons $stopReq $lgc.doc }",
+      "replace": "elseif ($false) { Get-P9SAcpiStopLinkReasons $stopReq $lgc.doc }"
+    },
+    {
+      "id": "EM25",
+      "suite": "acpival",
+      "file": "p9s-acpival.ps1",
+      "what": "an open emergency request does not halt the validation steps once its stop request is lost",
+      "killers": [
+        "E17"
+      ],
+      "find": "    if ($B.ledger -and @(Get-P9SAcpiOpenEmergency $B.ledger '').Count) { $reasons.Add('EMERGENCY_REQUEST_OPEN') }",
+      "replace": "    $null = $B"
+    },
+    {
+      "id": "EM26",
+      "suite": "acpival",
+      "file": "p9s-acpival.ps1",
+      "what": "acpi.preflight does not report an open emergency request",
+      "killers": [
+        "E17"
+      ],
+      "find": "        if ($oq.Count) {",
+      "replace": "        if ($false) {"
+    },
+    {
+      "id": "EM27",
+      "suite": "acpival",
+      "file": "p9s-acpival.ps1",
+      "what": "a context without a ledger path is no uncertain history",
+      "killers": [
+        "E16"
+      ],
+      "find": "    if (-not (Get-Prop $Ctx 'LedgerPath')) { $h.uncertain = $true; $h.reasons.Add('ACPI_LEDGER_UNAVAILABLE') }",
+      "replace": "    if (-not (Get-Prop $Ctx 'LedgerPath')) { $null = $h }"
+    },
+    {
+      "id": "EM28",
+      "suite": "acpival",
+      "file": "p9s-acpival.ps1",
+      "what": "the end of the watch closes the emergency request (no session.close observes the VM)",
+      "killers": [
+        "E01"
+      ],
+      "find": "            Add-P9SAcpiEvent $q 'emergency-result' $Phase\n",
+      "replace": "            Add-P9SAcpiEvent $q 'emergency-result' $Phase; if ($Phase -ceq 'OFF_CONFIRMED') { $q.closed_utc = [DateTime]::UtcNow.ToString('o'); $q.closed_by = 'session.close' }\n"
+    },
+    {
+      "id": "EM29",
+      "suite": "acpival",
+      "file": "coordinator-lib.ps1",
+      "what": "emergency.status does not list the open emergency requests",
+      "killers": [
+        "L37",
+        "E13"
+      ],
+      "find": "            foreach ($q in @(Get-P9SAcpiOpenEmergency $lg.doc '')) { $Res.lines.Add(\"emergency ACPI request",
+      "replace": "            foreach ($q in @()) { $Res.lines.Add(\"emergency ACPI request"
+    },
+    {
+      "id": "EM30",
+      "suite": "acpival",
+      "file": "coordinator-lib.ps1",
+      "what": "session.close observes a VM that is not one of the configuration",
+      "killers": [
+        "E11"
+      ],
+      "find": "                if ($qv -cnotin (Get-P9SVmNames)) { \"$qv (not a VM of this configuration)\"; continue }\n",
+      "replace": ""
+    },
+    {
+      "id": "EM31",
+      "suite": "enforce",
+      "file": "p9s-acpival.ps1",
+      "what": "the decision ignores an open emergency request (a restarted emergency sends again after a crash)",
+      "killers": [
+        "N18",
+        "N21",
+        "N22"
+      ],
+      "find": "            if ($q -and -not $h.spent) {",
+      "replace": "            if ($false -and $q -and -not $h.spent) {"
+    },
+    {
+      "id": "EM32",
+      "suite": "enforce",
+      "file": "coordinator-lib.ps1",
+      "what": "the emergency sends a request whose ledger record did not take the anchor mark (ledger and anchor apart)",
+      "killers": [
+        "N19",
+        "N06"
+      ],
+      "find": "                        if (-not (Save-P9SAcpiLedger $Ctx $h.ledger)) { $recorded = $false; $Res.lines.Add(\"the ACPI ledger could not be written (emergency request",
+      "replace": "                        if (-not (Save-P9SAcpiLedger $Ctx $h.ledger) -and $false) { $recorded = $false; $Res.lines.Add(\"the ACPI ledger could not be written (emergency request"
     }
   ]
 }

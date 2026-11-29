@@ -1433,6 +1433,44 @@ toolkit's 441 declared tests run in every shard and its 257 targeted
 faults across the three. Nothing ran live, and no action ran on the
 laboratory's state.
 
+The emergency path now records its ACPI requests in that ledger, the
+single record of every ACPI request (R13, option B). Under the
+coordinator lock, before anything is sent, an emergency records its
+request as the one request of the unresolved validation of its VM, or
+else as an emergency request of its own, with its revision record and
+the anchor mark; then the stop request records it with the ledger
+revision and the ledger record of the request; then it is dispatched. A
+record that fails sends nothing, and a request the ledger holds stays
+spent, also when its dispatch failed or never came. It stays spent until
+a `session.close` observes its VM off or aborted and closes it in the
+ledger, before the session record and the stop request; while it is
+open no test session and no validation opens and the validation steps
+stop, also when the stop request was lost. The stop request is an
+auxiliary record: deleted, replaced by an older copy or older than the
+ledger it gives nothing back; naming a newer ledger revision or a record
+the ledger does not hold it makes the history uncertain. The reader takes
+valid emergency requests and refuses malformed or impossible ones; a
+context without a ledger sends nothing. The record and the close were
+ended by TerminateProcess at each of their points and faulted at each
+step of the save, two emergencies and an emergency with a close were
+ordered from separate processes, and read access to the stop request and
+the ledger was taken away and given back, each multiprocess case 50
+times; the R13 scenarios of the design, the step 2 limits rewritten to
+expect the refusal and the crash points this version adds ran 50 times
+each on an instrumented copy: no second request in any repetition, and
+X5 (the stop request and both ledger files lost together) remains the
+in-folder limit. On `ccf9b64` the same scenarios send a second request
+whenever the stop request is deleted or replaced. R13 is resolved within
+that limit; X5 and R14 stay open, R5 stays open, and live stays NO-GO.
+The earlier versions decide with their own code: from `b0e8876` they
+refuse a ledger that records an emergency request, and the three before
+it (`f574cfd`, `2f4c609`, `67c62cc`) would send a second request on such
+a folder once its stop request is lost, one more reason to remove every
+earlier kit before the cutover. The
+toolkit's 468 declared tests run in every shard and its 289 targeted
+faults across the three. Nothing ran live, and no action ran on the
+laboratory's state.
+
 What remains unverified: the toolkit has started and shut down only
 `P9S-D12`, once; the Ubuntu guest's answer to the power button is not
 known; no calibration with both VMs has run, no paging value is

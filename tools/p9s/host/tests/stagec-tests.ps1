@@ -112,6 +112,7 @@ function New-MockCtx([object[]]$States, [hashtable]$Vms = @{}, [hashtable]$AcpiE
             'guest.unlock' = (New-P9SUnlockDispatcher -Config $Config -GetAcl $GetAcl -Sender (New-UnlockSender $calls) -ForbiddenRoots @()); 'vm.acpi' = (New-AcpiRecorder $calls $vmTable $eff) }
         Sleep = { param($ms) }; Pid = $PID; ProcessStartTicks = (Get-Process -Id $PID).StartTime.ToUniversalTime().Ticks
         EmergencyLockWaitMs = 1500; CalibrationHostChecks = { @() }; Config = $Config; StateGate = { [pscustomobject]@{ status = 'READY'; installation_id = 'inst-test-installed'; reasons = @() } }
+        LedgerPath = Join-Path $dir 'acpi-validation-ledger.json'
         Calls = $calls; Prov = $prov; VmTable = $vmTable; Dir = $dir
     }
 }

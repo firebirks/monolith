@@ -47,7 +47,10 @@
 #     read, is absent after use, or is older than its revision record is
 #     never an empty one: every validation step and every emergency ACPI
 #     request is refused (SHUTDOWN_HISTORY_UNCERTAIN), the file is kept as
-#     it is, and only read-only observation remains;
+#     it is, and only read-only observation remains. The emergency path
+#     records its requests in the same ledger (version 2), before its stop
+#     request and its dispatch: one ACPI request per VM is counted across
+#     both paths, and the stop request is only an auxiliary record of it;
 #   - success is a power-off observed after the request, never the request
 #     itself; a VM that stays on, an unreadable state or a VirtualBox
 #     failure leaves ACPI_VALIDATION_UNRESOLVED, which blocks every new
@@ -281,7 +284,7 @@ function Test-P9SAcpiValidationState {
 #   - unreadable (locked, empty, truncated, not JSON, a duplicated name,
 #     another schema, an entry without its id, a duplicated id, a budget
 #     count that is not a whole number >= 0, a malformed list of emergency
-#     requests, or any emergency request at all, see below):
+#     requests or a malformed or impossible emergency request, see below):
 #     ACPI_LEDGER_UNREADABLE;
 #   - older than its revision record (a restored copy): ACPI_LEDGER_STALE;
 #     the same revision with other content, or an unreadable revision
@@ -294,15 +297,38 @@ function Test-P9SAcpiValidationState {
 # until its next save. This guards against accidents (a failed or partial
 # write, a deleted file, a restored backup), not against someone who edits
 # both files under the same Windows account.
-# Version 2 is version 1 plus "emergency", the list that is to hold the
-# ACPI requests of the emergency path (each with its id and its target VM,
-# the ids unique). Version 1 is read as it is; every save writes version 2
-# and keeps the entries as they are. This version records no emergency
-# request and reads none: a ledger that holds one was written by a later
-# version or edited, and a history the toolkit cannot interpret is not an
-# unused budget, so that ledger is unreadable here. Earlier versions of the
-# toolkit know only version 1 and refuse a version 2 ledger as unreadable.
+# Version 2 is version 1 plus "emergency", the list of the ACPI requests of
+# the emergency path that no validation entry counts. Version 1 is read as
+# it is; every save writes version 2 and keeps the entries as they are.
+# emergency.acpi-shutdown records its request there, under the coordinator
+# lock and before the stop request and the dispatch: id, target VM, session,
+# time, phase (REQUESTING until the dispatch returns, REQUESTED, then
+# OFF_OBSERVED, ABORTED_OBSERVED or UNRESOLVED), events. A request stays
+# open, and spends the one request of its VM, until a session.close that
+# observes the VM off or aborted closes it (closed_utc, closed_by); a closed
+# request stays in the list as history. A request without a well-formed id,
+# a VM name, a known phase or a valid time, two requests of one id, two open
+# requests of one VM, a request closed by halves, or a version 1 ledger with
+# the list make the ledger unreadable: an impossible history is not an
+# unused budget. The toolkit of ccf9b64 reads a ledger that holds any
+# emergency request as unreadable, earlier versions any version 2 ledger.
 function Get-P9SAcpiLedgerSchemas { 'p9s-acpi-validation-ledger/1', 'p9s-acpi-validation-ledger/2' }
+function Get-P9SAcpiEmergencyPhases { 'REQUESTING', 'REQUESTED', 'OFF_OBSERVED', 'ABORTED_OBSERVED', 'UNRESOLVED' }
+# What is wrong with one emergency request of a version 2 ledger, or $null.
+function Test-P9SAcpiEmergencyRequest($Q) {
+    if ($Q -isnot [System.Collections.IDictionary] -or $Q.id -isnot [string] -or -not $Q.id) { return 'emergency request without its id' }
+    if ($Q.id -cnotmatch '^emergency-\d{8}T\d{9}Z-[0-9a-f]{8}$') { return 'emergency request id' }
+    if ($Q.target_vm -isnot [string] -or -not $Q.target_vm) { return 'emergency request without its VM' }
+    if ($Q.target_vm -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$') { return 'emergency request VM name' }
+    if ($null -ne $Q.session_id -and ($Q.session_id -isnot [string] -or -not $Q.session_id)) { return 'emergency request session' }
+    if (-not (ConvertTo-P9SAuthTime $Q.requested_utc)) { return 'emergency request time' }
+    if ($Q.phase -isnot [string] -or $Q.phase -cnotin (Get-P9SAcpiEmergencyPhases)) { return 'emergency request phase' }
+    if ($Q.events -isnot [System.Collections.IList]) { return 'emergency request events' }
+    $closed = $null -ne $Q.closed_utc
+    if ($closed -ne ($null -ne $Q.closed_by)) { return 'emergency request closed by halves' }
+    if ($closed -and (-not (ConvertTo-P9SAuthTime $Q.closed_utc) -or [string]$Q.closed_by -cne 'session.close')) { return 'emergency request close' }
+    $null
+}
 function New-P9SAcpiLedger { [ordered]@{ schema = 'p9s-acpi-validation-ledger/2'; revision = 0; entries = @(); emergency = @() } }
 function Get-P9SAcpiLedgerRevisionPath($Ctx) { $p = Get-Prop $Ctx 'LedgerPath'; if ($p) { [IO.Path]::ChangeExtension([string]$p, '.revision.json') } else { $null } }
 function Get-P9STextSha256([string]$Text) { [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.UTF8Encoding]::new($false).GetBytes($Text))).ToLowerInvariant() }
@@ -313,10 +339,12 @@ function Test-P9SAcpiLedgerDoc($D) {
     if ([string]$D.schema -ceq 'p9s-acpi-validation-ledger/2') {
         if (-not $D.Contains('emergency') -or $D.emergency -isnot [System.Collections.IList]) { return 'emergency list' }
         $qids = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        $qvms = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         foreach ($q in @($D.emergency)) {
-            if ($q -isnot [System.Collections.IDictionary] -or $q.id -isnot [string] -or -not $q.id) { return 'emergency request without its id' }
-            if ($q.target_vm -isnot [string] -or -not $q.target_vm) { return 'emergency request without its VM' }
+            $bad = Test-P9SAcpiEmergencyRequest $q
+            if ($bad) { return $bad }
             if (-not $qids.Add($q.id)) { return 'duplicated emergency id' }
+            if ($null -eq $q.closed_utc -and -not $qvms.Add($q.target_vm)) { return 'two open emergency requests for one VM' }
         }
     } elseif ($D.Contains('emergency')) { return 'emergency list in version 1' }
     if ($D.Contains('revision') -and -not (Test-P9SAcpiCount $D.revision)) { return 'revision' }
@@ -344,6 +372,11 @@ function Get-P9SAcpiLedgerUse($Ctx, $Rev) {
     $sr = Read-P9SSession $Ctx
     if (-not $sr.ok) { return 'the session record is unreadable' }
     if ($sr.session -and [string]$sr.session.kind -ceq 'AcpiValidation') { return 'a validation session record names it' }
+    # a stop request that names the ledger revision recording its request
+    if (Get-Prop $Ctx 'StopRequestPath') {
+        $sq = Read-P9SStopRequestState $Ctx
+        if ($sq.ok -and $null -ne $sq.doc.ledger_revision) { return "the stop request records ledger revision $($sq.doc.ledger_revision)" }
+    }
     $null
 }
 function Read-P9SAcpiLedger($Ctx) {
@@ -367,13 +400,13 @@ function Read-P9SAcpiLedger($Ctx) {
     if (@(Get-P9SJsonDuplicateNames $r.text).Count) { return (& $no 'ACPI_LEDGER_UNREADABLE' 'duplicated name') }
     $bad = Test-P9SAcpiLedgerDoc $d
     if ($bad) { return (& $no 'ACPI_LEDGER_UNREADABLE' $bad) }
-    if ([string]$d.schema -ceq 'p9s-acpi-validation-ledger/2' -and @($d.emergency).Count) { return (& $no 'ACPI_LEDGER_UNREADABLE' "emergency requests recorded: $(@($d.emergency).Count); this version reads none") }
     $n = if ($d.Contains('revision')) { [long]$d.revision } else { 0L }
     if ($rev.present) {
         if ($n -lt $rev.revision) { return (& $no 'ACPI_LEDGER_STALE' "revision $n, revision record $($rev.revision)") }
         if ($n -eq $rev.revision -and (Get-P9STextSha256 $r.text) -cne $rev.sha256) { return (& $no 'ACPI_LEDGER_INCONSISTENT' "revision $n with other content") }
     }
     $d.entries = @($d.entries)
+    if ($d.Contains('emergency')) { $d.emergency = @($d.emergency) }
     [pscustomobject]@{ ok = $true; reason = $null; doc = $d; detail = "revision $n" }
 }
 # $true only when the ledger is written, read back unchanged and its
@@ -429,14 +462,57 @@ function Add-P9SAcpiEvent($E, [string]$What, [string]$Detail) {
 }
 # Unresolved entries for one VM (any VM when $Vm is empty).
 function Get-P9SAcpiUnresolved($Doc, [string]$Vm) { @(@($Doc.entries) | Where-Object { -not (Test-P9SAcpiEntryResolved $_) -and (-not $Vm -or [string]$_.target_vm -ceq $Vm) }) }
+# The emergency requests of one VM (any VM when $Vm is empty) that no
+# session.close has closed, and a new one (recorded before its dispatch).
+function Get-P9SAcpiOpenEmergency($Doc, [string]$Vm) { @(@($Doc.emergency) | Where-Object { $_ -is [System.Collections.IDictionary] -and $null -eq $_.closed_utc -and (-not $Vm -or [string]$_.target_vm -ceq $Vm) }) }
+function Format-P9SAcpiTime($v) { $d = ConvertTo-P9SAuthTime $v; if ($d) { $d.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [Globalization.CultureInfo]::InvariantCulture) } else { '-' } }
+function Get-P9SAcpiEmergencyRequest($Doc, [string]$Id) { foreach ($q in @($Doc.emergency)) { if ($q -is [System.Collections.IDictionary] -and [string]$q.id -ceq $Id) { return $q } }; $null }
+function New-P9SAcpiEmergencyRequest([string]$Vm, [string]$SessionId) {
+    $u = [DateTime]::UtcNow
+    [ordered]@{ id = 'emergency-' + $u.ToString('yyyyMMddTHHmmssfffZ', [Globalization.CultureInfo]::InvariantCulture) + '-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+        target_vm = $Vm; session_id = $(if ($SessionId) { $SessionId } else { $null }); requested_utc = $u.ToString('o'); phase = 'REQUESTING'; closed_utc = $null; closed_by = $null; events = @() }
+}
+# The stop request against the ledger: it names the ledger revision that
+# recorded its last request (ledger_revision) and, for each VM, the ledger
+# record of that request (ledger_requests: an emergency request id, or
+# validation:<authorization id>). A ledger older than that revision is not
+# the history the request was recorded in (ACPI_LEDGER_STALE); a record the
+# ledger does not hold for that VM means the two were changed apart
+# (STOP_REQUEST_DIVERGENT). Other saves raise the ledger revision, so a
+# ledger at a later revision is the expected case. Empty when they agree.
+function Get-P9SAcpiStopLinkReasons($Stop, $Doc) {
+    $r = [System.Collections.Generic.List[string]]::new()
+    if (-not $Stop -or -not $Doc) { return @() }
+    if ($null -ne $Stop.ledger_revision) {
+        $n = if ($Doc.Contains('revision')) { [long]$Doc.revision } else { 0L }
+        if (-not (Test-P9SAcpiCount $Stop.ledger_revision)) { $r.Add('STOP_REQUEST_DIVERGENT') }
+        elseif ([long]$Stop.ledger_revision -gt $n) { $r.Add('ACPI_LEDGER_STALE') }
+    }
+    if ($null -ne $Stop.ledger_requests) {
+        if ($Stop.ledger_requests -isnot [System.Collections.IDictionary]) { $r.Add('STOP_REQUEST_DIVERGENT') }
+        else {
+            foreach ($vm in @($Stop.ledger_requests.Keys)) {
+                $ref = [string]$Stop.ledger_requests[$vm]
+                $ok = $false
+                if ($ref -clike 'validation:*') { $e = Get-P9SAcpiEntry $Doc $ref.Substring(11); $ok = [bool]($e -and [string]$e.target_vm -ceq $vm -and [int]$e.acpi_used -ge 1) }
+                else { $q = Get-P9SAcpiEmergencyRequest $Doc $ref; $ok = [bool]($q -and [string]$q.target_vm -ceq $vm) }
+                if (-not $ok -or -not $Stop.acpi.Contains($vm)) { if (-not $r.Contains('STOP_REQUEST_DIVERGENT')) { $r.Add('STOP_REQUEST_DIVERGENT') } }
+            }
+        }
+    }
+    @($r)
+}
 # What the toolkit knows of the ACPI requests already sent to one VM: the
-# stop request of the emergency path and the unresolved validation of that
-# VM in the ledger. ok only when both are readable and neither records a
-# request. spent: a request was sent (or dispatched without a recorded
-# end). uncertain: a record could not be read, so the history is unknown,
-# which is never "no request sent" (SHUTDOWN_HISTORY_UNCERTAIN). entry and
-# ledger: the unresolved validation the next request would spend. A
-# context without a ledger path has no validation and no ledger.
+# ledger (the unresolved validation of that VM and its open emergency
+# request) and the stop request, which only adds to it. ok only when both
+# are readable, agree, and neither records a request. spent: a request was
+# sent (or recorded before a dispatch whose outcome is not known).
+# uncertain: a record could not be read, or the stop request and the ledger
+# disagree, so the history is unknown, which is never "no request sent"
+# (SHUTDOWN_HISTORY_UNCERTAIN). entry and ledger: the unresolved validation
+# the next request would spend, and the ledger that records it. A context
+# without a ledger path has no record to write before a dispatch: its
+# history is uncertain.
 function Get-P9SAcpiRequestHistory($Ctx, [string]$Vm) {
     $h = [pscustomobject]@{ ok = $false; spent = $null; uncertain = $false; reasons = [System.Collections.Generic.List[string]]::new(); stop = $null; ledger = $null; entry = $null; diagnosis = $null }
     $sq = Read-P9SStopRequestState $Ctx
@@ -445,7 +521,8 @@ function Get-P9SAcpiRequestHistory($Ctx, [string]$Vm) {
         $h.stop = $sq.doc
         if ($sq.doc.acpi.Contains($Vm)) { $h.spent = "an ACPI request to $Vm is recorded in this emergency ($($sq.doc.acpi[$Vm])); it is recorded before its dispatch, so the record alone does not show that it reached the VM" }
     }
-    if (Get-Prop $Ctx 'LedgerPath') {
+    if (-not (Get-Prop $Ctx 'LedgerPath')) { $h.uncertain = $true; $h.reasons.Add('ACPI_LEDGER_UNAVAILABLE') }
+    else {
         $lg = Read-P9SAcpiLedger $Ctx
         if (-not $lg.ok) { $h.uncertain = $true; $h.reasons.Add($lg.reason); $h.diagnosis = Get-P9SAcpiLedgerDiagnosis $Ctx $lg }
         else {
@@ -463,6 +540,19 @@ function Get-P9SAcpiRequestHistory($Ctx, [string]$Vm) {
                 $h.spent = if ([string]$h.entry.phase -ceq 'SHUTDOWN_REQUESTING') { "the ACPI validation $($h.entry.authorization_id) recorded its request to $Vm, but its dispatch is not confirmed (phase SHUTDOWN_REQUESTING: no confirmation of the dispatch is recorded)" }
                 else { "the ACPI validation $($h.entry.authorization_id) already sent its request to $Vm (phase $($h.entry.phase))" }
             }
+            # an emergency request the ledger records and no session.close
+            # has closed: spent, whether or not the stop request still exists
+            $q = @(Get-P9SAcpiOpenEmergency $lg.doc $Vm) | Select-Object -Last 1
+            if ($q -and -not $h.spent) {
+                $h.spent = "an emergency ACPI request to $Vm is recorded in the ledger ($($q.id), phase $($q.phase)$(if ([string]$q.phase -ceq 'REQUESTING') { ': its dispatch is not confirmed' })); it ends only when a session.close observes $Vm off"
+            }
+            if ($sq.ok) {
+                $lr = @(Get-P9SAcpiStopLinkReasons $sq.doc $lg.doc)
+                if ($lr.Count) {
+                    $h.uncertain = $true; foreach ($x in $lr) { $h.reasons.Add($x) }
+                    $h.diagnosis = "the stop request records ledger revision $(if ($null -ne $sq.doc.ledger_revision) { $sq.doc.ledger_revision } else { '-' }) and the requests $(@(if ($sq.doc.ledger_requests -is [System.Collections.IDictionary]) { foreach ($k in $sq.doc.ledger_requests.Keys) { "$k $($sq.doc.ledger_requests[$k])" } }) -join ', '); the ledger is at revision $(if ($lg.doc.Contains('revision')) { $lg.doc.revision } else { 0 }); $(Get-P9SAcpiLedgerDiagnosis $Ctx $null)"
+                }
+            }
         }
     }
     if ($h.spent) { $h.reasons.Insert(0, 'ACPI_ALREADY_REQUESTED') }
@@ -470,16 +560,24 @@ function Get-P9SAcpiRequestHistory($Ctx, [string]$Vm) {
     $h.ok = -not $h.spent -and -not $h.uncertain
     $h
 }
-# The end of an emergency ACPI request that a validation entry counted as
-# its own (emergency.acpi-shutdown): off, aborted or unresolved. -Locked:
-# the caller holds the coordinator lock.
-function Set-P9SAcpiAfterEmergency($Ctx, [string]$Vm, [string]$Phase, [switch]$Locked) {
+# The end of an emergency ACPI request (emergency.acpi-shutdown): off,
+# aborted or unresolved, in the validation entry that counted it as its own,
+# or in the emergency request -RequestId of the ledger (which stays open
+# until a session.close). -Locked: the caller holds the coordinator lock.
+function Set-P9SAcpiAfterEmergency($Ctx, [string]$Vm, [string]$Phase, [switch]$Locked, [string]$RequestId) {
     if (-not (Get-Prop $Ctx 'LedgerPath')) { return $true }
     $lock = if ($Locked) { $null } else { Enter-P9SLock $Ctx 2000 }
     if (-not $Locked -and -not $lock) { return $false }
     try {
         $lg = Read-P9SAcpiLedger $Ctx
         if (-not $lg.ok) { return $false }
+        if ($RequestId) {
+            $q = Get-P9SAcpiEmergencyRequest $lg.doc $RequestId
+            if (-not $q -or $null -ne $q.closed_utc -or [string]$q.target_vm -cne $Vm) { return $false }
+            $q.phase = switch ($Phase) { 'OFF_CONFIRMED' { 'OFF_OBSERVED' } 'OFF_ABNORMAL' { 'ABORTED_OBSERVED' } 'REQUESTED' { 'REQUESTED' } default { 'UNRESOLVED' } }
+            Add-P9SAcpiEvent $q 'emergency-result' $Phase
+            return (Save-P9SAcpiLedger $Ctx $lg.doc)
+        }
         $e = @(@($lg.doc.entries) | Where-Object { [string]$_.target_vm -ceq $Vm -and [string]$_.acpi_source -ceq 'emergency' -and [string]$_.phase -ceq 'SHUTDOWN_REQUESTING' }) | Select-Object -Last 1
         if (-not $e) { return $true }
         $e.phase = $Phase; Add-P9SAcpiEvent $e 'emergency-result' $Phase
@@ -594,6 +692,9 @@ function Test-P9SAcpiConditions($Ctx, $B, $Res, [double]$MinAvailableMb = 0, [sw
     $e = Test-P9SAcpiValidationState -Text $g.text -NowQpc (& $Ctx.NowQpc) -QpcFrequency $Ctx.QpcFrequency -IsMonitorAlive $Ctx.IsMonitorAlive -MinAvailableMb $MinAvailableMb -ForShutdown:$ForShutdown
     foreach ($r in $e.reasons) { $reasons.Add($r) }
     if (-not (Test-StateFileAbsent $Ctx.StopRequestPath)) { $reasons.Add('EMERGENCY_STOP_REQUESTED') }
+    # an open emergency request halts the validation like its stop request,
+    # also when the stop request was lost
+    if ($B.ledger -and @(Get-P9SAcpiOpenEmergency $B.ledger '').Count) { $reasons.Add('EMERGENCY_REQUEST_OPEN') }
     foreach ($r in (Get-P9SVBoxGate $Ctx).reasons) { $reasons.Add($r) }
     if ($B.auth) { $w = Test-P9SAcpiAuthorizationTime $B.auth (Get-P9SUtcNow $Ctx) $Ctx; if ($w) { $reasons.Add($w) } }
     # the persistent state, still READY for the installation the action started on
@@ -693,6 +794,8 @@ function Invoke-P9SAcpiPreflight($Ctx, [hashtable]$Request, $V, $Res) {
         $un = @(Get-P9SAcpiUnresolved $lg.doc '')
         $Res.lines.Add("ledger: $(@($lg.doc.entries).Count) earlier validations, $($un.Count) unresolved -> $(if ($un.Count) { 'FAIL' } else { 'PASS' })")
         if ($un.Count) { $Res.reasons.Add('ACPI_VALIDATION_UNRESOLVED_PREVIOUS') }
+        $oq = @(Get-P9SAcpiOpenEmergency $lg.doc '')
+        if ($oq.Count) { $Res.lines.Add("ledger: open emergency ACPI requests to $(@($oq | ForEach-Object { [string]$_.target_vm }) -join ', ') -> FAIL (a session.close that observes the VM off closes them)"); $Res.reasons.Add('EMERGENCY_REQUEST_OPEN') }
         if ($Request.Authorization -and $au -and $au.ok -and (Get-P9SAcpiEntry $lg.doc $au.id)) { $Res.lines.Add("authorization $($au.id) was already used -> FAIL"); $Res.reasons.Add('AUTHORIZATION_ALREADY_USED') }
     }
     $sr = Read-P9SSession $Ctx
@@ -746,6 +849,7 @@ function Invoke-P9SAcpiOpen($Ctx, [hashtable]$Request, $Res) {
     else {
         if ($au.ok -and (Get-P9SAcpiEntry $lg.doc $au.id)) { $reasons.Add('AUTHORIZATION_ALREADY_USED') }
         if (@(Get-P9SAcpiUnresolved $lg.doc '').Count) { $reasons.Add('ACPI_VALIDATION_UNRESOLVED_PREVIOUS') }
+        if (@(Get-P9SAcpiOpenEmergency $lg.doc '').Count) { $reasons.Add('EMERGENCY_REQUEST_OPEN') }
     }
     $sr = Read-P9SSession $Ctx
     $sess = $null
