@@ -1743,6 +1743,23 @@ fn the_profile_is_said_to_be_the_only_copy_at_creation_and_in_the_settings() {
 }
 
 #[test]
+fn a_socks_port_that_does_not_answer_asks_to_connect_tor_browser() {
+    let mut window = Window::new("tor-unavailable", WIDE);
+    window.app.model.open(Dialog::TorDetails);
+    window.settle();
+    window.click("Check again");
+    window.answer(|command| match command {
+        Command::CheckTor => Some(Outcome::Tor(TorCheck::SocksUnavailable)),
+        _ => None,
+    });
+    assert!(
+        window.shows_part("press Connect in Tor Browser and leave it open"),
+        "{:#?}",
+        window.shown()
+    );
+}
+
+#[test]
 fn a_control_port_that_does_not_answer_is_named_where_tor_may_be_running() {
     let mut window = Window::new("tor-unavailable", WIDE);
     window.app.model.open(Dialog::TorDetails);

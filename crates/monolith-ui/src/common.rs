@@ -59,8 +59,11 @@ pub(crate) fn tor_words(check: Option<&TorCheck>) -> String {
             "Monolith cannot reach the control port of Tor. Tor is not running, or its control \
              port is not at the endpoint of the connection settings. {START_TOR}"
         ),
-        Some(TorCheck::SocksUnavailable) => "Monolith cannot use the SOCKS port of Tor. Check \
-                                             the SOCKS endpoint in the connection settings."
+        Some(TorCheck::SocksUnavailable) => "Monolith cannot use the SOCKS port of Tor. Tor \
+                                             Browser opens it only once it is connected: press \
+                                             Connect in Tor Browser and leave it open. \
+                                             Otherwise, check the SOCKS endpoint in the \
+                                             connection settings."
             .to_owned(),
         Some(TorCheck::ControlUnavailable) => "Monolith cannot reach the control port of Tor. \
                                                Check the control endpoint in the connection \
