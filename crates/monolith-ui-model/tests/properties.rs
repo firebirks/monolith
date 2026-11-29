@@ -1458,6 +1458,10 @@ impl Env {
                     .extend(ended.into_iter().map(RuntimeEvent::TransferChanged));
                 outcome
             }
+            Command::DeliverNow(contact) => match self.record_mut(*contact) {
+                Some(_) => Outcome::Done,
+                None => Outcome::Failed(Failure::NoSuchContact),
+            },
             Command::DeleteConversation(contact) => match self.record_mut(*contact) {
                 Some(found) => {
                     found.messages.clear();
@@ -2791,6 +2795,7 @@ fn write_of(command: &Command) -> Option<Write> {
         Command::BlockContact(contact) => ("BlockContact", Target::Contact(*contact)),
         Command::RemoveContact(contact) => ("RemoveContact", Target::Contact(*contact)),
         Command::DeleteConversation(contact) => ("DeleteConversation", Target::Contact(*contact)),
+        Command::DeliverNow(contact) => ("DeliverNow", Target::Contact(*contact)),
         Command::Send { contact, .. } => ("Send", Target::Contact(*contact)),
         Command::AcceptRequest { request, .. } => ("AcceptRequest", Target::Request(*request)),
         Command::DeclineRequest(request) => ("DeclineRequest", Target::Request(*request)),

@@ -121,6 +121,9 @@ struct IdentityRuntime {
     manager: SessionManager,
     /// The conversations whose scheduler runs.
     schedulers: Mutex<HashSet<ContactId>>,
+    /// The conversations whose scheduler the user asked to try now
+    /// (`Runtime::deliver_now`): it ends its delay, once.
+    hurried: Mutex<HashSet<ContactId>>,
     /// The records whose last session ended for want of an
     /// acknowledgement: their delays do not start again.
     timed_out: Mutex<HashSet<ContactId>>,
@@ -596,6 +599,7 @@ impl<B: TorBackend + 'static> Inner<B> {
             manager: SessionManager::new(*identity.identity()),
             identity: identity.clone(),
             schedulers: Mutex::new(HashSet::new()),
+            hurried: Mutex::new(HashSet::new()),
             timed_out: Mutex::new(HashSet::new()),
             available: Mutex::new(HashSet::new()),
             service: Mutex::new(ServiceState::Publishing),
@@ -748,6 +752,7 @@ impl<B: TorBackend + 'static> Inner<B> {
         self.spawn(async move {
             inner.schedule(&runtime, contact, peer, delay).await;
             lock(&runtime.schedulers).remove(&contact);
+            lock(&runtime.hurried).remove(&contact);
             // A message queued while the scheduler decided to end finds it
             // gone here, or the scheduler finds the message: looked at
             // again after it is out of the set.
@@ -866,12 +871,14 @@ impl<B: TorBackend + 'static> Inner<B> {
                 continue;
             }
             if !delay.is_zero() {
+                // The user may ask to try now (`Runtime::deliver_now`).
+                let hurried = || lock(&runtime.hurried).remove(&contact);
                 let waited = wait_until(
                     Some(after(Instant::now(), delay)),
                     &mut shutdown,
                     &mut closing,
                     &mut sessions,
-                    over,
+                    || over() || hurried(),
                 )
                 .await;
                 if waited == Waited::Stop {
@@ -897,6 +904,9 @@ impl<B: TorBackend + 'static> Inner<B> {
                 continue;
             }
             let for_chat = identity.next_queued(&contact).is_some();
+            // An attempt is made now: asking for one while it is under way
+            // asks for nothing more.
+            lock(&runtime.hurried).remove(&contact);
             let dialed = {
                 // The successor first and the active key if it does not
                 // answer; no further card once the attempt is over.
@@ -925,6 +935,7 @@ impl<B: TorBackend + 'static> Inner<B> {
                 })
                 .await
             };
+            lock(&runtime.hurried).remove(&contact);
             match dialed {
                 Err(Waited::Stop) => return,
                 Err(Waited::Done) => {}
@@ -2355,6 +2366,26 @@ impl<B: TorBackend + 'static> Runtime<B> {
                 let _ = inner.run_session(&held, established).await;
             }
         });
+        Ok(())
+    }
+
+    /// Tries to deliver the queued messages of the contact record `contact`
+    /// now instead of after the delay of its schedule: an explicit local
+    /// operation, for a user who knows the contact is back. The attempt is
+    /// the scheduler's next one, with its events; the delays after it are
+    /// those of the schedule. Nothing happens while nothing is queued, while
+    /// a session of the record exists or while an attempt is under way.
+    pub fn deliver_now(
+        &self,
+        identity: &IdentityId,
+        contact: &ContactId,
+    ) -> Result<(), CommandError> {
+        let held = self.held(identity)?;
+        Self::peer_of(&held, contact)?;
+        if lock(&held.schedulers).contains(contact) && !held.manager.has_session(contact) {
+            lock(&held.hurried).insert(*contact);
+            held.manager.nudge();
+        }
         Ok(())
     }
 

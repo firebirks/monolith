@@ -1224,6 +1224,28 @@ fn a_waiting_delivery_says_both_sides_must_be_open_once_and_when_it_is_tried_nex
 }
 
 #[test]
+fn a_queue_waiting_for_its_next_try_can_be_tried_now() {
+    let mut window = Window::new("conversation-deferred", WIDE);
+    assert!(window.shows_part("Next try"), "{:#?}", window.shown());
+    let _ = window.app.model.take_commands();
+    window.click("Try now");
+    let asked: Vec<_> = window
+        .app
+        .model
+        .take_commands()
+        .into_iter()
+        .filter(|(_, command)| matches!(command, Command::DeliverNow(_)))
+        .collect();
+    assert_eq!(asked.len(), 1);
+    assert!(matches!(asked[0].1, Command::DeliverNow(contact) if contact == alice()));
+    // The time of the next try is no longer known: it is being made.
+    window.settle();
+    assert!(!window.shows_part("Next try"), "{:#?}", window.shown());
+    assert!(!window.shows("Try now"));
+    assert!(window.shows_part(BOTH_OPEN));
+}
+
+#[test]
 fn no_next_try_is_said_without_a_deferral_or_while_tor_is_down() {
     let window = Window::new("conversation-queued", WIDE);
     assert!(!window.shows_part("Next try"));
@@ -1239,6 +1261,7 @@ fn no_next_try_is_said_without_a_deferral_or_while_tor_is_down() {
     assert!(window.shows_part("Tor is not available"));
     assert!(window.shows_part(BOTH_OPEN));
     assert!(!window.shows_part("Next try"));
+    assert!(!window.shows("Try now"));
 }
 
 #[test]

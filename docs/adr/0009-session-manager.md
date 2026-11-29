@@ -116,6 +116,14 @@ finds no card in the dial plan and is reported `DeliveryDeferred` with
   each times a random factor between 0.5 and 1.5. The delay starts over
   once a session of the record stayed registered for
   `RECONNECT_RESET_AFTER`.
+- The user can ask for the next attempt now (`Runtime::deliver_now`,
+  since the beta): for a user who knows the contact is back, since a
+  contact with nothing queued never dials and the delay can be 30 minutes
+  times 1.5. The request ends the delay the scheduler is waiting out, once;
+  the attempt is the scheduler's own, with its events and the delays of
+  the schedule after it. It does nothing while nothing is queued, while a
+  session of the record is registered, or while an attempt is under way.
+  Nothing dials on its own any sooner than before.
 - An attempt is `link::dial_plan` over the cards of the dial plan of
   the record (`PROTOCOL.md` sections 4 and 11.4): the authorized
   successor if there is one, then the active key, the second only when

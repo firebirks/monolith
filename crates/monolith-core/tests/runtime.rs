@@ -222,6 +222,65 @@ fn a_message_queued_while_the_peer_is_away_is_delivered_once_it_is_back() {
 }
 
 #[test]
+fn a_user_who_knows_the_peer_is_back_has_the_queue_delivered_now() {
+    run_paused(async {
+        let network = MockNetwork::new();
+        let (mut a, mut b, at_a, at_b) = pair(&network).await;
+        a.start(&network, options()).await;
+        let mut events = a.runtime().subscribe();
+        let sent = a
+            .runtime()
+            .send_message(&a.id(), &at_a, "are you there")
+            .await
+            .unwrap();
+        // B stays away until the delays of A's schedule have grown to ten
+        // minutes or more (jitter included).
+        loop {
+            let deferred = event(&mut events, |event| {
+                matches!(event, Event::DeliveryDeferred { .. })
+            })
+            .await;
+            if let Event::DeliveryDeferred { retry_in, .. } = deferred {
+                if retry_in >= Duration::from_secs(600) {
+                    break;
+                }
+            }
+        }
+        b.start(&network, options()).await;
+        // On its own, A tries again only after its delay.
+        let early = tokio::time::timeout(
+            Duration::from_secs(60),
+            event(&mut events, |event| {
+                matches!(event, Event::MessageDelivered(_))
+            }),
+        )
+        .await;
+        assert!(early.is_err(), "delivered before the delay: {early:?}");
+        // Asked to, it tries at once.
+        a.runtime().deliver_now(&a.id(), &at_a).unwrap();
+        let delivered = tokio::time::timeout(
+            Duration::from_secs(60),
+            event(&mut events, |event| {
+                matches!(event, Event::MessageDelivered(_))
+            }),
+        )
+        .await
+        .expect("delivered at once");
+        assert_eq!(delivered, Event::MessageDelivered(sent));
+        assert_eq!(b.statuses(&at_b), vec![MessageStatus::Received]);
+        // With nothing queued it does nothing; a record that does not
+        // exist is refused.
+        a.runtime().deliver_now(&a.id(), &at_a).unwrap();
+        assert_eq!(
+            a.runtime().deliver_now(&a.id(), &at_b),
+            Err(CommandError::UnknownContact)
+        );
+        a.stop().await;
+        b.stop().await;
+    });
+}
+
+#[test]
 fn delivery_resumes_through_tor_once_it_is_back() {
     run_paused(async {
         let network = MockNetwork::new();

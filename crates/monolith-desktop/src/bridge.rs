@@ -812,6 +812,10 @@ impl<B: TorBackend + 'static> Running<B> {
                     )
                 })
             }
+            Command::DeliverNow(contact) => {
+                let (identity, record) = convert::contact_ids(contact)?;
+                Box::pin(async move { done(messenger.deliver_now(&identity, &record)) })
+            }
             Command::Send { contact, text } => {
                 let (identity, record) = convert::contact_ids(contact)?;
                 Box::pin(async move {

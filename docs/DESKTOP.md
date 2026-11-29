@@ -184,7 +184,10 @@ like that. The same notice says, once, that messages are delivered only
 while Monolith is open on both sides (the runtime dials only while it runs,
 P5-8), and, from the delay of the last deferral, when the next attempt is
 due ("Next try in about 4 minutes", "in less than a minute"; nothing once
-it is due, and nothing while Tor is down). The model keeps that delay as
+it is due, and nothing while Tor is down). While a next try is announced,
+the notice offers "Try now", which asks the runtime for that attempt at
+once (`Runtime::deliver_now`) and forgets the time announced until the
+next deferral says another. The model keeps that delay as
 the time it ends, counted from when the window took the event, and drops it
 once nothing is queued. While Tor is unavailable the notice says that
 nothing can be delivered: messages are still queued. A failed store is said

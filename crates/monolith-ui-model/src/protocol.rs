@@ -116,6 +116,9 @@ pub enum Command {
     RemoveContact(UiContactId),
     /// Delete the messages of a conversation from this device.
     DeleteConversation(UiContactId),
+    /// Try to deliver the queued messages of a conversation now, instead
+    /// of at the next try.
+    DeliverNow(UiContactId),
     /// Queue a message.
     Send {
         /// The conversation.
@@ -223,6 +226,7 @@ impl fmt::Debug for Command {
             Self::BlockContact(contact) => write!(f, "BlockContact({contact:?})"),
             Self::RemoveContact(contact) => write!(f, "RemoveContact({contact:?})"),
             Self::DeleteConversation(contact) => write!(f, "DeleteConversation({contact:?})"),
+            Self::DeliverNow(contact) => write!(f, "DeliverNow({contact:?})"),
             Self::Send { contact, .. } => write!(f, "Send({contact:?})"),
             Self::AcceptRequest { request, .. } => write!(f, "AcceptRequest({request:?})"),
             Self::DeclineRequest(request) => write!(f, "DeclineRequest({request:?})"),

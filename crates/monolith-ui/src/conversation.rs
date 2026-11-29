@@ -127,13 +127,15 @@ pub(crate) fn show(ui: &mut Ui, app: &mut App, contact: UiContactId) {
             .show_inside(ui, |ui| crate::transfers::strip(ui, app, contact));
     }
     header(ui, app, contact, narrow);
-    if banners(ui, app, contact, pad) {
-        app.model.open(Dialog::OwnCard {
+    match banners(ui, app, contact, pad) {
+        Some(Asked::Card) => app.model.open(Dialog::OwnCard {
             identity: contact.identity(),
             card: None,
             busy: None,
             error: None,
-        });
+        }),
+        Some(Asked::TryNow) => app.model.deliver_now(contact),
+        None => {}
     }
     app.toast_area = Some(ui.available_rect_before_wrap());
     messages(ui, app, contact, pad);
@@ -349,9 +351,21 @@ fn next_try(seconds: u64) -> Option<(String, u64)> {
     Some((text, seconds.saturating_sub(lowest).saturating_add(1)))
 }
 
-/// The notices under the bar. Returns true if the card of the identity was
-/// asked for.
-fn banners(ui: &mut Ui, app: &App, contact: UiContactId, pad: f32) -> bool {
+/// What a notice under the bar can ask for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Asked {
+    /// The card of the identity.
+    Card,
+    /// The next try to deliver the queue, now.
+    TryNow,
+}
+
+/// A notice under the bar: its key, its tone, its words, and its action
+/// with what it asks for.
+type Notice<'a> = (&'a str, Tone, Prose, Option<(&'a str, Asked)>);
+
+/// The notices under the bar, and what their action asked for.
+fn banners(ui: &mut Ui, app: &App, contact: UiContactId, pad: f32) -> Option<Asked> {
     let theme = theme::current(ui.ctx());
     let name = app.model.contact_name(contact);
     let view = app.model.contact(contact);
@@ -377,7 +391,7 @@ fn banners(ui: &mut Ui, app: &App, contact: UiContactId, pad: f32) -> bool {
         .thread(contact)
         .is_some_and(|thread| thread.refused);
     // A failed store is said once, for the whole window, not here.
-    let mut notices: Vec<(&str, Tone, Prose, Option<&str>)> = Vec::new();
+    let mut notices: Vec<Notice<'_>> = Vec::new();
     if ended {
         notices.push((
             "ended",
@@ -416,18 +430,21 @@ fn banners(ui: &mut Ui, app: &App, contact: UiContactId, pad: f32) -> bool {
             Prose::said("You added their card, not an invitation. ")
                 .name(&name)
                 .and(" must add your card too before your messages can arrive."),
-            Some("Show my card"),
+            Some(("Show my card", Asked::Card)),
         ));
     }
     if queued && !ended {
         let tor_down = app.model.tor_indicator() == TorIndicator::Unavailable;
         if let Some(mut text) = deferral_text(deferral, &name, tor_down, waiting) {
-            // Not while Tor is down: the next try waits for Tor.
+            // Not while Tor is down: the next try waits for Tor. While one
+            // is announced, it can be made now.
+            let mut action = None;
             if let Some((next, change)) = retry.filter(|_| !tor_down).and_then(next_try) {
                 text = text.and(" ").and(next);
                 ui.ctx().request_repaint_after(Duration::from_secs(change));
+                action = Some(("Try now", Asked::TryNow));
             }
-            notices.push(("deferral", Tone::Info, text, None));
+            notices.push(("deferral", Tone::Info, text, action));
         }
     }
     // Refused only for want of room: the conversation or the message store
@@ -446,9 +463,9 @@ fn banners(ui: &mut Ui, app: &App, contact: UiContactId, pad: f32) -> bool {
         ));
     }
     if notices.is_empty() {
-        return false;
+        return None;
     }
-    let mut asked = false;
+    let mut asked = None;
     ui.add_space(theme.space.md);
     inset(ui, pad, |ui| {
         ui.spacing_mut().item_spacing.y = theme.space.sm;
@@ -458,10 +475,12 @@ fn banners(ui: &mut Ui, app: &App, contact: UiContactId, pad: f32) -> bool {
                 *tone,
                 common::line(text),
             );
-            if let Some(label) = action {
+            if let Some((label, _)) = action {
                 banner = banner.action(label);
             }
-            asked |= banner.show(ui).action;
+            if banner.show(ui).action {
+                asked = action.map(|(_, asked)| asked);
+            }
         }
     });
     asked

@@ -1030,6 +1030,8 @@ enum Pending {
     Unblock(UiBlockedId),
     RequestMode(UiIdentityId),
     Verified(UiContactId),
+    /// A try to deliver the queue of `contact` now.
+    DeliverNow(UiContactId),
     /// A file being prepared and offered to `contact`.
     Offer {
         contact: UiContactId,
@@ -1058,6 +1060,7 @@ impl fmt::Debug for Pending {
             Self::Unblock(blocked) => write!(f, "Unblock({blocked:?})"),
             Self::RequestMode(identity) => write!(f, "RequestMode({identity:?})"),
             Self::Verified(contact) => write!(f, "Verified({contact:?})"),
+            Self::DeliverNow(contact) => write!(f, "DeliverNow({contact:?})"),
             // The name of the file is never printed.
             Self::Offer { contact, .. } => write!(f, "Offer({contact:?})"),
             Self::Transfer(transfer, action) => write!(f, "Transfer({transfer:?}, {action:?})"),
@@ -2202,6 +2205,23 @@ impl Model {
         }
     }
 
+    /// Tries to deliver the queued messages of `contact` now, instead of at
+    /// the next try, while one is announced. The next try is no longer
+    /// known: a failed attempt announces the one after it.
+    pub fn deliver_now(&mut self, contact: UiContactId) {
+        let announced = self
+            .slices
+            .get(&contact.identity())
+            .is_some_and(|slice| slice.retries.contains_key(&contact));
+        if !announced || self.contact(contact).is_none() {
+            return;
+        }
+        self.issue(Command::DeliverNow(contact), Pending::DeliverNow(contact));
+        if let Some(slice) = self.slices.get_mut(&contact.identity()) {
+            slice.retries.remove(&contact);
+        }
+    }
+
     /// Records whether the user verified the fingerprint of `contact`.
     pub fn set_verified(&mut self, contact: UiContactId, verified: bool) {
         if self.contact(contact).is_some() {
@@ -2391,6 +2411,11 @@ impl Model {
                     self.failed(failure);
                 }
                 self.mark_identity(contact.identity());
+            }
+            Pending::DeliverNow(_) => {
+                if let Outcome::Failed(failure) = outcome {
+                    self.failed(failure);
+                }
             }
             Pending::Shutdown => {}
         }

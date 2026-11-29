@@ -302,6 +302,19 @@ impl<B: TorBackend + 'static> Messenger<B> {
         self.runtime.send_message(identity, contact, text).await
     }
 
+    /// Tries to deliver the queued messages of a conversation now, instead
+    /// of after the delay before the next attempt: for a user who knows the
+    /// contact is back. A failed attempt is told as any other, with the
+    /// delay before the next. Nothing happens while nothing is queued, a
+    /// session with the contact exists, or an attempt is under way.
+    pub fn deliver_now(
+        &self,
+        identity: &IdentityId,
+        contact: &ContactId,
+    ) -> Result<(), CommandError> {
+        self.runtime.deliver_now(identity, contact)
+    }
+
     /// Deletes the messages of a conversation from this installation.
     pub async fn delete_conversation(
         &self,

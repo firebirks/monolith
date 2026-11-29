@@ -441,6 +441,9 @@ failure or after a session that ended with messages left, and the delay
 starts over once a session of the contact stayed up for
 `RECONNECT_RESET_AFTER`. At startup the first attempts are spread at random
 over `STARTUP_DIAL_SPREAD`. A contact with nothing queued is not dialed.
+Since the beta the user can ask for the next attempt at once ("Try now");
+it ends the current delay once and changes neither the schedule after it
+nor what dials on its own.
 
 Since Phase 8 the same schedule also runs while a transfer needs a
 session, and a dial made for transfers alone resets the delays only if

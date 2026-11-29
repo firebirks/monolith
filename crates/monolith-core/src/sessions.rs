@@ -162,6 +162,13 @@ impl SessionManager {
             .send_modify(|count| *count = count.wrapping_add(1));
     }
 
+    /// Wakes whoever follows the changes, without one: a scheduler the user
+    /// asked to try now looks again (`Runtime::deliver_now`). The others
+    /// find nothing changed and wait on.
+    pub(crate) fn nudge(&self) {
+        self.changed();
+    }
+
     /// Follows the changes of the sessions.
     pub(crate) fn subscribe(&self) -> watch::Receiver<u64> {
         self.changes.subscribe()
