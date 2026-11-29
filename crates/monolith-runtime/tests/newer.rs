@@ -64,7 +64,10 @@ fn a_profile_of_a_newer_version_is_refused_as_newer_and_left_as_it_was() {
         .block_on(async {
             let network = MockNetwork::new();
             for name in ["vault", "messages", "transfers"] {
-                let dir = scratch(&format!("newer-{name}"));
+                // Monolith makes the profile folder itself, readable by the
+                // user alone; one made by the test may be open to others.
+                let scratch = scratch(&format!("newer-{name}"));
+                let dir = scratch.join("profile");
                 let messenger = Messenger::create(&dir, PASSPHRASE, network.backend()).unwrap();
                 messenger.create_identity(Some("Personal")).await.unwrap();
                 messenger.shutdown(Duration::from_secs(3)).await;
@@ -81,7 +84,7 @@ fn a_profile_of_a_newer_version_is_refused_as_newer_and_left_as_it_was() {
                     "{name}"
                 );
                 assert_eq!(std::fs::read(dir.join(name)).unwrap(), newer, "{name}");
-                let _ = std::fs::remove_dir_all(&dir);
+                let _ = std::fs::remove_dir_all(&scratch);
             }
         });
 }
