@@ -18,17 +18,24 @@ foreach ($path in @($out, $zip, "$zip.sha256")) {
 }
 New-Item -ItemType Directory -Path (Join-Path $out 'licenses') | Out-Null
 
+# The commit the archive is made from, shown in Settings > About; marked
+# when tracked files differ from it.
+$commit = git rev-parse --short=12 HEAD
+if (git status --porcelain --untracked-files=no) { $commit = "$commit-modified" }
+
 # No symbols in the binary. The C runtime is linked in: Windows does not
 # include VCRUNTIME140.dll, and without it the program would not start on a
 # machine where no other program installed the Visual C++ runtime. Nothing
 # else differs from a release build.
 $rustflags = $env:RUSTFLAGS
 try {
+    $env:MONOLITH_COMMIT = $commit
     $env:CARGO_PROFILE_RELEASE_STRIP = 'symbols'
     $env:RUSTFLAGS = (@($rustflags, '-C target-feature=+crt-static') -ne $null) -join ' '
     cargo build --release --locked -p monolith-desktop
     if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
 } finally {
+    Remove-Item Env:MONOLITH_COMMIT
     Remove-Item Env:CARGO_PROFILE_RELEASE_STRIP
     if ($null -eq $rustflags) { Remove-Item Env:RUSTFLAGS } else { $env:RUSTFLAGS = $rustflags }
 }

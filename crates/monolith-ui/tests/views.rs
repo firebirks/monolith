@@ -1741,7 +1741,8 @@ fn the_data_and_about_pages_say_what_is_kept_apart_and_nothing_twice() {
     assert!(window.shows_part("not encrypted"), "{:#?}", window.shown());
     assert!(window.shows_part("Unread counts are not kept"));
     let window = Window::new("about", WIDE);
-    assert!(!window.shows_part("0.0.0"), "{:#?}", window.shown());
+    let version = format!("Version {}", env!("CARGO_PKG_VERSION"));
+    assert!(window.shows_part(&version), "{:#?}", window.shown());
     assert_eq!(window.count_part("No telemetry"), 1);
 }
 

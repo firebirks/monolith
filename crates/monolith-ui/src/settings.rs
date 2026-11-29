@@ -953,17 +953,32 @@ fn data(ui: &mut Ui, app: &mut App, theme: &Theme) {
 
 // ---- About ----
 
-/// The version of this build; "0.0.0" until there is a release, which is
-/// not said.
+/// The version of this build.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The commit this build was made from, as the archive scripts name it
+/// (`packaging/`); a build of a working tree names none.
+const COMMIT: Option<&str> = option_env!("MONOLITH_COMMIT");
+
+/// The version, and the commit when the build named one made of letters,
+/// digits and dashes only: whatever else the environment of the build held
+/// is not shown.
+fn version_words(version: &str, commit: Option<&str>) -> String {
+    let commit = commit.filter(|commit| {
+        (1..=40).contains(&commit.len())
+            && commit
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-')
+    });
+    match commit {
+        Some(commit) => format!("Version {version}, commit {commit}."),
+        None => format!("Version {version}."),
+    }
+}
 
 fn about(ui: &mut Ui, theme: &Theme) {
     const WHAT: &str = "Private messages over Tor, with no servers and no accounts.";
-    let what = if VERSION == "0.0.0" {
-        WHAT.to_owned()
-    } else {
-        format!("Version {VERSION}. {WHAT}")
-    };
+    let what = format!("{} {WHAT}", version_words(VERSION, COMMIT));
     SettingsGroup::new("about").show(ui, |rows| {
         rows.row(
             SettingsRow::new("version", "Monolith")
@@ -992,6 +1007,31 @@ fn about(ui: &mut Ui, theme: &Theme) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_version_names_the_commit_only_when_the_build_named_one() {
+        assert_eq!(
+            version_words("0.1.0-beta.1", Some("1a2b3c4d5e6f")),
+            "Version 0.1.0-beta.1, commit 1a2b3c4d5e6f."
+        );
+        assert_eq!(
+            version_words("0.1.0-beta.1", Some("1a2b3c4d5e6f-modified")),
+            "Version 0.1.0-beta.1, commit 1a2b3c4d5e6f-modified."
+        );
+        assert_eq!(
+            version_words("0.1.0-beta.1", None),
+            "Version 0.1.0-beta.1."
+        );
+        // Anything else the environment of the build held is not shown.
+        let long = "a".repeat(41);
+        for odd in ["", " ", "1a2b c3", "1a2b\u{202e}", long.as_str()] {
+            assert_eq!(
+                version_words("0.1.0-beta.1", Some(odd)),
+                "Version 0.1.0-beta.1.",
+                "{odd:?}"
+            );
+        }
+    }
 
     #[test]
     fn the_warning_under_nobody_counts_the_active_invitations() {

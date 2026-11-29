@@ -15,6 +15,14 @@ out="target/package/$name"
 rm -rf "$out" "target/package/$name.tar.gz" "target/package/$name.tar.gz.sha256"
 mkdir -p "$out/licenses"
 
+# The commit the archive is made from, shown in Settings > About; marked
+# when tracked files differ from it.
+commit=$(git rev-parse --short=12 HEAD)
+if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+    commit="$commit-modified"
+fi
+export MONOLITH_COMMIT="$commit"
+
 # No symbols in the binary; nothing else differs from a release build.
 CARGO_PROFILE_RELEASE_STRIP=symbols cargo build --release --locked -p monolith-desktop
 cargo run --release --locked --quiet -p monolith-desktop --example icon -- "$out/monolith.png" 256
