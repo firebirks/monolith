@@ -33,8 +33,9 @@ Monolith. Windows: built, and run on the development machine only.
 | 7 | Nothing says the profile is the only copy of the identities; the Windows README says to delete the data folder | fixed in `1d3884c` and the READMEs |
 | 8 | A message to a contact that was away for an hour can wait up to 30 more minutes (45 with the jitter) after the contact is back, with no way to try again | eased in `e4629eb`: "Try now" retries at once; the automatic schedule is unchanged |
 | 9 | Distribution: no update or uninstall text, no `uninstall.sh`, no release document, `SECURITY.md` stale | fixed in `ae75b62` (`docs/RELEASE.md`, both READMEs, `uninstall.sh`) |
-| 11 | On Linux the default is always the Tor service; with Tor Browser alone (Ubuntu U24 in T-CLEAN-5) Monolith said "Tor unavailable" until the user changed Settings > Tor and restarted | fixed in `2b45516` |
 | 10 | After Tor Browser stayed closed for an hour or more, the identity stayed unreachable ("Tor unavailable") and the queue unsent for up to 45 minutes after Tor was back, while "Check again" said Tor ran | fixed in `35f2b53` |
+| 11 | On Linux the default is always the Tor service; with Tor Browser alone (Ubuntu U24 in T-CLEAN-5) Monolith said "Tor unavailable" until the user changed Settings > Tor and restarted | fixed in `2b45516` |
+| 12 | A path pasted from Explorer's "Copy as path" keeps its quotes and is refused (card files, files to send, places to save, the Tor cookie) | fixed in `700d228` and `88f6f1b` |
 
 Blockers only the owner can lift: a private channel for vulnerability
 reports (D17, the repository host's private reporting is off); the beta
@@ -92,7 +93,6 @@ two platforms; the decision to publish.
   and what Tor hides; `uninstall.sh` removes what `install.sh` installed
   and nothing else (tried in WSL with a scratch home); `SECURITY.md` no
   longer says design phase.
-
 - 2026-11-30: the first Linux run of the whole workspace (WSL Debian 13,
   as CI runs it) found the new test of `5fe24ac` failing there: the test
   made the profile folder itself, open to others, and Monolith refused it
@@ -114,7 +114,6 @@ two platforms; the decision to publish.
 - 2026-11-30: `0e5e83d`: with the SOCKS port closed, as Tor Browser keeps
   it until it is connected, the Tor details ask to press Connect in Tor
   Browser.
-
 - 2026-11-30: second Linux run of the whole workspace at `0e5e83d` (WSL
   Debian 13, `--no-fail-fast`): 86 test binaries, all passed; clippy, fmt
   and `cargo +1.85.1 check --workspace --all-targets` clean.
@@ -122,24 +121,40 @@ two platforms; the decision to publish.
   when it is in `~/tor-browser` (or where torbrowser-launcher puts it) and
   no Tor service runs (`/run/tor` missing); never on Tails or Whonix. Unit
   test on scratch folders (runs on Windows too); desktop clippy and tests
-  on Linux.
+  on Linux. `2b45516`.
+- 2026-11-30: `88f6f1b`: the cookie path of the Tor settings loses the
+  quotes of "Copy as path" too.
+- 2026-11-30: final checks at `88f6f1b` (below), and the Windows archive
+  built again from it: `monolith-desktop-0.1.0-beta.1-windows-x86_64.zip`,
+  sha256 `cc641f8de3a4b4648bfc4555a02ab4bf529b5221a32486b4463c49be0165ab47`;
+  its binary holds `88f6f1ba2ef6` (no `-modified`), imports no C runtime
+  DLL, and opened its window on the development machine.
 
-## Verification so far
+## Verification
 
-Linux (WSL Debian 13), the whole workspace at `0e5e83d` as CI runs it:
-fmt, clippy, `cargo test --workspace` (86 binaries, all passed), and
-`cargo +1.85.1 check`; the desktop crate again with the Linux Tor
-Browser default. On Windows (the development machine), after the code
-changes:
-`cargo fmt --check`; `cargo clippy --workspace --all-targets -D warnings`
-and the same for `monolith-ui` with `fixtures`; the tests of
-`monolith-core` (all), `monolith-runtime`, `monolith-desktop`,
-`monolith-ui-model` and `monolith-ui` with `fixtures`. In WSL Debian 13:
-the core dump test, the start without a display, the window under WSLg,
-`install.sh` and `uninstall.sh`. Not run here: the rest of the workspace
-tests on Linux and on the minimum toolchain (CI does both), the private
-Tor network (`tests/tor-network`, Docker), and anything over the public
-Tor network.
+At `88f6f1b`, the last code commit:
+
+- Windows 11 (the development machine): `cargo test --workspace --locked
+  --no-fail-fast`, 86 test binaries, 1370 tests passed, none failed;
+  `cargo fmt --check`; `cargo clippy --workspace --all-targets -D
+  warnings`, and for `monolith-ui` with `fixtures`, whose tests (79 views)
+  also passed.
+- Linux, WSL Debian 13: fmt, clippy, `cargo +1.85.1 check --workspace
+  --all-targets`, and the tests of `monolith-core`, `monolith-runtime`,
+  `monolith-desktop`, `monolith-ui` and `monolith-ui-model` (43 binaries,
+  all passed). The whole workspace passed there at `0e5e83d` (86
+  binaries); the later commits touch the desktop crate and the Linux
+  README only.
+- Earlier, in WSL: the core dump test, a start without a display (the
+  sentence on stderr, exit 1, nothing written), the window under WSLg with
+  core dumps off, `install.sh` and `uninstall.sh` in a scratch home, and
+  `packaging/linux/build.sh`.
+
+Not run: the private Tor network test (`tests/tor-network`, Docker, which
+was not started), anything over the public Tor network, a clean Windows
+machine, Tails and Whonix, and the CI itself (nothing pushed). The live
+records of T-CLEAN-8 to 14 are of the archive of `3777a27`; the beta build
+has not met real Tor yet.
 
 ## Backlog (not blocking the beta)
 
