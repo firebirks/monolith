@@ -1018,10 +1018,7 @@ mod tests {
             version_words("0.1.0-beta.1", Some("1a2b3c4d5e6f-modified")),
             "Version 0.1.0-beta.1, commit 1a2b3c4d5e6f-modified."
         );
-        assert_eq!(
-            version_words("0.1.0-beta.1", None),
-            "Version 0.1.0-beta.1."
-        );
+        assert_eq!(version_words("0.1.0-beta.1", None), "Version 0.1.0-beta.1.");
         // Anything else the environment of the build held is not shown.
         let long = "a".repeat(41);
         for odd in ["", " ", "1a2b c3", "1a2b\u{202e}", long.as_str()] {
