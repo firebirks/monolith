@@ -281,6 +281,46 @@ fn a_user_who_knows_the_peer_is_back_has_the_queue_delivered_now() {
 }
 
 #[test]
+fn a_queue_goes_out_soon_after_tor_comes_back_from_a_long_absence() {
+    run_paused(async {
+        let network = MockNetwork::new();
+        let (mut a, mut b, at_a, at_b) = pair(&network).await;
+        a.start(&network, options()).await;
+        b.start(&network, options()).await;
+        let mut events = a.runtime().subscribe();
+        // Two hours without the SOCKS endpoint of Tor, as when Tor Browser
+        // stays closed: nothing of the attempts leaves the computer.
+        network.set_socks_available(false);
+        a.runtime()
+            .send_message(&a.id(), &at_a, "back soon")
+            .await
+            .unwrap();
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(2 * 3600) {
+            let deferred = event(&mut events, |event| {
+                matches!(event, Event::DeliveryDeferred { .. })
+            })
+            .await;
+            if let Event::DeliveryDeferred { retry_in, .. } = deferred {
+                assert!(retry_in <= Duration::from_secs(90), "{retry_in:?}");
+            }
+        }
+        network.set_socks_available(true);
+        tokio::time::timeout(
+            Duration::from_secs(90),
+            event(&mut events, |event| {
+                matches!(event, Event::MessageDelivered(_))
+            }),
+        )
+        .await
+        .expect("delivered soon after Tor came back");
+        assert_eq!(b.statuses(&at_b), vec![MessageStatus::Received]);
+        a.stop().await;
+        b.stop().await;
+    });
+}
+
+#[test]
 fn delivery_resumes_through_tor_once_it_is_back() {
     run_paused(async {
         let network = MockNetwork::new();

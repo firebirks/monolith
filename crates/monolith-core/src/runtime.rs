@@ -35,13 +35,13 @@ use monolith_protocol::SessionState;
 use monolith_protocol::body::{ContactRequest, Message, MessageId};
 use monolith_protocol::card::ContactCard;
 use monolith_protocol::limits::{
-    DUPLICATE_PROBE_TIMEOUT, MAX_UI_EVENTS, MESSAGE_ACK_TIMEOUT, PING_NONCE_LEN, PONG_TIMEOUT,
-    RECONNECT_RESET_AFTER, SESSION_LINGER, STARTUP_DIAL_SPREAD,
+    DUPLICATE_PROBE_TIMEOUT, LOCAL_TOR_RETRY_MAX, MAX_UI_EVENTS, MESSAGE_ACK_TIMEOUT,
+    PING_NONCE_LEN, PONG_TIMEOUT, RECONNECT_RESET_AFTER, SESSION_LINGER, STARTUP_DIAL_SPREAD,
 };
 use monolith_protocol::session::Action;
 use monolith_protocol::text::{ChatText, DisplayName, IntroductionText};
 use monolith_storage::message_records::EntryKind;
-use monolith_tor::{KeySource, OnionService, TorBackend};
+use monolith_tor::{KeySource, OnionService, TorBackend, TorError};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{broadcast, oneshot, watch};
 use tokio::task::JoinSet;
@@ -813,6 +813,10 @@ impl<B: TorBackend + 'static> Inner<B> {
         let mut closing = identity.closing();
         let mut sessions = runtime.manager.subscribe();
         let mut backoff = Backoff::new();
+        // The delays after attempts that never left the computer: the
+        // SOCKS endpoint of Tor did not answer. They stay short, and leave
+        // the schedule of the contact as it was.
+        let mut local = Backoff::up_to(LOCAL_TOR_RETRY_MAX);
         let mut delay = first;
         // A session of the record took over, or the record ended: a delay
         // or a dial in progress is cut short.
@@ -973,7 +977,12 @@ impl<B: TorBackend + 'static> Inner<B> {
                     }
                 }
                 Ok(Err(error)) => {
-                    delay = backoff.delay(jitter());
+                    delay = if matches!(error, LinkError::Tor(TorError::SocksUnavailable)) {
+                        local.delay(jitter())
+                    } else {
+                        local.reset();
+                        backoff.delay(jitter())
+                    };
                     if self.needs_scheduler(runtime, &contact, &peer)
                         && identity.next_queued(&contact).is_some()
                     {

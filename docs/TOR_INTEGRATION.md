@@ -186,8 +186,10 @@ publishes it again under the same name; the backend checks the ServiceID
 Tor returns against the expected key. A restart of Tor takes the same
 path: the control connection closes, and the next attempt that finds Tor
 again publishes the service. While Tor is unreachable, the attempts
-slow down as the schedule says; there is never an attempt without a
-delay, and nothing is tried outside Tor. An identity without a stored key
+slow down as the schedule says, to one about every minute
+(`LOCAL_TOR_RETRY_MAX`, since the beta), so that the service is back
+soon after Tor; there is never an attempt without a delay, and nothing
+is tried outside Tor. An identity without a stored key
 is not published again. The private network test restarts Tor and checks
 that both services of a node come back under their names and that a
 contact completes Noise XK with them again.

@@ -115,7 +115,12 @@ finds no card in the dial plan and is reported `DeliveryDeferred` with
   `RESOURCE_LIMITS.md` section 7: 10 seconds doubling up to 30 minutes,
   each times a random factor between 0.5 and 1.5. The delay starts over
   once a session of the record stayed registered for
-  `RECONNECT_RESET_AFTER`.
+  `RECONNECT_RESET_AFTER`. Since the beta an attempt that the SOCKS
+  endpoint of Tor did not take, which never left the computer, is followed
+  by a delay of a schedule of its own, bounded by `LOCAL_TOR_RETRY_MAX`
+  (60 s), and leaves the schedule of the record as it was: a queue goes out
+  within a minute and a half of the local Tor coming back, however long it
+  was away.
 - The user can ask for the next attempt now (`Runtime::deliver_now`,
   since the beta): for a user who knows the contact is back, since a
   contact with nothing queued never dials and the delay can be 30 minutes

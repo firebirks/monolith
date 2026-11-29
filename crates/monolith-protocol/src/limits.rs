@@ -565,6 +565,14 @@ pub const RECONNECT_DELAY_INITIAL: Duration = Duration::from_secs(10);
 /// Upper bound of the retry delay before jitter.
 pub const RECONNECT_DELAY_MAX: Duration = Duration::from_secs(30 * 60);
 
+/// Upper bound before jitter of the delay between attempts that reach only
+/// the local Tor: publishing the Onion Service of an identity again, and
+/// dialing a contact while the SOCKS endpoint of Tor does not answer. A
+/// short bound brings the service and the queue back soon after Tor
+/// returns from a long absence, such as Tor Browser closed for hours;
+/// nothing of such an attempt leaves the computer.
+pub const LOCAL_TOR_RETRY_MAX: Duration = Duration::from_secs(60);
+
 /// Factor applied to the delay after each failure.
 pub const RECONNECT_BACKOFF_FACTOR: u32 = 2;
 
@@ -769,6 +777,8 @@ const _: () = {
     assert!(PING_INTERVAL_MIN.as_secs() < PING_INTERVAL_MAX.as_secs());
     assert!(PING_INTERVAL_MAX.as_secs() + PONG_TIMEOUT.as_secs() <= IDLE_TIMEOUT.as_secs());
     assert!(RECONNECT_DELAY_INITIAL.as_secs() < RECONNECT_DELAY_MAX.as_secs());
+    assert!(RECONNECT_DELAY_INITIAL.as_secs() < LOCAL_TOR_RETRY_MAX.as_secs());
+    assert!(LOCAL_TOR_RETRY_MAX.as_secs() <= RECONNECT_DELAY_MAX.as_secs());
     assert!(UNKNOWN_SESSION_TIMEOUT.as_secs() <= HANDSHAKE_TIMEOUT.as_secs());
     assert!(UNKNOWN_FIRST_MESSAGE_TIMEOUT.as_secs() <= UNKNOWN_SESSION_TIMEOUT.as_secs());
     assert!(DUPLICATE_PROBE_TIMEOUT.as_secs() <= PONG_TIMEOUT.as_secs());

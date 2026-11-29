@@ -13,7 +13,8 @@
 //! - when the loop ends because the service is gone, the publication is
 //!   reported unavailable and published again after a delay;
 //! - delays follow the reconnect schedule of `RESOURCE_LIMITS.md` section
-//!   7: 10 seconds, doubled after each failure up to 30 minutes, each
+//!   7: 10 seconds, doubled after each failure up to a minute
+//!   (`LOCAL_TOR_RETRY_MAX`, since the beta; 30 minutes before), each
 //!   drawn between half and one and a half times its value, and reset
 //!   once a publication stayed up for a minute. There is no loop without
 //!   a delay;
@@ -37,7 +38,7 @@ use core::future::Future;
 use core::time::Duration;
 
 use monolith_protocol::limits::{
-    RECONNECT_BACKOFF_FACTOR, RECONNECT_DELAY_INITIAL, RECONNECT_DELAY_MAX,
+    LOCAL_TOR_RETRY_MAX, RECONNECT_BACKOFF_FACTOR, RECONNECT_DELAY_INITIAL, RECONNECT_DELAY_MAX,
     RECONNECT_JITTER_PERCENT, RECONNECT_RESET_AFTER,
 };
 use monolith_tor::{KeySource, OnionService, TorBackend, TorError};
@@ -63,10 +64,11 @@ pub enum Publication {
     Stopped,
 }
 
-/// The delays between attempts to publish.
+/// The delays between attempts: to publish, and to dial a contact.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Backoff {
     next: Duration,
+    max: Duration,
 }
 
 impl Default for Backoff {
@@ -76,23 +78,31 @@ impl Default for Backoff {
 }
 
 impl Backoff {
-    /// A schedule that starts at `RECONNECT_DELAY_INITIAL`.
+    /// A schedule that starts at `RECONNECT_DELAY_INITIAL` and grows up to
+    /// `RECONNECT_DELAY_MAX`.
     pub const fn new() -> Self {
+        Self::up_to(RECONNECT_DELAY_MAX)
+    }
+
+    /// A schedule that starts at `RECONNECT_DELAY_INITIAL` and grows up to
+    /// `max`.
+    pub const fn up_to(max: Duration) -> Self {
         Self {
             next: RECONNECT_DELAY_INITIAL,
+            max,
         }
     }
 
     /// The delay before the next attempt, with `jitter` in `0..=100` taken
     /// from a random source: the delay times `(100 - J + 2 J * jitter /
     /// 100) / 100`, where J is `RECONNECT_JITTER_PERCENT`. The delay after
-    /// it doubles, up to `RECONNECT_DELAY_MAX`.
+    /// it doubles, up to the bound of the schedule.
     pub fn delay(&mut self, jitter: u32) -> Duration {
         let base = self.next;
         self.next = base
             .checked_mul(RECONNECT_BACKOFF_FACTOR)
-            .unwrap_or(RECONNECT_DELAY_MAX)
-            .min(RECONNECT_DELAY_MAX);
+            .unwrap_or(self.max)
+            .min(self.max);
         let jitter = jitter.min(100);
         let percent = 100_u32
             .saturating_sub(RECONNECT_JITTER_PERCENT)
@@ -104,12 +114,12 @@ impl Backoff {
             );
         base.checked_mul(percent)
             .and_then(|scaled| scaled.checked_div(100))
-            .unwrap_or(RECONNECT_DELAY_MAX)
+            .unwrap_or(self.max)
     }
 
-    /// Starts over: a publication stayed up long enough.
+    /// Starts over: a publication or a session stayed up long enough.
     pub fn reset(&mut self) {
-        *self = Self::new();
+        self.next = RECONNECT_DELAY_INITIAL;
     }
 }
 
@@ -243,7 +253,7 @@ where
     F: FnMut(B::Stream, HandshakePermit) -> Fut,
     Fut: Future<Output = ()> + Send + 'static,
 {
-    let mut backoff = Backoff::new();
+    let mut backoff = Backoff::up_to(LOCAL_TOR_RETRY_MAX);
     loop {
         // A deleted identity is not published again.
         if *shutdown.borrow_and_update() || identity.is_closed() {
@@ -362,5 +372,13 @@ mod tests {
         for _ in 0..40 {
             assert!(any.delay(0) >= RECONNECT_DELAY_INITIAL / 2);
         }
+        // Publishing again stops growing at a minute, and starts over at
+        // the initial delay.
+        let mut publish = Backoff::up_to(LOCAL_TOR_RETRY_MAX);
+        let delays: Vec<u64> = (0..6).map(|_| publish.delay(50).as_secs()).collect();
+        assert_eq!(delays, vec![10, 20, 40, 60, 60, 60]);
+        publish.reset();
+        assert_eq!(publish.delay(50), RECONNECT_DELAY_INITIAL);
+        assert_eq!(publish.delay(50), Duration::from_secs(20));
     }
 }

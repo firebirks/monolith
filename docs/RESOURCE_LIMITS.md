@@ -418,6 +418,7 @@ buffer.
 | `RECONNECT_DELAY_INITIAL` | 10 s |
 | `RECONNECT_BACKOFF_FACTOR` | 2 |
 | `RECONNECT_DELAY_MAX` | 30 min |
+| `LOCAL_TOR_RETRY_MAX` | 60 s |
 | `RECONNECT_JITTER_PERCENT` | 50 |
 | `RECONNECT_RESET_AFTER` | 60 s |
 | `STARTUP_DIAL_SPREAD` | 60 s |
@@ -431,7 +432,15 @@ Since Phase 4 the publication supervisor uses the same schedule to publish
 the service of an identity again after Tor lost it: the first attempt
 follows the loss after the first delay, each failure doubles it, and the
 delay is reset once a publication stayed up for `RECONNECT_RESET_AFTER`.
-There is no attempt without a delay.
+There is no attempt without a delay. Since the beta its delays stop
+growing at `LOCAL_TOR_RETRY_MAX`, 60 s, instead of 30 min: an attempt
+reaches only the local Tor, and with the longer bound a service could stay
+down for up to 45 minutes after Tor came back from a long absence, such as
+Tor Browser closed for an afternoon. Dials to contacts keep the 30 min
+bound, except after an attempt that the SOCKS endpoint of Tor did not
+take (`TorError::SocksUnavailable`): nothing of it left the computer, so
+the next follows on a schedule of its own bounded by `LOCAL_TOR_RETRY_MAX`,
+and the schedule of the contact stays where it was.
 
 Since Phase 5 the same schedule paces the dialing of contacts, and only of
 a contact that has queued messages and no session

@@ -192,15 +192,57 @@ fn while_tor_cannot_publish_the_attempts_slow_down() {
                 times.push(started.elapsed());
             }
         }
-        // 10, 20, 40, ... seconds with jitter: far fewer than one attempt
-        // a second, and more than a handful.
-        assert!((5..=12).contains(&failures), "{failures}");
+        // 10, 20, 40, then about 60 seconds with jitter: far fewer than one
+        // attempt a second, and more than a handful.
+        assert!((20..=150).contains(&failures), "{failures}");
         for pair in times.windows(2) {
             assert!(pair[1] - pair[0] >= Duration::from_secs(5));
         }
         // Tor comes back: the service is published.
         network.set_control_available(true);
         wait_for(&mut states, Publication::Available).await;
+        stop.send(true).unwrap();
+        assert_eq!(task.await.unwrap(), Publication::Stopped);
+    });
+}
+
+#[test]
+fn after_a_long_time_without_tor_the_service_is_back_soon_after_tor() {
+    run_paused(async {
+        let network = MockNetwork::new();
+        let bob = identity(2, true).await;
+        network.set_control_available(false);
+        let (stop, shutdown) = watch::channel(false);
+        let started = tokio::time::Instant::now();
+        let (task, mut states) = supervised(network.backend(), bob.clone(), shutdown);
+        // Three hours without Tor, as when Tor Browser stays closed: once
+        // the delays have grown, an attempt still comes every minute and a
+        // half at most.
+        let mut last = None;
+        while started.elapsed() < Duration::from_secs(3 * 3600) {
+            states.changed().await.unwrap();
+            if *states.borrow_and_update() == Publication::Unavailable(TorError::ControlUnavailable)
+            {
+                let now = started.elapsed();
+                if let Some(before) = last.filter(|_| now > Duration::from_secs(600)) {
+                    assert!(
+                        now - before <= Duration::from_secs(90),
+                        "{:?}",
+                        now - before
+                    );
+                }
+                last = Some(now);
+            }
+        }
+        // Tor is back: the service is published within that time.
+        network.set_control_available(true);
+        let back = tokio::time::Instant::now();
+        wait_for(&mut states, Publication::Available).await;
+        assert!(
+            back.elapsed() <= Duration::from_secs(90),
+            "{:?}",
+            back.elapsed()
+        );
         stop.send(true).unwrap();
         assert_eq!(task.await.unwrap(), Publication::Stopped);
     });
