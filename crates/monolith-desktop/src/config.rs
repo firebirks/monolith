@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use monolith_runtime::{ControlAuth, Endpoint, SocksProof, SystemTorConfig};
 use monolith_ui::{Preferences, ThemeChoice, TorSettings};
+use monolith_ui_model::present;
 
 use crate::{local, places};
 
@@ -227,7 +228,7 @@ pub fn tor_config(settings: &TorSettings) -> Option<SystemTorConfig> {
 pub(crate) fn tor_config_on(settings: &TorSettings, filtered: bool) -> Option<SystemTorConfig> {
     let socks = Endpoint::parse(settings.socks.trim()).ok()?;
     let control = Endpoint::parse(settings.control.trim()).ok()?;
-    let cookie_file = PathBuf::from(settings.cookie_file.trim());
+    let cookie_file = PathBuf::from(present::typed_path(&settings.cookie_file));
     if !cookie_file.is_absolute() || !local::named_here(&cookie_file) {
         return None;
     }
@@ -318,6 +319,21 @@ mod tests {
         assert_eq!(
             parse(&text, defaults()).preferences.theme,
             ThemeChoice::System
+        );
+    }
+
+    #[test]
+    fn a_cookie_path_in_the_quotes_of_copy_as_path_is_taken() {
+        let mut settings = defaults().preferences.tor;
+        settings.cookie_file = format!("  \"{COOKIE}\" ");
+        let Some(config) = tor_config(&settings) else {
+            panic!("refused: {:?}", settings.cookie_file);
+        };
+        assert_eq!(
+            config.auth,
+            ControlAuth::SafeCookie {
+                cookie_file: PathBuf::from(COOKIE)
+            }
         );
     }
 

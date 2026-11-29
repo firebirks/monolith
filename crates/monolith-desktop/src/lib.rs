@@ -29,7 +29,7 @@ use core::time::Duration;
 
 use monolith_runtime::{ControlAuth, Endpoint, SystemTorBackend, SystemTorConfig, local};
 use monolith_ui::{App, EffectResult, TorSettings};
-use monolith_ui_model::{Failure, Model};
+use monolith_ui_model::{Failure, Model, present};
 
 use crate::bridge::{Setup, Wake};
 use crate::config::Config;
@@ -175,7 +175,7 @@ pub fn keep_memory_private() -> Result<(), StartError> {
 /// system's Tor is the platform's own behind a filter (`filtered`), as
 /// [`config::socks_proof`] explains.
 fn backend_config(settings: &TorSettings, filtered: bool) -> Option<SystemTorConfig> {
-    let cookie_file = PathBuf::from(settings.cookie_file.trim());
+    let cookie_file = PathBuf::from(present::typed_path(&settings.cookie_file));
     if cookie_here(&cookie_file) {
         if let Some(config) = config::tor_config_on(settings, filtered) {
             return Some(config);
@@ -249,7 +249,9 @@ pub fn run(options: Options) -> Result<(), StartError> {
         None => defaults,
     };
     let tor_settings_refused = (config::tor_config_on(&config.preferences.tor, filtered).is_none()
-        || !cookie_here(Path::new(config.preferences.tor.cookie_file.trim())))
+        || !cookie_here(Path::new(present::typed_path(
+            &config.preferences.tor.cookie_file,
+        ))))
         && config.preferences.tor != default_tor;
     if tor_settings_refused {
         config.preferences.tor = default_tor;
