@@ -43,7 +43,9 @@ script signs anything.
    it starts, makes a profile, publishes an identity over the public Tor
    network, and exchanges messages with the other platform.
 5. A private channel for vulnerability reports works (`SECURITY.md`).
-6. The testers know how to tell the archives are the maintainer's (below).
+6. The testers know how to tell the archives are the maintainer's (below),
+   and have `docs/BETA_TESTING.md`: what to try, what to report, and what
+   never to send.
 
 ## Telling an archive is the maintainer's
 
