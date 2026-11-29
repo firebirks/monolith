@@ -129,6 +129,9 @@ two platforms; the decision to publish.
   sha256 `cc641f8de3a4b4648bfc4555a02ab4bf529b5221a32486b4463c49be0165ab47`;
   its binary holds `88f6f1ba2ef6` (no `-modified`), imports no C runtime
   DLL, and opened its window on the development machine.
+- 2026-11-30: `94b9cd6`: `docs/BETA_TESTING.md`, one page for testers:
+  what to try (the seven steps of two people over Tor), what to report,
+  and what never to send.
 
 ## Verification
 
