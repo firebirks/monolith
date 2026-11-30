@@ -379,7 +379,7 @@ the core or of the `monolith` binary.
 
 | Crate | Version | Licence | Through | Unsafe lines |
 | --- | --- | --- | --- | --- |
-| `curve25519-dalek` | 5.0.0 | BSD-3-Clause | `ed25519-dalek` | 33 |
+| `curve25519-dalek` | 5.1.0 | BSD-3-Clause | `ed25519-dalek` | 33 |
 | `curve25519-dalek-derive` | 0.1.1 | MIT OR Apache-2.0 | `curve25519-dalek`, build time | - |
 | `ed25519` | 3.0.0 | Apache-2.0 OR MIT | `ed25519-dalek` | 0 |
 | `signature` | 3.0.0 | Apache-2.0 OR MIT | `ed25519` | 0 |
@@ -417,8 +417,11 @@ the core or of the `monolith` binary.
 features `digest`, `precomputed-tables` and `zeroize`. Its
 `legacy_compatibility`, `rand_core`, `group`, `lizard` and `alloc` features
 are off. RUSTSEC-2024-0344 (timing variability in scalar subtraction) was
-fixed in 4.1.3 and does not apply. Its unsafe code is in the vectorized
-back ends. The back end is chosen by the crate for the target; Monolith
+fixed in 4.1.3 and does not apply. RUSTSEC-2026-0620 (wrong results of
+scalar multiplication in the AVX-512 back end) is fixed in 5.1.0, taken
+for it; 5.0.0 used that back end only when built with its `--cfg` or with
+the `avx512ifma` and `avx512vl` target features, which no Monolith build
+sets. Its unsafe code is in the vectorized back ends. The back end is chosen by the crate for the target; Monolith
 sets no back-end flag. `fiat-crypto` 0.3.0 appears in `Cargo.lock` for the
 back end of that name, which is selected only by a compiler flag that
 Monolith does not set, so it is not compiled.
