@@ -132,6 +132,25 @@ two platforms; the decision to publish.
 - 2026-11-30: `94b9cd6`: `docs/BETA_TESTING.md`, one page for testers:
   what to try (the seven steps of two people over Tor), what to report,
   and what never to send.
+- 2026-11-30: the private Tor network test (`tests/tor-network/two-node.sh`,
+  all steps, 1 to 32) passed on `5e3c128` (code of `88f6f1b`): exit 0, 95
+  checks, 2026-11-29T23:47:36Z to 2026-11-30T00:24:02Z, in the image
+  `monolith-verify:phase7` (Debian 12, Rust 1.95.0, Tor 0.4.9.13,
+  Chutney; three authorities, five relays, two clients, no public relay).
+  Real Tor processes and onion services between two Monolith nodes: a
+  message queued while the recipient was away delivered 45 s after it came
+  back; the recipient killed before its acknowledgement, the message
+  stored once; the sender killed with a message queued, delivered 9 s
+  after it started again; Tor of the sender restarted, the service
+  published again and the queue delivered 12 s after; two desktop clients
+  of the candidate, driven through the window code, made profiles and
+  identities, saw "Tor connected", exchanged an invitation card and a
+  request, and each showed its message Delivered and the other's
+  Received; files with crashes, cuts and a Tor restart arrived whole; a
+  peer of `phase-7-complete` still chatted; every node run under strace
+  used loopback and Unix sockets only, no DNS, no UDP. Output in
+  `D:\Monolith-P9S\evidence\BETA-PRIVATE-TOR-NETWORK\` (SUMMARY.txt,
+  two-node.log sha256 `99807c9f...6dc05`, SHA256SUMS).
 
 ## Verification
 
@@ -153,11 +172,14 @@ At `88f6f1b`, the last code commit:
   core dumps off, `install.sh` and `uninstall.sh` in a scratch home, and
   `packaging/linux/build.sh`.
 
-Not run: the private Tor network test (`tests/tor-network`, Docker, which
-was not started), anything over the public Tor network, a clean Windows
-machine, Tails and Whonix, and the CI itself (nothing pushed). The live
-records of T-CLEAN-8 to 14 are of the archive of `3777a27`; the beta build
-has not met real Tor yet.
+- The private Tor network test, all its steps, on the candidate: passed
+  (log entry of 2026-11-30 above). It runs real Tor and real onion
+  services on a network of its own; the two users there are two Monolith
+  nodes and two desktop clients of the candidate.
+
+Not run: anything over the public Tor network, a clean Windows machine,
+Tails and Whonix, and the CI itself (nothing pushed). The public-network
+records of T-CLEAN-8 to 14 are of the archive of `3777a27`.
 
 ## Backlog (not blocking the beta)
 
