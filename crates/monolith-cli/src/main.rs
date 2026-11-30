@@ -238,6 +238,9 @@ fn describe(status: &TorStatus) -> Vec<String> {
         ControlStatus::AuthenticationFailed => {
             lines.push("Tor control: authentication failed".to_owned());
         }
+        ControlStatus::Denied => {
+            lines.push("Tor control: this account may not use it or read its cookie".to_owned());
+        }
         ControlStatus::InvalidResponse => {
             lines.push("Tor control: answers, but not as Tor".to_owned());
         }

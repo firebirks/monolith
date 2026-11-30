@@ -252,7 +252,8 @@ pub(crate) fn read_cookie(path: &Path) -> Result<Zeroizing<[u8; COOKIE_LEN]>, To
         return Err(TorError::ControlAuthentication);
     }
     // Checked before opening: opening a FIFO or a device could block.
-    let before = std::fs::metadata(path).map_err(|_| TorError::ControlAuthentication)?;
+    let before = std::fs::metadata(path)
+        .map_err(|error| super::denied_or(&error, TorError::ControlAuthentication))?;
     if !before.is_file() || before.len() != 32 {
         return Err(TorError::ControlAuthentication);
     }
@@ -265,7 +266,8 @@ pub(crate) fn read_cookie(path: &Path) -> Result<Zeroizing<[u8; COOKIE_LEN]>, To
             return Err(TorError::ControlAuthentication);
         }
     }
-    let file = std::fs::File::open(path).map_err(|_| TorError::ControlAuthentication)?;
+    let file = std::fs::File::open(path)
+        .map_err(|error| super::denied_or(&error, TorError::ControlAuthentication))?;
     let metadata = file
         .metadata()
         .map_err(|_| TorError::ControlAuthentication)?;

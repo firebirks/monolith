@@ -383,6 +383,7 @@ fn tor_check(status: &monolith_tor::TorStatus) -> TorCheck {
         ControlStatus::AuthenticationFailed | ControlStatus::AuthenticationUnavailable => {
             TorCheck::AuthenticationFailed
         }
+        ControlStatus::Denied => TorCheck::ControlDenied,
         // With the SOCKS proof on, the SOCKS endpoint is not tried without
         // the control endpoint: whether Tor runs is not known.
         ControlStatus::Unavailable if status.socks == SocksStatus::Unproven => TorCheck::NoControl,
@@ -2488,6 +2489,23 @@ mod tests {
         assert_eq!(
             check(ControlStatus::AuthenticationFailed, SocksStatus::Unproven),
             TorCheck::AuthenticationFailed
+        );
+    }
+
+    #[test]
+    fn a_control_endpoint_the_account_may_not_use_is_told_from_one_that_is_not_there() {
+        use monolith_tor::{ControlStatus, SocksStatus, TorStatus};
+        let check = |control, socks| tor_check(&TorStatus { control, socks });
+        for socks in [
+            SocksStatus::Unproven,
+            SocksStatus::Unavailable,
+            SocksStatus::Reachable,
+        ] {
+            assert_eq!(check(ControlStatus::Denied, socks), TorCheck::ControlDenied);
+        }
+        assert_eq!(
+            check(ControlStatus::Unavailable, SocksStatus::Unproven),
+            TorCheck::NoControl
         );
     }
 

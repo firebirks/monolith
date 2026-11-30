@@ -427,6 +427,10 @@ pub enum TorCheck {
     ControlUnavailable,
     /// The control endpoint refused Monolith's authentication.
     AuthenticationFailed,
+    /// The operating system refused this account the control endpoint or
+    /// the cookie file, as it refuses the control socket and the cookie of
+    /// Debian's Tor service to an account outside the group `debian-tor`.
+    ControlDenied,
     /// The Tor answering is older than Monolith supports.
     TooOld {
         /// The version Tor reported.

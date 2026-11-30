@@ -23,7 +23,7 @@ From a clean checkout of the commit to release, with the toolchain of
 
 | Platform | Command | Where |
 | --- | --- | --- |
-| Linux | `packaging/linux/build.sh` | Debian 12 or newer, x86_64: the binary needs the glibc of the build machine or newer (2.35 measured with a Debian 13 build) |
+| Linux | `packaging/linux/build.sh` | Debian 12, x86_64: the binary needs the glibc of the build machine or newer (2.35 measured with a Debian 12 build); a build on Debian 13 needs 2.39 and does not start on Debian 12 |
 | Windows | `pwsh packaging/windows/build.ps1` | Windows 10 or 11, x86_64, with the MSVC toolchain |
 
 Each writes `target/package/monolith-desktop-<version>-<platform>.<ext>`

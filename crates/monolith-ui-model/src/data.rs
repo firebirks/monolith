@@ -245,6 +245,9 @@ pub enum TorCheck {
     ControlUnavailable,
     /// The control endpoint refused authentication.
     AuthenticationFailed,
+    /// This account may not use the control endpoint or read the cookie
+    /// file.
+    ControlDenied,
     /// Too old.
     TooOld {
         /// The version.

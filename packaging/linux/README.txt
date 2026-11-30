@@ -38,9 +38,12 @@ Tor your system runs:
 
 - The Tor service of Debian, Ubuntu and similar systems (package "tor"):
   SOCKS on 127.0.0.1:9050, control on the socket /run/tor/control, cookie
-  /run/tor/control.authcookie. Your user must be in the group debian-tor to
-  read the cookie and use the socket: sudo adduser "$USER" debian-tor, then
-  log in again.
+  /run/tor/control.authcookie. Only members of the group debian-tor may
+  use the socket and read the cookie; otherwise Monolith says this account
+  may not use the control port of Tor. Joining the group is optional and
+  needs an administrator: sudo adduser "$USER" debian-tor, then log in
+  again. Every program of a member has full control of the Tor service.
+  Tor Browser, below, needs no group.
 - Tor Browser (from torproject.org), while it runs and is connected.
   Monolith uses it on its first start when it finds it in ~/tor-browser,
   or where torbrowser-launcher puts it, and no Tor service runs; otherwise

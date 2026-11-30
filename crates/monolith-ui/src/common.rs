@@ -73,6 +73,17 @@ pub(crate) fn tor_words(check: Option<&TorCheck>) -> String {
                                                  port. Check the cookie file in the \
                                                  connection settings."
             .to_owned(),
+        Some(TorCheck::ControlDenied) => "This account may not use the control port of Tor: \
+                                          it cannot open its control socket or read its cookie \
+                                          file. You can use Tor Browser instead: open and \
+                                          connect it, choose it in the connection settings and \
+                                          start Monolith again. To use the Tor service of \
+                                          Debian or Ubuntu, an administrator can add this \
+                                          account to the group debian-tor (sudo adduser \
+                                          \"$USER\" debian-tor), then you log out and in again; \
+                                          every program of this account then has full control \
+                                          of that Tor."
+            .to_owned(),
         Some(TorCheck::TooOld { version }) => {
             format!("Tor {version} is too old. Install a newer version of Tor.")
         }

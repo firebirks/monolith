@@ -153,6 +153,7 @@ impl SystemTorBackend {
                     return ControlStatus::AuthenticationUnavailable;
                 }
                 Err(TorError::ControlAuthentication) => return ControlStatus::AuthenticationFailed,
+                Err(TorError::ControlDenied) => return ControlStatus::Denied,
                 Err(_) => return ControlStatus::InvalidResponse,
             };
         let version = control.version();

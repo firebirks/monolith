@@ -1778,6 +1778,26 @@ fn a_control_port_that_does_not_answer_is_named_where_tor_may_be_running() {
 }
 
 #[test]
+fn a_control_endpoint_the_account_may_not_use_offers_tor_browser_or_the_group() {
+    let mut window = Window::new("tor-unavailable", WIDE);
+    window.app.model.open(Dialog::TorDetails);
+    window.settle();
+    window.click("Check again");
+    window.answer(|command| match command {
+        Command::CheckTor => Some(Outcome::Tor(TorCheck::ControlDenied)),
+        _ => None,
+    });
+    for part in [
+        "You can use Tor Browser instead",
+        "an administrator can add this account to the group debian-tor",
+        "sudo adduser \"$USER\" debian-tor",
+    ] {
+        assert!(window.shows_part(part), "{part}: {:#?}", window.shown());
+    }
+    assert_eq!(window.count_part("Tor is not running"), 0);
+}
+
+#[test]
 fn notices_end_with_a_period_and_empty_states_have_titles_without_one() {
     let mut window = Window::new("conversation", WIDE);
     window.app.model.open(Dialog::OwnCard {

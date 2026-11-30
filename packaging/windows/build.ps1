@@ -56,5 +56,6 @@ if ($LASTEXITCODE -ne 0) { throw 'notices.py failed' }
 
 Compress-Archive -Path $out -DestinationPath $zip
 $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
-"$hash  $name.zip" | Set-Content -Path "$zip.sha256" -Encoding ascii
+# LF, as sha256sum -c on Linux expects it.
+[System.IO.File]::WriteAllText("$zip.sha256", "$hash  $name.zip`n", [System.Text.Encoding]::ASCII)
 Get-Content "$zip.sha256"

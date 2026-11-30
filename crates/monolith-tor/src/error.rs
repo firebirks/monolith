@@ -35,6 +35,10 @@ pub enum TorError {
     /// The control endpoint does not offer the authentication that the
     /// configuration requires.
     ControlAuthenticationUnavailable,
+    /// The operating system refused this account the control endpoint or
+    /// the cookie file, as it refuses the control socket and the cookie of
+    /// Debian's Tor service to an account outside the group `debian-tor`.
+    ControlDenied,
     /// Tor sent a control reply that is malformed, too large or not of the
     /// shape expected for the command.
     InvalidTorResponse,
@@ -79,6 +83,7 @@ impl fmt::Display for TorError {
             Self::ControlAuthenticationUnavailable => {
                 "Tor control endpoint does not offer the configured authentication"
             }
+            Self::ControlDenied => "access to the Tor control endpoint or cookie file denied",
             Self::InvalidTorResponse => "malformed reply from Tor",
             Self::CommandRefused => "Tor refused the command",
             Self::UnsupportedTorVersion => "Tor version below the supported baseline",

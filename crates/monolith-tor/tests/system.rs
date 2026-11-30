@@ -1068,6 +1068,49 @@ fn without_a_proof_nothing_reaches_the_socks_endpoint() {
     });
 }
 
+/// A control socket or a cookie file the account may not use, as the
+/// socket and the cookie of Debian's Tor service are to an account outside
+/// the group `debian-tor`, is said to be denied, not missing; the SOCKS
+/// endpoint is still not tried. An account that file permissions do not
+/// stop (root) has nothing to show here.
+#[cfg(unix)]
+#[test]
+fn a_control_endpoint_the_account_may_not_use_is_said_to_be_denied() {
+    use std::os::unix::fs::PermissionsExt;
+    run(async {
+        let (socks, _, connections) = counted_socks(connected()).await;
+        let dir = std::env::temp_dir().join(format!("monolith-denied-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("control");
+        let _listener = tokio::net::UnixListener::bind(&path).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::os::unix::net::UnixStream::connect(&path).is_ok() {
+            std::fs::remove_dir_all(&dir).unwrap();
+            return;
+        }
+        let backend = SystemTorBackend::new(SystemTorConfig {
+            socks: Endpoint::tcp(socks).unwrap(),
+            control: Endpoint::parse(&format!("unix:{}", path.display())).unwrap(),
+            auth: any_cookie(),
+            socks_proof: SocksProof::ControlListeners,
+        });
+        let status = backend.status().await;
+        assert_eq!(status.control, ControlStatus::Denied);
+        assert_eq!(status.socks, SocksStatus::Unproven);
+
+        let control = FakeControl::start(Script::listing(&[socks])).await;
+        let cookie = control.cookie_dir.join("control.authcookie");
+        std::fs::set_permissions(&cookie, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let backend = proved(socks, control.address, safecookie(&control));
+        let status = backend.status().await;
+        assert_eq!(status.control, ControlStatus::Denied);
+        assert_eq!(status.socks, SocksStatus::Unproven);
+        assert_eq!(connections.load(Ordering::SeqCst), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    });
+}
+
 #[test]
 fn a_proof_lets_dials_through_for_its_lifetime_only() {
     run(async {

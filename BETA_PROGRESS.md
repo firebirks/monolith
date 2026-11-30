@@ -36,6 +36,7 @@ Monolith. Windows: built, and run on the development machine only.
 | 10 | After Tor Browser stayed closed for an hour or more, the identity stayed unreachable ("Tor unavailable") and the queue unsent for up to 45 minutes after Tor was back, while "Check again" said Tor ran | fixed in `35f2b53` |
 | 11 | On Linux the default is always the Tor service; with Tor Browser alone (Ubuntu U24 in T-CLEAN-5) Monolith said "Tor unavailable" until the user changed Settings > Tor and restarted | fixed in `2b45516` |
 | 12 | A path pasted from Explorer's "Copy as path" keeps its quotes and is refused (card files, files to send, places to save, the Tor cookie) | fixed in `700d228` and `88f6f1b` |
+| 13 | On Debian 12, an account outside the group `debian-tor` is told that Tor is not running while the Tor service runs: the system refuses it the control socket, and Monolith took that for a missing control port | fixed after `0217865` (`TorCheck::ControlDenied`) |
 
 Blockers only the owner can lift: a private channel for vulnerability
 reports (D17, the repository host's private reporting is off); the beta
@@ -151,10 +152,33 @@ two platforms; the decision to publish.
   used loopback and Unix sockets only, no DNS, no UDP. Output in
   `D:\Monolith-P9S\evidence\BETA-PRIVATE-TOR-NETWORK\` (SUMMARY.txt,
   two-node.log sha256 `99807c9f...6dc05`, SHA256SUMS).
+- 2026-11-30: pushed. CI found the fuzz target `ui_model_sequence` without
+  `Command::DeliverNow` (`a6a85c2`) and RUSTSEC-2026-0620 against
+  curve25519-dalek 5.0.0 (`0217865`: 5.1.0 in both lock files). CI run
+  46393501228 passed 12/12 on its second attempt (the first lost M03 of the
+  P9-S toolkit, shard 1, as before), and the private Tor network test
+  passed again on `0217865` (95 checks).
+- 2026-11-30: a report from Debian 12: the Tor service ran, SOCKS answered
+  on 9050, and Monolith said Tor was not running. Reproduced in a Debian 12
+  container with the `tor` package of the archive (0.4.9.11) started as
+  `tor@default.service` starts it: an account outside `debian-tor` gets
+  EACCES on `/run/tor/control`, which `ControlConnection::open_inner` took
+  for `ControlUnavailable`, said as "Tor is not running" (`NoControl`); a
+  cookie file it may not read was said as a refused authentication. Now
+  either is `TorError::ControlDenied`, `ControlStatus::Denied` and
+  `TorCheck::ControlDenied`: the Tor details say the account may not use
+  the control port, offer Tor Browser, and name the group `debian-tor` as
+  an administrator's choice that gives full control of the Tor service.
+  Nothing else changes: no new connection, and the SOCKS endpoint is still
+  used only once the control endpoint lists it. Tests: a control socket
+  and a cookie file the account may not open (not run as root), the core
+  mapping, the words of the Tor details. The Linux README says the same.
+  `docs/RELEASE.md` names Debian 12 as the build system of the Linux
+  archive, and `build.ps1` ends the `.sha256` line with LF.
 
 ## Verification
 
-At `88f6f1b`, the last code commit:
+At `88f6f1b` (the later commits have their checks in the log):
 
 - Windows 11 (the development machine): `cargo test --workspace --locked
   --no-fail-fast`, 86 test binaries, 1370 tests passed, none failed;
@@ -178,7 +202,7 @@ At `88f6f1b`, the last code commit:
   nodes and two desktop clients of the candidate.
 
 Not run: anything over the public Tor network, a clean Windows machine,
-Tails and Whonix, and the CI itself (nothing pushed). The public-network
+Tails and Whonix. The public-network
 records of T-CLEAN-8 to 14 are of the archive of `3777a27`.
 
 ## Backlog (not blocking the beta)
@@ -189,3 +213,7 @@ records of T-CLEAN-8 to 14 are of the archive of `3777a27`.
   the README only.
 - No passphrase change, backup, restore or key rotation in the client
   (`STATUS.md` D4, D5, D7, D16).
+- CI runs `cargo test --workspace` without the feature `fixtures`, so the
+  tests of `monolith-ui` in `tests/views.rs`, `layout.rs`, `keyboard.rs`
+  and `idle.rs` never run there; they run with `cargo test -p monolith-ui
+  --features fixtures`.

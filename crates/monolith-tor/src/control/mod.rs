@@ -48,7 +48,7 @@ impl ControlConnection {
     async fn open_inner(endpoint: &Endpoint, auth: &ControlAuth) -> Result<Self, TorError> {
         let stream = connect(endpoint)
             .await
-            .map_err(|_| TorError::ControlUnavailable)?;
+            .map_err(|error| denied_or(&error, TorError::ControlUnavailable))?;
         let mut connection = Self {
             stream,
             parser: ReplyParser::new(),
@@ -367,6 +367,18 @@ pub(crate) fn parse_add_onion(
         }
     };
     Ok((key, secret))
+}
+
+/// [`TorError::ControlDenied`] if the operating system refused this
+/// account, `otherwise` for any other failure. A control socket or a
+/// cookie file the account may not open is there, unlike one that is
+/// missing, and the user can be told what lets the account in.
+pub(crate) fn denied_or(error: &std::io::Error, otherwise: TorError) -> TorError {
+    if error.kind() == std::io::ErrorKind::PermissionDenied {
+        TorError::ControlDenied
+    } else {
+        otherwise
+    }
 }
 
 /// Whether `named`, the cookie file the endpoint names, is `configured`,

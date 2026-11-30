@@ -95,6 +95,7 @@ pub(crate) fn tor_check(check: api::TorCheck) -> TorCheck {
         api::TorCheck::SocksUnavailable => TorCheck::SocksUnavailable,
         api::TorCheck::ControlUnavailable => TorCheck::ControlUnavailable,
         api::TorCheck::AuthenticationFailed => TorCheck::AuthenticationFailed,
+        api::TorCheck::ControlDenied => TorCheck::ControlDenied,
         api::TorCheck::TooOld { version } => TorCheck::TooOld { version },
     }
 }

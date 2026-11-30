@@ -99,6 +99,9 @@ pub enum ControlStatus {
     AuthenticationUnavailable,
     /// Authentication failed.
     AuthenticationFailed,
+    /// The operating system refused this account the control endpoint or
+    /// the cookie file.
+    Denied,
     /// It answered with something that is not a control reply Monolith
     /// accepts.
     InvalidResponse,
