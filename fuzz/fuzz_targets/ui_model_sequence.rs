@@ -480,7 +480,8 @@ fn identities_of(command: &Command) -> Vec<UiIdentityId> {
         | Command::Send { contact, .. }
         | Command::BlockContact(contact)
         | Command::RemoveContact(contact)
-        | Command::DeleteConversation(contact) => vec![contact.identity()],
+        | Command::DeleteConversation(contact)
+        | Command::DeliverNow(contact) => vec![contact.identity()],
         Command::InvitationCard(invitation)
         | Command::RevokeInvitation { invitation, .. } => vec![invitation.identity()],
         Command::AcceptRequest { request, .. }
