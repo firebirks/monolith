@@ -35,8 +35,9 @@ script signs anything.
 
 1. CI is green on the commit (fmt, clippy, tests on the pinned and the
    minimum toolchain, deny, audit, the fuzz build).
-2. The desktop tests ran on Windows on the same commit, since CI has no
-   Windows job.
+2. The tests ran on Windows on the same commit, the window code with its
+   fixtures included: the CI job `test-windows`, or a run on a Windows
+   machine.
 3. Both archives were built from that commit, and Settings > About of each
    shows the version and the commit without `-modified`.
 4. Each archive ran on a machine that never had a development toolchain:
