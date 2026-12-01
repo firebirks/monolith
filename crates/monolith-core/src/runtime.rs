@@ -2184,7 +2184,7 @@ impl<B: TorBackend + 'static> Runtime<B> {
 
     /// Makes a new invitation with an optional local label. Returns it with
     /// the card that carries it, in its text form, for the user to hand to
-    /// one person. Fails with [`CommandError::Full`] when the active set is
+    /// one person or place. Fails with [`CommandError::Full`] when the active set is
     /// full; nothing is revoked to make room.
     pub async fn create_invitation(
         &self,

@@ -91,26 +91,32 @@ const IDENTITIES: &str = "Each identity has its own contacts, card and address, 
                           are online at the same times, so someone who talks to two of them \
                           could guess they are the same person.";
 
-/// An invitation admits requests until it is revoked (P4-12).
+/// An invitation admits requests until it is revoked, from whoever holds
+/// a copy, however many (P4-12, `PROTOCOL.md` section 12.2). One for each
+/// person or place is advice, so that each can be revoked on its own.
 const INVITATION: &str = "Anyone who has this invitation can send you a request until you revoke \
-                          it. Make one for each person, and revoke it once they are your contact.";
+                          it, also someone it was passed on to. Make one for each person or \
+                          place, so that you can revoke it on its own; that leaves your card and \
+                          your other invitations working.";
 
 /// What invitations do while the identity takes no request: nothing, until
 /// that changes (`PROTOCOL.md` section 12).
 pub(crate) const INVITATIONS_NOBODY: &str = "Requests are set to Nobody: no request arrives, not \
                                              even through an invitation, until you change who \
-                                             can send you requests. Make an invitation for each \
-                                             person, and revoke it once they are your contact.";
+                                             can send you requests. Make one for each person or \
+                                             place, so that you can revoke it on its own.";
 
 /// What an invitation made or shown again does, under the request mode
 /// of its identity.
-const INVITATION_CARD: &str = "Give this invitation to one person. Anyone who has it can send \
-                               you a request until you revoke it.";
+const INVITATION_CARD: &str = "Anyone who has this invitation can send you a request until you \
+                               revoke it, also someone it was passed on to. Give it to one person \
+                               or place, so that you can revoke it on its own.";
 
 /// The same, while the identity takes no request.
-const INVITATION_CARD_NOBODY: &str = "Give this invitation to one person. Requests are set to \
-                                      Nobody: no request arrives, not even through an \
-                                      invitation, until you change who can send you requests.";
+const INVITATION_CARD_NOBODY: &str = "Requests are set to Nobody: no request arrives, not even \
+                                      through an invitation, until you change who can send you \
+                                      requests. Give it to one person or place, so that you can \
+                                      revoke it on its own.";
 
 /// How to check a fingerprint before accepting. The way to the settings
 /// is kept on one line.

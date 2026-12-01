@@ -1077,8 +1077,9 @@ fn the_own_card_says_who_can_send_a_request_through_it_under_each_request_mode()
                           Nobody: no request arrives, not even through this card, until you \
                           change who can send you requests. Someone who has your card can reach \
                           you once you have added their card too.";
-    const INVITATION: &str = "Give this invitation to one person. Anyone who has it can send you \
-                              a request until you revoke it.";
+    const INVITATION: &str = "Anyone who has this invitation can send you a request until you \
+                              revoke it, also someone it was passed on to. Give it to one person \
+                              or place, so that you can revoke it on its own.";
     let all = [TAKES, NOBODY, INVITATION];
     let card = |app: &mut App, dialog: Dialog| {
         app.model.open(dialog);
