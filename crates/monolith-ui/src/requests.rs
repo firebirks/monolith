@@ -9,7 +9,7 @@ use monolith_ui_kit::request_card::{RequestAction, RequestCard};
 use monolith_ui_kit::text::Text;
 use monolith_ui_kit::tor_status::TorStatus;
 use monolith_ui_kit::{icons, theme};
-use monolith_ui_model::{Dialog, RequestView, UiRequestId, present};
+use monolith_ui_model::{Dialog, RequestView, SHARED_CARD_LABEL, UiRequestId, present};
 
 use crate::app::App;
 use crate::common;
@@ -62,6 +62,7 @@ fn entry(request: &RequestView, label: Option<Option<&str>>) -> Entry {
     let title = "Someone wants to connect".to_owned();
     let introduction = present::prepare(&request.introduction, false).text;
     let mut caption = match label {
+        Some(Some(SHARED_CARD_LABEL)) => Line::said("Through your card."),
         Some(Some(label)) if !label.trim().is_empty() => Line::said("Through your invitation ")
             .name(present::prepare(label, false).text)
             .and("."),
@@ -256,12 +257,20 @@ mod tests {
     #[test]
     fn the_name_a_sender_chose_is_in_no_sentence_of_the_card() {
         for hostile in HOSTILE {
-            for label in [Some(Some("Climbing gym")), Some(None), None] {
+            for label in [
+                Some(Some("Climbing gym")),
+                Some(Some(SHARED_CARD_LABEL)),
+                Some(None),
+                None,
+            ] {
                 let shown = entry(&request(hostile, ""), label);
                 assert_eq!(shown.title, "Someone wants to connect");
-                // The caption says only what the runtime knows.
+                // The caption says only what the runtime knows; the
+                // invitation of the card shared as the identity's own is
+                // that card.
                 let caption = shown.caption.plain();
                 let expected = match label {
+                    Some(Some(SHARED_CARD_LABEL)) => "Through your card.",
                     Some(Some(_)) => "Through your invitation Climbing gym.",
                     Some(None) => "Through one of your invitations.",
                     None => NO_INVITATION,

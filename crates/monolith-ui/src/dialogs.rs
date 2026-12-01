@@ -61,9 +61,8 @@ const CARD_ERRORS: &[Failure] = &[Failure::InvalidCard, Failure::OwnCard, Failur
 /// What the card field of "Add contact" says under it. Written as two
 /// sentences, so that each can stand alone once the field tells a card
 /// from an invitation.
-const CARD_HELP: &str = "With their invitation, which is also what Share my card gives, your \
-                         request reaches them. With a card that is not an invitation, they must \
-                         add your card too.";
+const CARD_HELP: &str = "Their card or an invitation lets your request reach them. With a card \
+                         that carries no invitation, they must add your card too.";
 
 /// What sharing an own card does while the identity takes requests. The
 /// card carries the invitation labelled `SHARED_CARD_LABEL`, which admits
@@ -73,7 +72,8 @@ const OWN_CARD: &str = "Share this card with people you want to talk to. Anyone 
                         also from someone you gave it to, can send you a request, and you decide \
                         on each one. To stop new requests through it, revoke \"My card\" under \
                         Invitations in Settings\u{a0}>\u{a0}Identities. That changes neither \
-                        your identity nor your contacts.";
+                        your identity nor your contacts. For someone you may want to stop on \
+                        their own, make an invitation instead.";
 
 /// The same, while the identity takes no request: two people who add each
 /// other's cards still become contacts (`PROTOCOL.md` section 6.4).
@@ -391,6 +391,14 @@ fn revoke_text(app: &App, invitation: UiInvitationId) -> Prose {
         .and_then(|slice| slice.invitations.iter().find(|view| view.id == invitation))
         .and_then(|view| view.label.as_deref())
         .filter(|label| !label.trim().is_empty());
+    // The invitation of the card shared as the identity's own is named as
+    // that card, which every copy stops being.
+    if label == Some(SHARED_CARD_LABEL) {
+        return Prose::said(
+            "People who have your card can no longer send you requests with it, and Share my \
+             card then gives another. Contacts you already accepted are not affected.",
+        );
+    }
     let said = Prose::said("People who have ");
     let named = match label {
         Some(label) => said.and("the invitation ").name(label),
@@ -1056,7 +1064,7 @@ fn card_added(ctx: &Context, app: &mut App, contact: UiContactId) {
         Some(Dialog::AddContact { name, .. }) => name.trim().to_owned(),
         _ => String::new(),
     };
-    let said = Prose::said("This is their card, not an invitation. ");
+    let said = Prose::said("This card carries no invitation. ");
     let named = match app.model.contact(contact) {
         Some(view) => said.name(&present::contact_name(view)),
         None if !typed.is_empty() => said.name(&typed),
@@ -2388,5 +2396,10 @@ mod tests {
             text.starts_with("People who have the invitation Climbing gym can"),
             "{text}"
         );
+        // The invitation of the card shared as the identity's own is named
+        // as that card, and what follows its revocation is said.
+        let text = revoke_text(&app, UiInvitationId::new(identity(), 2)).plain();
+        assert!(text.starts_with("People who have your card can"), "{text}");
+        assert!(text.contains("Share my card then gives another"), "{text}");
     }
 }

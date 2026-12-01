@@ -994,11 +994,11 @@ fn a_passphrase_is_cut_at_the_longest_the_vault_takes() {
     assert_eq!(created, Some((256, 1024)));
 }
 
-/// What a contact added by a card, not an invitation, waits for.
-const CARD_ADDED: &str = "This is their card, not an invitation. Contact C7TQ must add your \
-                          card too before your messages can arrive.";
-const WAITING_CARD: &str = "You added their card, not an invitation. Contact C7TQ must add \
-                            your card too before your messages can arrive.";
+/// What a contact added by a card that carries no invitation waits for.
+const CARD_ADDED: &str = "This card carries no invitation. Contact C7TQ must add your card too \
+                          before your messages can arrive.";
+const WAITING_CARD: &str = "Their card carries no invitation. Contact C7TQ must add your card \
+                            too before your messages can arrive.";
 const WAITING_INVITATION: &str = "Your request goes out with your messages. Contact C7TQ should \
                                   see it through their invitation, with your fingerprint only, \
                                   and can read your messages after accepting. Tell them it is \
@@ -1072,7 +1072,8 @@ fn the_own_card_says_who_can_send_a_request_through_it_under_each_request_mode()
                          also from someone you gave it to, can send you a request, and you \
                          decide on each one. To stop new requests through it, revoke \"My \
                          card\" under Invitations in Settings\u{a0}>\u{a0}Identities. That \
-                         changes neither your identity nor your contacts.";
+                         changes neither your identity nor your contacts. For someone you may \
+                         want to stop on their own, make an invitation instead.";
     const NOBODY: &str = "Share this card with people you want to talk to. Requests are set to \
                           Nobody: no request arrives, not even through this card, until you \
                           change who can send you requests. Someone who has your card can reach \
@@ -1403,6 +1404,18 @@ fn the_shortcuts_of_the_window_wait_while_unblocking_is_asked() {
     assert!(!window.shows("Unblock this person?"));
     assert!(window.shows(DANA));
     assert!(window.app.model.take_commands().is_empty());
+}
+
+#[test]
+fn the_invitation_of_the_shared_card_is_listed_first_as_that_card() {
+    // Made after "Climbing gym" in the fixture, listed before it.
+    let window = Window::new("settings-identities", Vec2::new(1180.0, 2000.0));
+    assert!(window.shows("The card you share"));
+    assert!(window.rect_of_whole("My card").top() < window.rect_of_whole("Climbing gym").top());
+    assert!(
+        window.rect_of_whole("The card you share").top()
+            < window.rect_of_whole("Climbing gym").top()
+    );
 }
 
 #[test]

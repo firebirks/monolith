@@ -427,7 +427,7 @@ fn banners(ui: &mut Ui, app: &App, contact: UiContactId, pad: f32) -> Option<Ask
         notices.push((
             "waiting-card",
             Tone::Info,
-            Prose::said("You added their card, not an invitation. ")
+            Prose::said("Their card carries no invitation. ")
                 .name(&name)
                 .and(" must add your card too before your messages can arrive."),
             Some(("Show my card", Asked::Card)),

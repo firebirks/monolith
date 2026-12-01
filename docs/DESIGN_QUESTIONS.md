@@ -3528,10 +3528,13 @@ B-1 The card shared as one's own (decided by the owner on 2026-12-01).
     stays in memory (P4-12). The invitation takes one of the 16 places of
     the active set; with 16 others active, "Share my card" says that a
     limit is reached and revokes nothing. Accepting a request through it
-    offers no revocation, unlike other invitations. Cards already handed
-    out without a capability, and contacts made before, keep their rules:
-    a card without a capability still needs the other side to add the
-    user's card too, and the client says so.
+    offers no revocation, unlike other invitations. A card without a
+    capability, as the CLI gives, and contacts made before, keep their
+    rules: such a card still needs the other side to add the user's card
+    too, and the client says so ("This card carries no invitation.").
+    The client keeps the two apart in its words: the card is one, for
+    anyone, and revoking it stops every copy; an invitation is for one
+    person or place and is revoked on its own; neither is used up.
 
     The invitation is found by its label, so that no field of the vault
     changes: looking and making are one step under the lock of the active

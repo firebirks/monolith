@@ -25,7 +25,9 @@ use monolith_ui_kit::toggle::Toggle;
 use monolith_ui_kit::tor_status::TorStatus;
 use monolith_ui_kit::{Button, Icon, icons};
 use monolith_ui_model::present::identity_name;
-use monolith_ui_model::{Dialog, RequestMode, UiBlockedId, UiIdentityId, UiInvitationId};
+use monolith_ui_model::{
+    Dialog, RequestMode, SHARED_CARD_LABEL, UiBlockedId, UiIdentityId, UiInvitationId,
+};
 
 use crate::app::{App, Effect, SettingsPage, ThemeChoice, View};
 use crate::{common, dialogs};
@@ -465,14 +467,18 @@ fn identities(ui: &mut Ui, app: &mut App, theme: &Theme) {
                 seed: identity.fingerprint.clone(),
                 fingerprint: identity.full_fingerprint.clone(),
                 mode: slice.and_then(|slice| slice.request_mode),
+                // The invitation of the card shared as the identity's own
+                // first, then the others in the order they were made.
                 invitations: slice.map(|slice| {
-                    slice
+                    let mut list: Vec<(UiInvitationId, String)> = slice
                         .invitations
                         .iter()
                         .map(|invitation| {
                             (invitation.id, invitation.label.clone().unwrap_or_default())
                         })
-                        .collect()
+                        .collect();
+                    list.sort_by_key(|(_, label)| label != SHARED_CARD_LABEL);
+                    list
                 }),
                 blocked: slice.map_or_else(Vec::new, |slice| {
                     slice
@@ -635,8 +641,10 @@ fn identity_card(
             ui.spacing_mut().item_spacing.y = theme.space.xxs;
             let last = invitations.len().saturating_sub(1);
             for (position, (invitation, label)) in invitations.iter().enumerate() {
-                let out =
-                    InvitationRow::new(invitation, label, "Invitation", "Show", "Revoke").show(ui);
+                let shared = label == SHARED_CARD_LABEL;
+                let out = InvitationRow::new(invitation, label, "Invitation", "Show", "Revoke")
+                    .caption(if shared { "The card you share" } else { "" })
+                    .show(ui);
                 if out.show {
                     *action = Some(Action::Open(Dialog::ShowInvitation {
                         invitation: *invitation,

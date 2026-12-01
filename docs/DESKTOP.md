@@ -237,9 +237,9 @@ window switchers, screen recorders and other programs on the same desktop.
   (P6-6), which the conversation says while the contact waits. The runtime
   says whether the card the contact's record holds after the import is an
   invitation, and the contact keeps saying it (P6-20); for a contact that
-  accepted already, a card added changes nothing. After a card that is not
-  an invitation, as earlier builds and the CLI share, "Add contact" stays
-  open to say that the other side must
+  accepted already, a card added changes nothing. After a card that
+  carries no invitation, as the CLI shares, "Add contact" stays open to
+  say ("This card carries no invitation.") that the other side must
   add the user's card too before messages can arrive, with a button to the
   user's card; the conversation says the same, with the same button, until
   the contact accepts. After an invitation it says that the request goes
@@ -272,7 +272,8 @@ window switchers, screen recorders and other programs on the same desktop.
   admitted them (or that none came with the request), and the name and
   introduction the sender chose, in a box of their words, each under a
   label of the client and never inside a sentence of the client
-  (`DESIGN_QUESTIONS.md` P7-2); accepted (naming the contact), declined or
+  (`DESIGN_QUESTIONS.md` P7-2); one that came through "My card" says
+  "Through your card."; accepted (naming the contact), declined or
   blocked. Accepting
   a request that came through an invitation, while the identity takes
   requests, ends with a toast that says the invitation still admits
@@ -300,8 +301,12 @@ window switchers, screen recorders and other programs on the same desktop.
 - Invitations: made with a label only the user sees, shown as a card with
   its QR code, copied or saved, listed with "N of 16 active", revoked with
   or without the requests they admitted. "My card", once made, is one of
-  them; the list says that revoking it stops requests through every copy
-  of the card, and that "Share my card" then gives another.
+  them, listed first with "The card you share" under it; the list says
+  that revoking it stops requests through every copy of the card, and
+  that "Share my card" then gives another, and so does the confirmation
+  of its revocation. The card dialog and the READMEs use the same words
+  throughout: the card is one, for anyone; an invitation is for one person
+  or place and is revoked on its own; neither is used up.
 - Messages: Enter sends, Shift+Enter starts a new line; the composer knows
   the limit of `PROTOCOL.md` section 9; a conversation is read in pages of
   100, newest first, up to 2000 at a time (P6-9).
