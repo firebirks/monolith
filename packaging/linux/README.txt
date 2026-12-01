@@ -67,14 +67,25 @@ beta.
 Contacts
 --------
 
-There is no directory: you and your contact each save your card (the main
-screen, "Share my card") and give it to the other over a channel you both
-trust, then add the other's card with "Add contact". Anyone who can change
-a card on its way can put their own in its place: compare the fingerprint
-shown in the contact's details with the one your contact sees, over a
-channel you trust. Messages arrive only while Monolith is open on both
-sides; until then they wait, and Monolith tries again on its own. When you
-know your contact is back, "Try now" in the conversation tries at once.
+There is no directory. Save your card ("Share my card") and give it to
+the other person over a channel you both trust. They add it with "Add
+contact" and write to you: their contact request goes out with that first
+message, not before. You see it under Requests and accept, decline or
+block it; once you accept, messages go both ways. They do not need to send
+you their card. A card saved by an earlier version carries no invitation:
+then each of you adds the other's card.
+
+Anyone who gets your card, also from someone you gave it to, can send you
+a request. To stop that, revoke "My card" under Invitations in Settings >
+Identities; your identity and your contacts stay as they are, and "Share
+my card" then gives a new card.
+
+Anyone who can change a card on its way can put their own in its place:
+compare the fingerprint shown in the request, or in the contact's details,
+with the one your contact sees in Settings > Identities, over a channel
+you trust. Messages arrive only while Monolith is open on both sides;
+until then they wait, and Monolith tries again on its own. When you know
+your contact is back, "Try now" in the conversation tries at once.
 
 Your data
 ---------

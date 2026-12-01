@@ -3488,3 +3488,55 @@ disk that serves writes in order, a runner that names a failing doc-test
 and tells a bound reached under contention from a hang (BL54), and the
 423 faults of Phases 1 to 7 that did not run on this candidate, which the
 next full baseline runs again.
+
+## 16. Beta preparation
+
+Product changes toward a first beta, on branches made from
+`beta-preparation` (`BETA_PROGRESS.md`). No wire change, no change of
+the handshake, the cryptography, the limits or the vault format.
+
+### 16.1 Decisions
+
+B-1 The card shared as one's own (decided by the owner on 2026-12-01).
+    Before, "Share my card" gave the card without a capability, and under
+    the default mode, Invitations only, a request with it was dropped:
+    two people had to import each other's cards, and an invitation, which
+    was enough on its own, was a separate action few would find. Now the
+    card "Share my card" gives is that of an invitation of the identity
+    labelled "My card", made the first time and again after a revocation
+    (`DESKTOP.md` section 6). Whoever gets that card can ask; the user
+    accepts, declines or blocks as for any request (`PROTOCOL.md`
+    section 12). The default mode stays Invitations only.
+
+    Considered and not taken: telling testers to use "Invite" instead,
+    with no change of the client, which leaves the default action the one
+    that does not work; and Anyone with my card as the default for new
+    identities, which drops the default of `PROTOCOL.md` section 12 and
+    with it the revocation of a card published in one place (section
+    12.2).
+
+    What follows for security. The capability of "My card" is a bearer
+    value that travels with every copy of the card, wherever the user or
+    anyone else puts it; the protocol already assumes that a capability
+    in a card may become public (section 12.2), and the dialog of the
+    card says that anyone who gets it can ask. Revoking "My card" stops
+    new requests through every copy at once, and changes nothing of the
+    identity, the transport key, the Onion Service, the accepted contacts
+    or the other invitations (section 12.3); the next "Share my card"
+    makes a new capability. Requests through it are bounded by the quota
+    per capability, `MAX_PENDING_REQUESTS_PER_INVITATION`, and the queue
+    stays in memory (P4-12). The invitation takes one of the 16 places of
+    the active set; with 16 others active, "Share my card" says that a
+    limit is reached and revokes nothing. Accepting a request through it
+    offers no revocation, unlike other invitations. Cards already handed
+    out without a capability, and contacts made before, keep their rules:
+    a card without a capability still needs the other side to add the
+    user's card too, and the client says so.
+
+    The invitation is found by its label, so that no field of the vault
+    changes: looking and making are one step under the lock of the active
+    set. An invitation the user made with the label "My card" is taken as
+    that one; the two are the same kind of thing, and revoking it does
+    what the list says. A request still leaves with the first message,
+    because the runtime dials only when something is queued (P6-6); the
+    scheduler is not changed.

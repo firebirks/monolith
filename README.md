@@ -1,9 +1,10 @@
 # Monolith
 
 Monolith is an experimental peer-to-peer messenger designed for direct
-communication over Tor Onion Services. Two people who have exchanged contact
-cards talk to each other directly, each running an Onion Service. There is
-no server and no account.
+communication over Tor Onion Services. One person adds the other's contact
+card and sends a contact request; once the other accepts it, the two talk
+to each other directly, each running an Onion Service. There is no server
+and no account.
 
 Status: early development. The protocol core (encoding, contact cards,
 session state logic) and the session layer (the handshake and the
@@ -62,7 +63,9 @@ high-stakes or production use yet.
   connection, or against a compromised computer.
 - It cannot make a received file safe to open.
 - It does not hide whether you are online. Anyone who holds your contact
-  card can try to connect and so see whether your endpoint is reachable.
+  card can try to connect and so see whether your endpoint is reachable,
+  and can send you a contact request until you revoke the invitation it
+  carries.
 - It has no groups, calls, read receipts, typing indicators, link previews
   or offline delivery.
 - It is not compatible with TorChat or any other messenger.

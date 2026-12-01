@@ -217,7 +217,19 @@ window switchers, screen recorders and other programs on the same desktop.
   from the switcher, deleted from the settings after a confirmation that
   says what is removed. The card of the identity shown is one click away:
   "Share my card" in the switcher, the card button in the footer of the
-  list, and the empty state of an identity without contacts.
+  list, the empty state of an identity without contacts, and Settings >
+  Identities. That card is the card of an invitation of the identity
+  labelled "My card" (`SHARED_CARD_LABEL` in `monolith-ui-model`): the
+  first "Share my card" makes the invitation, a later one shows its card
+  again, and after a revocation the next one makes a new invitation with
+  a new capability. The invitation is found by its label, looked up and
+  made in one step (`LocalIdentity::labelled_invitation`), so no field of
+  the vault changes; an invitation the user made with that label is used
+  in the same way. When none has the label and 16 are active, the card is
+  not shown and the dialog says that a limit is reached. Someone who gets
+  the card, from the user or from anyone it was passed on to, can send a
+  request under Invitations only and Anyone with my card, without the
+  user adding their card first (`DESIGN_QUESTIONS.md` B-1).
 - Contacts: added by pasting a card or an invitation card, or reading one
   from a file (typed path or dropped on the window, at most 64 KiB, checked
   like pasted text). A request to a stranger leaves with the first message
@@ -225,7 +237,8 @@ window switchers, screen recorders and other programs on the same desktop.
   says whether the card the contact's record holds after the import is an
   invitation, and the contact keeps saying it (P6-20); for a contact that
   accepted already, a card added changes nothing. After a card that is not
-  an invitation, "Add contact" stays open to say that the other side must
+  an invitation, as earlier builds and the CLI share, "Add contact" stays
+  open to say that the other side must
   add the user's card too before messages can arrive, with a button to the
   user's card; the conversation says the same, with the same button, until
   the contact accepts. After an invitation it says that the request goes
@@ -242,13 +255,18 @@ window switchers, screen recorders and other programs on the same desktop.
   request goes out only with a message.
 - An identity without contacts offers to add one and to share its card;
   Invite is in the strip under the list.
-- The user's own card says what a card alone does under the request mode
-  of the identity: with Invitations only, someone who has only the card
-  can reach the user once the user has added their card too; with Anyone
-  with my card, anyone who has it can send a request; with Nobody, no
-  request arrives at all. Under Nobody, the invitations of the identity,
-  "New invitation" and the card of an invitation say that no request
-  arrives through an invitation either.
+- The user's own card says what it does under the request mode of the
+  identity: with Invitations only and with Anyone with my card, that
+  anyone who gets it, also from someone the user gave it to, can send a
+  request, that the user decides on each, and that revoking "My card"
+  under Invitations in Settings > Identities stops new requests through
+  it and changes neither the identity nor the contacts; with Nobody, that
+  no request arrives, not even through the card, and that someone who has
+  it can reach the user once the user has added their card too. The card
+  of "My card" shown again from the list of invitations says the same.
+  Under Nobody, the invitations of the identity, "New invitation" and the
+  card of an invitation say that no request arrives through an invitation
+  either.
 - Requests: listed with the sender's fingerprint, the invitation that
   admitted them (or that none came with the request), and the name and
   introduction the sender chose, in a box of their words, each under a
@@ -257,7 +275,8 @@ window switchers, screen recorders and other programs on the same desktop.
   blocked. Accepting
   a request that came through an invitation, while the identity takes
   requests, ends with a toast that says the invitation still admits
-  requests, with Revoke, which asks as revoking from the settings does.
+  requests, with Revoke, which asks as revoking from the settings does;
+  not for "My card", which is there for anyone.
   Declining asks first: nothing is sent, the sender's later requests are
   dropped (`PROTOCOL.md` section 12), and the client neither lists nor
   undoes a decline; adding the sender's card takes them off the declined
@@ -279,7 +298,9 @@ window switchers, screen recorders and other programs on the same desktop.
   says. A conversation that ended with the block stays ended.
 - Invitations: made with a label only the user sees, shown as a card with
   its QR code, copied or saved, listed with "N of 16 active", revoked with
-  or without the requests they admitted.
+  or without the requests they admitted. "My card", once made, is one of
+  them; the list says that revoking it stops requests through every copy
+  of the card, and that "Share my card" then makes a new one.
 - Messages: Enter sends, Shift+Enter starts a new line; the composer knows
   the limit of `PROTOCOL.md` section 9; a conversation is read in pages of
   100, newest first, up to 2000 at a time (P6-9).

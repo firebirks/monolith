@@ -13,11 +13,16 @@ only: nothing here has been audited.
 
 1. Start Monolith, create a profile with a passphrase, then an identity
    with Tor Browser connected. The bar says "Tor connected".
-2. "Share my card", save it, and send the file to the other tester. Add
-   theirs with "Add contact". Open the contact's details and compare the
-   fingerprint with the one they see, over your trusted channel.
-3. Send messages both ways. Each shows Delivered once the other side
-   stored it.
+2. One of you, A, uses "Share my card", saves it and sends the file to
+   B. B adds it with "Add contact" and writes a message: the contact
+   request goes out with that first message, not before. B does not send
+   a card back.
+3. A sees the request under Requests. Before accepting, A compares the
+   fingerprint in the request with the one B reads in Settings >
+   Identities, over your trusted channel; B compares the one in A's
+   contact details in the same way. A accepts; B's message arrives, and
+   from then on messages go both ways. Each shows Delivered once the
+   other side stored it.
 4. One of you closes Monolith; the other sends a message. It waits. Start
    Monolith again: the message arrives on its own; "Try now" in the
    sender's conversation makes it go at once.
@@ -27,6 +32,9 @@ only: nothing here has been audited.
    it again: within about a minute and a half the bar says "Tor connected"
    again and waiting messages go out.
 7. Optional: send a file (up to 256 MiB) and save it where you choose.
+8. Optional: A revokes "My card" under Invitations in Settings >
+   Identities. The contact with B stays and messages still go both ways;
+   "Share my card" now gives a different card.
 
 ## What to report
 
