@@ -193,6 +193,15 @@ impl Invitations {
             .map(|member| &member.capability)
     }
 
+    /// The first member whose label is `label`, durable or not, with the
+    /// generation that makes it durable.
+    pub(crate) fn labelled(&self, label: &DisplayName) -> Option<(InvitationId, u64)> {
+        self.members
+            .iter()
+            .find(|member| member.label.as_ref() == Some(label))
+            .map(|member| (member.id, member.durable_at))
+    }
+
     /// The members durable by `durable`, with their labels.
     pub(crate) fn list(&self, durable: u64) -> Vec<(InvitationId, Option<DisplayName>)> {
         self.members

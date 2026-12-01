@@ -1263,16 +1263,48 @@ impl LocalIdentity {
         &self,
         label: Option<DisplayName>,
     ) -> Result<(InvitationId, ContactCard), StoreError> {
+        self.invitation_with(label, false).await
+    }
+
+    /// The invitation labelled `label` and the card that carries it: the
+    /// first member of the active set with that label, or a new member
+    /// with it when there is none. Looking and adding are one step under
+    /// the lock of the set, so calls that overlap make one member. A
+    /// member found is handed out once it is durable, as a new one is.
+    /// Fails as [`Self::create_invitation`] does: with
+    /// [`StoreError::Full`] when no member has the label and the set is
+    /// full.
+    pub async fn labelled_invitation(
+        &self,
+        label: DisplayName,
+    ) -> Result<(InvitationId, ContactCard), StoreError> {
+        self.invitation_with(Some(label), true).await
+    }
+
+    async fn invitation_with(
+        &self,
+        label: Option<DisplayName>,
+        reuse: bool,
+    ) -> Result<(InvitationId, ContactCard), StoreError> {
         self.check_open()?;
         let capability = InvitationCapability::from_bytes(*random::<INVITATION_CAPABILITY_LEN>()?);
         // A card can be made for it: checked before anything changes.
         self.card_with(Some(capability.clone()))?;
         let (id, generation) = {
             let mut invitations = lock(&self.invitations);
-            let id = invitations.add(capability, label)?;
-            let generation = self.durability.bump();
-            invitations.stamp(id, generation);
-            (id, generation)
+            let found = label
+                .as_ref()
+                .filter(|_| reuse)
+                .and_then(|label| invitations.labelled(label));
+            match found {
+                Some(found) => found,
+                None => {
+                    let id = invitations.add(capability, label)?;
+                    let generation = self.durability.bump();
+                    invitations.stamp(id, generation);
+                    (id, generation)
+                }
+            }
         };
         self.commit(generation).await?;
         self.hook("invitation durable");

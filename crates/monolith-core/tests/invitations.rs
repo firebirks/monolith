@@ -623,3 +623,94 @@ fn what_arrived_counts_once() {
         assert!(bob.identity.requests().is_empty());
     });
 }
+
+#[test]
+fn a_labelled_invitation_is_made_once_and_found_again() {
+    // The invitation a user hands out as their card: one member of the
+    // active set, found again by its label, also after a restart, and made
+    // anew once it is revoked. Calls that overlap make one member. Other
+    // invitations and their cards are not touched, and a request through
+    // its card is considered under the default request mode.
+    run(async {
+        let network = MockNetwork::new();
+        let dir = MemoryDir::new();
+        let passphrase = Passphrase::new("invitations test").unwrap();
+        let installation =
+            Installation::create(Box::new(dir.clone()), &passphrase, KdfParams::FLOOR).unwrap();
+        let mut bob = node_in(installation, &network, 2, 2, 1).await;
+        let label = DisplayName::new("My card").unwrap();
+        let (dana, dana_card) = bob
+            .identity
+            .create_invitation(Some(DisplayName::new("For Dana").unwrap()))
+            .await
+            .unwrap();
+
+        dir.hold_writes();
+        let released = Released(&dir);
+        let (first, second) = (bob.identity.clone(), bob.identity.clone());
+        let (one, two) = (label.clone(), label.clone());
+        let first = tokio::spawn(async move { first.labelled_invitation(one).await });
+        let second = tokio::spawn(async move { second.labelled_invitation(two).await });
+        held(&dir).await;
+        drop(released);
+        let (id, card) = first.await.unwrap().unwrap();
+        let (other, other_card) = second.await.unwrap().unwrap();
+        assert_eq!(id, other);
+        assert_eq!(card, other_card);
+        assert!(card.invitation().is_some());
+        assert_ne!(card.invitation(), dana_card.invitation());
+        assert_eq!(bob.identity.invitations().len(), 2);
+        assert_eq!(
+            bob.identity
+                .labelled_invitation(label.clone())
+                .await
+                .unwrap(),
+            (id, card.clone())
+        );
+
+        assert_eq!(
+            ask(&node(&network, 1).await, &mut bob, &card).await,
+            closed(Some(Ok(())))
+        );
+        assert_eq!(bob.identity.requests()[0].admitted_by, Some(id));
+
+        // After a restart: the same capability, under the same label.
+        let (reopened, _) =
+            Installation::open(Box::new(dir.restart(CrashOutcome::ALL[0])), &passphrase).unwrap();
+        let again = reopened.identities()[0].clone();
+        let (_, found) = again.labelled_invitation(label.clone()).await.unwrap();
+        assert_eq!(found.invitation(), card.invitation());
+        assert_eq!(again.invitations().len(), 2);
+
+        // Revoked: the next one is new, and the other invitation stays.
+        bob.identity.revoke_invitation(id).await.unwrap();
+        let (renewed, renewed_card) = bob.identity.labelled_invitation(label).await.unwrap();
+        assert_ne!(renewed, id);
+        assert_ne!(renewed_card.invitation(), card.invitation());
+        assert_eq!(
+            bob.identity.invitation_card(dana).unwrap().invitation(),
+            dana_card.invitation()
+        );
+        assert_eq!(bob.identity.invitations().len(), 2);
+    });
+}
+
+#[test]
+fn a_labelled_invitation_is_not_made_in_a_full_set() {
+    // No member has the label and the set is full: nothing is revoked to
+    // make room, as for any new invitation.
+    run(async {
+        let network = MockNetwork::new();
+        let bob = node(&network, 2).await;
+        for _ in 0..MAX_ACTIVE_INVITATIONS {
+            bob.identity.create_invitation(None).await.unwrap();
+        }
+        assert_eq!(
+            bob.identity
+                .labelled_invitation(DisplayName::new("My card").unwrap())
+                .await,
+            Err(StoreError::Full)
+        );
+        assert_eq!(bob.identity.invitations().len(), MAX_ACTIVE_INVITATIONS);
+    });
+}

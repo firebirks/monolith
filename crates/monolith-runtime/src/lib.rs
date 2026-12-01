@@ -385,6 +385,16 @@ impl<B: TorBackend + 'static> Messenger<B> {
         self.runtime.create_invitation(identity, label).await
     }
 
+    /// The invitation labelled `label`, made if none has that label.
+    /// Returns it with its card in text form.
+    pub async fn labelled_invitation(
+        &self,
+        identity: &IdentityId,
+        label: &str,
+    ) -> Result<(InvitationRef, String), CommandError> {
+        self.runtime.labelled_invitation(identity, label).await
+    }
+
     /// The card of an invitation again, in text form.
     pub fn invitation_card(&self, invitation: &InvitationRef) -> Result<String, CommandError> {
         self.runtime.invitation_card(invitation)

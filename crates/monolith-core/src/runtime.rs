@@ -2214,6 +2214,36 @@ impl<B: TorBackend + 'static> Runtime<B> {
             .unwrap_or(Err(CommandError::ShuttingDown))
     }
 
+    /// The invitation of `identity` labelled `label`, made with that label
+    /// if none has it, with the card that carries it in its text form: one
+    /// invitation that the user hands out as their card, to anyone, until
+    /// they revoke it; after that a new one is made. Fails with
+    /// [`CommandError::Full`] when it has to be made and the active set is
+    /// full; nothing is revoked to make room.
+    pub async fn labelled_invitation(
+        &self,
+        identity: &IdentityId,
+        label: &str,
+    ) -> Result<(InvitationRef, String), CommandError> {
+        let held = self.held(identity)?;
+        let label = DisplayName::new(label).map_err(|_| CommandError::InvalidText)?;
+        let identity = *identity;
+        self.inner
+            .detached(async move {
+                let (invitation, card) = held
+                    .identity
+                    .labelled_invitation(label)
+                    .await
+                    .map_err(invitation_error)?;
+                Ok((
+                    InvitationRef::new(identity, invitation.parts()),
+                    card.to_text(),
+                ))
+            })
+            .await
+            .unwrap_or(Err(CommandError::ShuttingDown))
+    }
+
     /// The card of the invitation `invitation` again, in its text form.
     pub fn invitation_card(&self, invitation: &InvitationRef) -> Result<String, CommandError> {
         let held = self.held(&invitation.identity)?;
