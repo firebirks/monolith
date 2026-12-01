@@ -18,9 +18,9 @@ use monolith_ui_model::model::UNBLOCKED;
 use monolith_ui_model::{
     BlockedView, Command, CommandId, ContactView, ConversationView, Deferral, Dialog, Failure,
     IdentitySnapshot, IdentityView, InvitationView, MessageView, Model, NoticeKind, Outcome, Phase,
-    ProfileOnDisk, RequestMode, RequestView, RuntimeEvent, Selection, Service, Span, Status,
-    UiBlockedId, UiContactId, UiIdentityId, UiInvitationId, UiMessageId, UiRequestId, Update,
-    Waiting, present,
+    ProfileOnDisk, RequestMode, RequestView, RuntimeEvent, SHARED_CARD_LABEL, Selection, Service,
+    Span, Status, UiBlockedId, UiContactId, UiIdentityId, UiInvitationId, UiMessageId, UiRequestId,
+    Update, Waiting, present,
 };
 use zeroize::Zeroizing;
 
@@ -2052,6 +2052,12 @@ fn a_message_being_queued_or_queued_before_a_read_counts_as_undelivered() {
 /// Identity A shown with one request, which came through an invitation
 /// labelled "Gym", under `mode`.
 fn with_invited_request(mode: RequestMode) -> (Model, UiRequestId, UiInvitationId) {
+    with_request_through("Gym", mode)
+}
+
+/// Identity A shown with one request, which came through an invitation
+/// labelled `label`, under `mode`.
+fn with_request_through(label: &str, mode: RequestMode) -> (Model, UiRequestId, UiInvitationId) {
     let mut model = ready();
     model.select_identity(identity(1));
     let request = UiRequestId::new(identity(1), 1);
@@ -2070,7 +2076,7 @@ fn with_invited_request(mode: RequestMode) -> (Model, UiRequestId, UiInvitationI
             }];
             snap.invitations = vec![InvitationView {
                 id: invitation,
-                label: Some("Gym".to_owned()),
+                label: Some(label.to_owned()),
             }];
             snap.request_mode = mode;
             Some(Outcome::Identity(Box::new(snap)))
@@ -2120,4 +2126,14 @@ fn accepting_a_request_that_came_through_an_invitation_offers_to_revoke_it() {
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].revoke, None);
     assert_eq!(notices[0].text.plain(), "Request accepted.");
+    // The invitation of the card shared as the identity's own is there for
+    // anyone: an acceptance is no reason to revoke it.
+    for mode in [RequestMode::Invitation, RequestMode::Open] {
+        let (mut model, request, _) = with_request_through(SHARED_CARD_LABEL, mode);
+        accept(&mut model, request);
+        let notices = model.take_notices();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].revoke, None);
+        assert_eq!(notices[0].text.plain(), "Request accepted.");
+    }
 }

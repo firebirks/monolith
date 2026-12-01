@@ -35,7 +35,9 @@ use crate::ids::{
 };
 use crate::present::{self, Prepared};
 use crate::prose::Prose;
-use crate::protocol::{Command, CommandId, IdentitySnapshot, Outcome, ProfileOnDisk, Update};
+use crate::protocol::{
+    Command, CommandId, IdentitySnapshot, Outcome, ProfileOnDisk, SHARED_CARD_LABEL, Update,
+};
 
 /// How many messages a conversation reads at a time.
 pub const PAGE: usize = 100;
@@ -2695,7 +2697,8 @@ impl Model {
     /// What is said once `request` is accepted: if it came through an
     /// invitation that is active while the identity takes requests, that
     /// invitation, which keeps admitting requests until it is revoked, and
-    /// a sentence that says so.
+    /// a sentence that says so. Not for the invitation of the card shared
+    /// as the identity's own, which is there for anyone.
     fn accepted_through(&self, request: UiRequestId) -> Option<(UiInvitationId, Prose)> {
         let slice = self.slices.get(&request.identity())?;
         if slice.request_mode == Some(RequestMode::Closed) {
@@ -2713,6 +2716,9 @@ impl Model {
             .label
             .as_deref()
             .filter(|label| !label.trim().is_empty());
+        if label == Some(SHARED_CARD_LABEL) {
+            return None;
+        }
         let said = Prose::said("Request accepted. Others who have ");
         let named = match label {
             Some(label) => said.and("your invitation ").name(label),
