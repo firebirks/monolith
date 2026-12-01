@@ -96,9 +96,10 @@ client's commands and events drive that runtime over Tor.
     until Tor, asked through the control port with SAFECOOKIE, lists the
     SOCKS endpoint (`GETINFO net/listeners/socks`). Each checks Tor as the
     Tor details dialog does, until the check says Tor works, which needs
-    that listing, and makes an identity. B makes an invitation and saves
-    its card as "Save card" does; A adds it as a file dropped on "Add
-    contact" and writes; B sees A's request, accepts it and answers. Each
+    that listing, and makes an identity. B saves the card "Share my card"
+    shows, which carries an invitation, as "Save card" does; A adds it as
+    a file dropped on "Add contact" and writes, and never hands its own
+    card to B; B sees A's request, accepts it and answers. Each
     shows its own message Delivered and the other's Received, says so in
     a file, waits for the other's, and closes; the runtime stops. Every
     wait is bounded (15 minutes; 2 for the Tor check to say Tor works),

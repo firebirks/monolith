@@ -1,9 +1,10 @@
 //! A smoke test of the desktop client over Tor: two clients, A and B, each
 //! with a profile on disk, driven through their window code (the screens,
-//! the UI model, the bridge, the runtime and the file thread). B makes an
-//! invitation and saves its card; A adds it from the file and writes; B
-//! sees A's request and accepts it; B answers; each message is shown
-//! Delivered to its sender and Received by the other; both close. The
+//! the UI model, the bridge, the runtime and the file thread). B saves the
+//! card "Share my card" shows, which carries an invitation; A adds it from
+//! the file and writes, and never hands its own card to B; B sees A's
+//! request and accepts it; B answers; each message is shown Delivered to
+//! its sender and Received by the other; both close. The
 //! protocol itself is proved by the runtime tests of Phase 5; this shows
 //! that the window drives that runtime.
 //!
@@ -13,7 +14,7 @@
 //!     tor_smoke a|b SHARED DATA --socks ENDPOINT --control ENDPOINT --cookie-file PATH
 //!
 //! SHARED is a folder both see, empty at the start, through which B hands
-//! its invitation card to A and each says when it is done; DATA is the
+//! its card to A and each says when it is done; DATA is the
 //! client's data directory. The Tor configuration is the one the desktop
 //! makes of these settings, so a dial waits until Tor lists the SOCKS
 //! endpoint. Without arguments, both clients run in this process on the
@@ -62,8 +63,8 @@ const MEMORY_PATIENCE: Duration = Duration::from_secs(240);
 /// circuit when the clients start.
 const TOR_CHECK_PATIENCE: Duration = Duration::from_secs(120);
 
-/// The file through which B hands its invitation card to A.
-const INVITATION: &str = "b-invitation.txt";
+/// The file through which B hands its card to A.
+const CARD: &str = "b-card.txt";
 
 const FROM_A: &str = "Hello B, this is A.";
 const FROM_B: &str = "Hello A, this is B.";
@@ -164,28 +165,25 @@ fn run<B: TorBackend + 'static>(
     println!("{name}: passed in {:.0} s", begun.elapsed().as_secs_f64());
 }
 
-/// A adds B's invitation card from its file, writes, and waits for its
-/// message to be delivered and for B's answer.
+/// A adds B's card from its file, writes, and waits for its message to
+/// be delivered and for B's answer.
 fn a(client: &mut Client, shared: &Path) {
-    let file = shared.join(INVITATION);
-    client.until_some("B's invitation card is there", |_| {
-        file.exists().then_some(())
-    });
+    let file = shared.join(CARD);
+    client.until_some("B's card is there", |_| file.exists().then_some(()));
     let b = client.add_contact_from_file(&file, "B");
     client.send(b, FROM_A);
     client.wait_status(b, FROM_A, Status::Delivered);
     client.wait_status(b, FROM_B, Status::Received);
 }
 
-/// B makes an invitation, saves its card for A, accepts A's request,
+/// B saves the card it shares as its own for A, accepts A's request,
 /// answers, and waits for A's message and for its answer to be delivered.
 fn b(client: &mut Client, shared: &Path) {
-    let card = client.create_invitation("For A");
-    let saved = client.save_invitation(&card);
-    client.model().close();
+    let card = client.own_card();
+    let saved = client.save_card(&card, "monolith-card.txt");
     // Handed over whole: A never reads a card half written.
-    std::fs::rename(&saved, shared.join(INVITATION)).expect("hand the card over");
-    println!("b: the invitation card is saved and handed over");
+    std::fs::rename(&saved, shared.join(CARD)).expect("hand the card over");
+    println!("b: its card is saved and handed over");
     let request = client.wait_request();
     let a = client.accept_request(request, "A");
     client.send(a, FROM_B);

@@ -37,7 +37,8 @@
 # (screens, UI model, bridge, runtime), each over its Tor with the
 # configuration the desktop makes of its settings, under which a dial waits
 # until Tor, asked through the control port, lists the SOCKS endpoint. B
-# saves an invitation card, A adds it from the file and writes, B accepts
+# saves the card "Share my card" shows, which carries an invitation, A adds
+# it from the file and writes without handing its own card to B, B accepts
 # A's request and answers; each shows its message delivered and the
 # other's received, and both close.
 #
@@ -904,7 +905,7 @@ echo "ok   $traces node runs checked"
 
 # --- Phase 6: the desktop client --------------------------------------------
 
-echo "21. Two desktop clients driven through their window code: an invitation, a request, a message each way."
+echo "21. Two desktop clients driven through their window code: a shared card, a request, a message each way."
 # Each client hands what the other needs through files in this folder.
 mkdir "$work/desktop"
 status=0

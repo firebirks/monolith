@@ -386,12 +386,45 @@ impl Client {
         card.to_string()
     }
 
+    /// The card "Share my card" shows for the identity shown: that of the
+    /// invitation it shares as its own, made the first time.
+    pub fn own_card(&mut self) -> String {
+        let identity = self.current();
+        self.model().open(Dialog::OwnCard {
+            identity,
+            card: None,
+            busy: None,
+            error: None,
+        });
+        let card = self.until_some("the own card is shown", |client| {
+            match client.app.model.dialog() {
+                Some(Dialog::OwnCard {
+                    card: Some(card), ..
+                }) => Some(card.to_string()),
+                Some(Dialog::OwnCard {
+                    error: Some(error), ..
+                }) => {
+                    panic!("{}: the own card failed: {error:?}", client.name)
+                }
+                _ => None,
+            }
+        });
+        self.model().close();
+        card
+    }
+
     /// Saves `card` as the "Save card" button of an invitation's dialog
     /// asks, and returns the file it was saved to.
     pub fn save_invitation(&mut self, card: &str) -> PathBuf {
+        self.save_card(card, "monolith-invitation.txt")
+    }
+
+    /// Saves `card` under the file name `name`, as the "Save card" button
+    /// of a card dialog asks, and returns the file it was saved to.
+    pub fn save_card(&mut self, card: &str, name: &str) -> PathBuf {
         let before = self.saved.len();
         self.effect(Effect::SaveCard {
-            name: "monolith-invitation.txt".to_owned(),
+            name: name.to_owned(),
             contents: Zeroizing::new(card.to_owned()),
         });
         self.until_some("the card is saved", |client| {
