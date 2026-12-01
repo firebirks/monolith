@@ -78,7 +78,7 @@ then each of you adds the other's card.
 Anyone who gets your card, also from someone you gave it to, can send you
 a request. To stop that, revoke "My card" under Invitations in Settings >
 Identities; your identity and your contacts stay as they are, and "Share
-my card" then gives a new card.
+my card" then gives a different card.
 
 Anyone who can change a card on its way can put their own in its place:
 compare the fingerprint shown in the request, or in the contact's details,

@@ -714,3 +714,63 @@ fn a_labelled_invitation_is_not_made_in_a_full_set() {
         assert_eq!(bob.identity.invitations().len(), MAX_ACTIVE_INVITATIONS);
     });
 }
+
+#[test]
+fn an_invitation_the_user_labelled_my_card_is_the_one_taken() {
+    // A profile may hold invitations the user made with the label before
+    // the card shared as one's own was an invitation. The first of them is
+    // taken, with its capability, its quota and its revocation; once none
+    // is left, a new one is made.
+    run(async {
+        let network = MockNetwork::new();
+        let mut bob = node(&network, 2).await;
+        let label = DisplayName::new("My card").unwrap();
+        let (first, first_card) = bob
+            .identity
+            .create_invitation(Some(label.clone()))
+            .await
+            .unwrap();
+        let (second, second_card) = bob
+            .identity
+            .create_invitation(Some(label.clone()))
+            .await
+            .unwrap();
+        let (taken, card) = bob
+            .identity
+            .labelled_invitation(label.clone())
+            .await
+            .unwrap();
+        assert_eq!(taken, first);
+        assert_eq!(card.invitation(), first_card.invitation());
+        assert_eq!(bob.identity.invitations().len(), 2);
+
+        // A request through it counts against that invitation.
+        assert_eq!(
+            ask(&node(&network, 1).await, &mut bob, &card).await,
+            closed(Some(Ok(())))
+        );
+        assert_eq!(bob.identity.requests()[0].admitted_by, Some(first));
+
+        // Revoked: its cards admit nothing more, and the other one is
+        // taken; once that is revoked too, a new one is made.
+        bob.identity.revoke_invitation(first).await.unwrap();
+        assert_eq!(
+            ask(&node(&network, 3).await, &mut bob, &first_card).await,
+            closed(Some(Err(Dropped::Capability)))
+        );
+        let (taken, card) = bob
+            .identity
+            .labelled_invitation(label.clone())
+            .await
+            .unwrap();
+        assert_eq!(taken, second);
+        assert_eq!(card.invitation(), second_card.invitation());
+        bob.identity.revoke_invitation(second).await.unwrap();
+        let (made, card) = bob.identity.labelled_invitation(label).await.unwrap();
+        assert_ne!(made, first);
+        assert_ne!(made, second);
+        assert_ne!(card.invitation(), first_card.invitation());
+        assert_ne!(card.invitation(), second_card.invitation());
+        assert_eq!(bob.identity.invitations().len(), 1);
+    });
+}

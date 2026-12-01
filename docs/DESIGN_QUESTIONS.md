@@ -3536,7 +3536,10 @@ B-1 The card shared as one's own (decided by the owner on 2026-12-01).
     The invitation is found by its label, so that no field of the vault
     changes: looking and making are one step under the lock of the active
     set. An invitation the user made with the label "My card" is taken as
-    that one; the two are the same kind of thing, and revoking it does
-    what the list says. A request still leaves with the first message,
+    that one, with its capability, its quota and its revocation; the two
+    are the same kind of thing. If the user made several, the oldest is
+    taken, and after it is revoked the next; a new one is made only when
+    none is left, and the list shows each of them. A request still leaves
+    with the first message,
     because the runtime dials only when something is queued (P6-6); the
     scheduler is not changed.

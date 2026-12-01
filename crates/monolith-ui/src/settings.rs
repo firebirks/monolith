@@ -621,7 +621,7 @@ fn identity_card(
     } else {
         "Anyone who has one of your invitations can send you a request until you revoke it. \
          \"My card\" is the one in the card you share: revoking it stops requests through \
-         every copy of that card, and Share my card then makes a new one."
+         every copy of that card, and Share my card then gives another."
     };
     caption(ui, theme, invitations_do);
     let Some(invitations) = &card.invitations else {

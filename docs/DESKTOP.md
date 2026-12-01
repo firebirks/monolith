@@ -225,8 +225,9 @@ window switchers, screen recorders and other programs on the same desktop.
   a new capability. The invitation is found by its label, looked up and
   made in one step (`LocalIdentity::labelled_invitation`), so no field of
   the vault changes; an invitation the user made with that label is used
-  in the same way. When none has the label and 16 are active, the card is
-  not shown and the dialog says that a limit is reached. Someone who gets
+  in the same way, the oldest first if several have it, and a new one is
+  made only when none is left. When none has the label and 16 are active,
+  the card is not shown and the dialog says that a limit is reached. Someone who gets
   the card, from the user or from anyone it was passed on to, can send a
   request under Invitations only and Anyone with my card, without the
   user adding their card first (`DESIGN_QUESTIONS.md` B-1).
@@ -300,7 +301,7 @@ window switchers, screen recorders and other programs on the same desktop.
   its QR code, copied or saved, listed with "N of 16 active", revoked with
   or without the requests they admitted. "My card", once made, is one of
   them; the list says that revoking it stops requests through every copy
-  of the card, and that "Share my card" then makes a new one.
+  of the card, and that "Share my card" then gives another.
 - Messages: Enter sends, Shift+Enter starts a new line; the composer knows
   the limit of `PROTOCOL.md` section 9; a conversation is read in pages of
   100, newest first, up to 2000 at a time (P6-9).
