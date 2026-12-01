@@ -90,11 +90,10 @@ the identities, and the client and the READMEs say so.
   within the request mode of the identity (Invitations only by default;
   Nobody takes none) and the limits of `PROTOCOL.md` section 12: at most
   8 requests waiting through one invitation, 32 in all.
-- A card saved with 0.1.0-beta.1 carries no invitation: someone who has
-  only that card still needs the other side to add theirs too.
-- No change of the protocol, the cryptography or the storage format: a
-  profile of 0.1.0-beta.1 opens as it was, and the two versions talk to
-  each other.
+- An invitation ("Invite") works like the card, on its own: given to one
+  person or one place, it can be revoked without touching the card or the
+  other invitations. Either can be passed on; neither is used up.
+- No change of the protocol, the cryptography or the storage format.
 
 ## Known limits of the beta
 

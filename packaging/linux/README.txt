@@ -72,8 +72,11 @@ the other person over a channel you both trust. They add it with "Add
 contact" and write to you: their contact request goes out with that first
 message, not before. You see it under Requests and accept, decline or
 block it; once you accept, messages go both ways. They do not need to send
-you their card. A card saved by an earlier version carries no invitation:
-then each of you adds the other's card.
+you their card.
+
+For someone you may want to stop on their own, use "Invite" instead: an
+invitation works like your card, and revoking it leaves your card and your
+other invitations working.
 
 Anyone who gets your card, also from someone you gave it to, can send you
 a request. To stop that, revoke "My card" under Invitations in Settings >
