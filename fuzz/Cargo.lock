@@ -352,7 +352,7 @@ dependencies = [
 
 [[package]]
 name = "monolith-core"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "getrandom 0.3.4",
  "monolith-identity",
@@ -382,7 +382,7 @@ dependencies = [
 
 [[package]]
 name = "monolith-identity"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "ed25519-dalek",
  "sha2",
@@ -391,7 +391,7 @@ dependencies = [
 
 [[package]]
 name = "monolith-protocol"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "monolith-identity",
  "subtle",
@@ -400,7 +400,7 @@ dependencies = [
 
 [[package]]
 name = "monolith-session"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "chacha20poly1305",
  "getrandom 0.3.4",
@@ -414,7 +414,7 @@ dependencies = [
 
 [[package]]
 name = "monolith-storage"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "argon2",
  "chacha20poly1305",
@@ -430,7 +430,7 @@ dependencies = [
 
 [[package]]
 name = "monolith-tor"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "getrandom 0.3.4",
  "hmac",
@@ -444,7 +444,7 @@ dependencies = [
 
 [[package]]
 name = "monolith-ui-model"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "unicode-segmentation",
  "zeroize",

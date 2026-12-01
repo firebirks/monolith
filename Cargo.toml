@@ -20,7 +20,7 @@ members = [
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 edition = "2024"
 # Minimum supported Rust version. 1.85.1 is the rustc in Debian 13, the base
 # of the Tails and Whonix releases we target. This is not the developer
