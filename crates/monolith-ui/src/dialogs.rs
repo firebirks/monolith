@@ -38,8 +38,8 @@ use monolith_ui_kit::toast::Kind;
 use monolith_ui_kit::toggle::Toggle;
 use monolith_ui_kit::tor_status::TorStatus;
 use monolith_ui_model::{
-    Dialog, Failure, Prose, RequestMode, TorCheck, TorIndicator, UiContactId, UiIdentityId,
-    UiInvitationId, UiRequestId, Waiting, present,
+    Dialog, Failure, Prose, RequestMode, SHARED_CARD_LABEL, TorCheck, TorIndicator, UiContactId,
+    UiIdentityId, UiInvitationId, UiRequestId, Waiting, present,
 };
 use zeroize::Zeroizing;
 
@@ -61,26 +61,26 @@ const CARD_ERRORS: &[Failure] = &[Failure::InvalidCard, Failure::OwnCard, Failur
 /// What the card field of "Add contact" says under it. Written as two
 /// sentences, so that each can stand alone once the field tells a card
 /// from an invitation.
-const CARD_HELP: &str = "With their invitation, your request reaches them. With their card only, \
-                         they must add your card too.";
+const CARD_HELP: &str = "With their invitation, which is also what Share my card gives, your \
+                         request reaches them. With a card that is not an invitation, they must \
+                         add your card too.";
 
-/// What sharing an own card does, under the default request mode
-/// (`PROTOCOL.md` section 12).
-const OWN_CARD: &str = "Share this card with people you want to talk to. It contains no secret. \
-                        Someone who has only your card can reach you once you have added their \
-                        card too. To let someone reach you first, give them an invitation \
-                        instead.";
-
-/// The same, while the identity takes requests from anyone.
-const OWN_CARD_OPEN: &str = "Share this card with people you want to talk to. It contains no \
-                             secret. Anyone who has it can send you a request.";
+/// What sharing an own card does while the identity takes requests. The
+/// card carries the invitation labelled `SHARED_CARD_LABEL`, which admits
+/// a request from whoever holds a copy, however it reached them, until it
+/// is revoked (`PROTOCOL.md` sections 12.2 and 12.3).
+const OWN_CARD: &str = "Share this card with people you want to talk to. Anyone who gets it, \
+                        also from someone you gave it to, can send you a request, and you decide \
+                        on each one. To stop new requests through it, revoke \"My card\" under \
+                        Invitations in Settings\u{a0}>\u{a0}Identities. That changes neither \
+                        your identity nor your contacts.";
 
 /// The same, while the identity takes no request: two people who add each
 /// other's cards still become contacts (`PROTOCOL.md` section 6.4).
-const OWN_CARD_NOBODY: &str = "Share this card with people you want to talk to. It contains no \
-                               secret. Requests are set to Nobody, so no request arrives at all. \
-                               Someone who has your card can reach you once you have added their \
-                               card too.";
+const OWN_CARD_NOBODY: &str = "Share this card with people you want to talk to. Requests are set \
+                               to Nobody: no request arrives, not even through this card, until \
+                               you change who can send you requests. Someone who has your card \
+                               can reach you once you have added their card too.";
 
 /// A QR code is shown, never scanned (`DESIGN_QUESTIONS.md` P6-11).
 const NO_SCAN: &str = "Monolith cannot scan QR codes; send the text.";
@@ -1148,6 +1148,16 @@ fn card_dialog(ctx: &Context, app: &mut App, title: &str) {
         _ => None,
     };
     let invitation = own.is_none();
+    // The invitation of the card shared as the identity's own, shown again
+    // from the list, says what that card says.
+    let shared = match app.model.dialog() {
+        Some(Dialog::ShowInvitation { invitation, .. }) => app
+            .model
+            .slice(invitation.identity())
+            .and_then(|slice| slice.invitations.iter().find(|view| view.id == *invitation))
+            .is_some_and(|view| view.label.as_deref() == Some(SHARED_CARD_LABEL)),
+        _ => false,
+    };
     let mode = own.and_then(|identity| app.model.slice(identity)?.request_mode);
     // An invitation does nothing while its identity takes no request.
     let inviting = match app.model.dialog() {
@@ -1177,16 +1187,14 @@ fn card_dialog(ctx: &Context, app: &mut App, title: &str) {
     let (text, busy, error) = card_state(app.model.dialog());
     sync_qr(&mut app.qr, text);
     let matrix = app.qr.as_ref().map(|shown| &shown.matrix);
-    let sentence = if invitation && refusing {
-        INVITATION_CARD_NOBODY
-    } else if invitation {
-        INVITATION_CARD
-    } else {
-        match mode {
-            Some(RequestMode::Open) => OWN_CARD_OPEN,
-            Some(RequestMode::Closed) => OWN_CARD_NOBODY,
-            Some(RequestMode::Invitation) | None => OWN_CARD,
-        }
+    let sentence = match (
+        invitation && !shared,
+        refusing || mode == Some(RequestMode::Closed),
+    ) {
+        (true, true) => INVITATION_CARD_NOBODY,
+        (true, false) => INVITATION_CARD,
+        (false, true) => OWN_CARD_NOBODY,
+        (false, false) => OWN_CARD,
     };
     let qr_label = if invitation {
         "QR code of the invitation"

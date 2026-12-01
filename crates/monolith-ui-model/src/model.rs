@@ -684,7 +684,8 @@ pub enum Dialog {
         /// too. The card typed is wiped by then.
         added: Option<UiContactId>,
     },
-    /// The card of an identity, to share.
+    /// The card an identity shares as its own: that of its invitation
+    /// labelled `SHARED_CARD_LABEL`, made the first time.
     OwnCard {
         /// The identity.
         identity: UiIdentityId,

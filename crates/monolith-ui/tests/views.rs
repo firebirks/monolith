@@ -1065,40 +1065,63 @@ fn a_card_added_says_what_the_other_side_has_to_do_and_offers_the_own_card() {
 }
 
 #[test]
-fn the_own_card_says_what_a_card_alone_can_do_under_each_request_mode() {
-    const INVITATIONS: &str = "Share this card with people you want to talk to. It contains no \
-                               secret. Someone who has only your card can reach you once you \
-                               have added their card too. To let someone reach you first, give \
-                               them an invitation instead.";
-    const ANYONE: &str = "Share this card with people you want to talk to. It contains no \
-                          secret. Anyone who has it can send you a request.";
-    const NOBODY: &str = "Share this card with people you want to talk to. It contains no \
-                          secret. Requests are set to Nobody, so no request arrives at all. \
-                          Someone who has your card can reach you once you have added their \
-                          card too.";
-    let all = [INVITATIONS, ANYONE, NOBODY];
-    for (name, said) in [
-        ("conversation", INVITATIONS),
-        ("own-card-open", ANYONE),
-        ("settings-nobody", NOBODY),
+fn the_own_card_says_who_can_send_a_request_through_it_under_each_request_mode() {
+    // The card shared as the identity's own carries an invitation: under
+    // Invitations only and Anyone with my card, whoever gets a copy can ask.
+    const TAKES: &str = "Share this card with people you want to talk to. Anyone who gets it, \
+                         also from someone you gave it to, can send you a request, and you \
+                         decide on each one. To stop new requests through it, revoke \"My \
+                         card\" under Invitations in Settings\u{a0}>\u{a0}Identities. That \
+                         changes neither your identity nor your contacts.";
+    const NOBODY: &str = "Share this card with people you want to talk to. Requests are set to \
+                          Nobody: no request arrives, not even through this card, until you \
+                          change who can send you requests. Someone who has your card can reach \
+                          you once you have added their card too.";
+    const INVITATION: &str = "Give this invitation to one person. Anyone who has it can send you \
+                              a request until you revoke it.";
+    let all = [TAKES, NOBODY, INVITATION];
+    let card = |app: &mut App, dialog: Dialog| {
+        app.model.open(dialog);
+        for (command, asked) in app.model.take_commands() {
+            if matches!(asked, Command::OwnCard(_) | Command::InvitationCard(_)) {
+                app.model.apply(Update::Done {
+                    command,
+                    outcome: Outcome::Card(Zeroizing::new("MONOLITH1:AAAA".to_owned())),
+                });
+            }
+        }
+    };
+    for (name, invitation, said) in [
+        ("conversation", None, TAKES),
+        ("own-card-open", None, TAKES),
+        ("settings-nobody", None, NOBODY),
+        // From the list of invitations: the one labelled "My card" says
+        // what the card says, another what an invitation says.
+        ("settings-identities", Some(2), TAKES),
+        ("settings-identities", Some(1), INVITATION),
     ] {
         let mut app = fixture(name).unwrap();
-        if app.model.dialog().is_none() {
-            let identity = app.model.current().unwrap();
-            app.model.open(Dialog::OwnCard {
-                identity,
-                card: None,
-                busy: None,
-                error: None,
-            });
-            for (command, asked) in app.model.take_commands() {
-                if matches!(asked, Command::OwnCard(_)) {
-                    app.model.apply(Update::Done {
-                        command,
-                        outcome: Outcome::Card(Zeroizing::new("MONOLITH1:AAAA".to_owned())),
-                    });
-                }
-            }
+        let identity = app.model.current().unwrap();
+        match invitation {
+            Some(number) => card(
+                &mut app,
+                Dialog::ShowInvitation {
+                    invitation: UiInvitationId::new(identity, number),
+                    card: None,
+                    busy: None,
+                    error: None,
+                },
+            ),
+            None if app.model.dialog().is_none() => card(
+                &mut app,
+                Dialog::OwnCard {
+                    identity,
+                    card: None,
+                    busy: None,
+                    error: None,
+                },
+            ),
+            None => {}
         }
         let window = Window::with(app, WIDE);
         for text in all {

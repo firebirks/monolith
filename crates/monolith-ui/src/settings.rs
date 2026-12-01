@@ -557,8 +557,8 @@ fn identity_card(
         ui,
         theme,
         "Who can send you requests",
-        "With Invitations only, a request needs one of your invitations. With Nobody, \
-         no request reaches you, not even through an invitation.",
+        "With Invitations only, a request needs one of your invitations, and the card you \
+         share is one. With Nobody, no request reaches you, not even through an invitation.",
         |ui| {
             if fits {
                 ui.add_enabled(
@@ -620,7 +620,8 @@ fn identity_card(
         dialogs::INVITATIONS_NOBODY
     } else {
         "Anyone who has one of your invitations can send you a request until you revoke it. \
-         Make one for each person, and revoke it once they are your contact."
+         \"My card\" is the one in the card you share: revoking it stops requests through \
+         every copy of that card, and Share my card then makes a new one."
     };
     caption(ui, theme, invitations_do);
     let Some(invitations) = &card.invitations else {

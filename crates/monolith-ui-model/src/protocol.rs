@@ -17,6 +17,11 @@ use crate::ids::{
     UiBlockedId, UiContactId, UiIdentityId, UiInvitationId, UiMessageId, UiRequestId, UiTransferId,
 };
 
+/// The local label of the invitation an identity shares as its card
+/// ([`Command::OwnCard`]). The user sees it in the list of invitations and
+/// on the requests it admits; like every label it is never sent.
+pub const SHARED_CARD_LABEL: &str = "My card";
+
 /// The number of a command, given by the model, never reused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct CommandId(u64);
@@ -75,7 +80,9 @@ pub enum Command {
     },
     /// Ask the system Tor how it is.
     CheckTor,
-    /// Read the card of an identity.
+    /// The card an identity shares as its own: the card of its invitation
+    /// labelled [`SHARED_CARD_LABEL`], made if it has none, so that anyone
+    /// who gets the card can send a request (`docs/DESKTOP.md` section 6).
     OwnCard(UiIdentityId),
     /// Read the card of an invitation again.
     InvitationCard(UiInvitationId),

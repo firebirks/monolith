@@ -30,4 +30,6 @@ pub use model::{
     TorIndicator, TransferItem, TransferKey, TransferPhase, Unsent, Waiting,
 };
 pub use prose::{Prose, Span};
-pub use protocol::{Command, CommandId, IdentitySnapshot, Outcome, ProfileOnDisk, Update};
+pub use protocol::{
+    Command, CommandId, IdentitySnapshot, Outcome, ProfileOnDisk, SHARED_CARD_LABEL, Update,
+};

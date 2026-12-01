@@ -8,9 +8,9 @@ use std::path::PathBuf;
 use monolith_ui_model::{
     BlockedView, Command, ContactView, ConversationView, Deferral, Dialog, Failure,
     IdentitySnapshot, IdentityView, InvitationView, MessageView, Model, Outcome, ProfileOnDisk,
-    RequestMode, RequestView, RuntimeEvent, Service, Status, TorCheck, TransferReason,
-    TransferStatus, TransferView, UiBlockedId, UiContactId, UiIdentityId, UiInvitationId,
-    UiMessageId, UiRequestId, UiTransferId, Update,
+    RequestMode, RequestView, RuntimeEvent, SHARED_CARD_LABEL, Service, Status, TorCheck,
+    TransferReason, TransferStatus, TransferView, UiBlockedId, UiContactId, UiIdentityId,
+    UiInvitationId, UiMessageId, UiRequestId, UiTransferId, Update,
 };
 use zeroize::Zeroizing;
 
@@ -697,9 +697,10 @@ impl Builder {
                     id: UiInvitationId::new(personal, 1),
                     label: Some("Climbing gym".to_owned()),
                 },
+                // The invitation of the card shared as the identity's own.
                 InvitationView {
                     id: UiInvitationId::new(personal, 2),
-                    label: Some("Laptop".to_owned()),
+                    label: Some(SHARED_CARD_LABEL.to_owned()),
                 },
             ],
             blocked: if self.blocked {

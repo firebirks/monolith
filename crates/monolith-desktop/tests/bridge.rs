@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 use monolith_desktop::bridge::{Bridge, Setup};
 use monolith_tor::{MockNetwork, MockTorBackend};
 use monolith_ui_model::{
-    Command, CommandId, Failure, Outcome, ProfileOnDisk, RequestMode, RuntimeEvent, UiBlockedId,
-    UiIdentityId, UiInvitationId, UiRequestId, Update,
+    Command, CommandId, Failure, Outcome, ProfileOnDisk, RequestMode, RuntimeEvent,
+    SHARED_CARD_LABEL, UiBlockedId, UiIdentityId, UiInvitationId, UiRequestId, Update,
 };
 use zeroize::Zeroizing;
 
@@ -233,9 +233,14 @@ fn a_session_is_answered_command_by_command() {
     match driver.ask(Command::LoadIdentity(personal)) {
         Outcome::Identity(snapshot) => {
             assert_eq!(snapshot.request_mode, RequestMode::Closed);
-            assert_eq!(snapshot.invitations.len(), 1);
-            assert_eq!(snapshot.invitations[0].id, invitation);
-            assert_eq!(snapshot.invitations[0].label.as_deref(), Some("For Dana"));
+            // The card read above is that of an invitation made for it.
+            let labels: Vec<_> = snapshot
+                .invitations
+                .iter()
+                .map(|view| view.label.as_deref())
+                .collect();
+            assert_eq!(labels, [Some(SHARED_CARD_LABEL), Some("For Dana")]);
+            assert_eq!(snapshot.invitations[1].id, invitation);
         }
         other => panic!("{other:?}"),
     }
@@ -398,6 +403,11 @@ fn a_handle_of_one_identity_names_nothing_of_another() {
     }
 }
 
+/// The card of R in `docs/PROTOCOL.md` section 16.1: a valid card without
+/// an invitation, as Monolith shared before its own card was an
+/// invitation, of an identity outside this installation.
+const PLAIN_CARD: &str = "MONOLITH1:AHLVVGABQKYQVN6VJP7NHSLEA45A5YLS6PNKMIZFV4BBU2HXA5IRVBJA6AEYSMFHKR2IW7O4WQ7POWQNX45A2JRYDL2OXJFJR2VJWTTKAAAAAAAAAAAACAMBHF3Q5KD5C5PVNI2UM3BUY7WMZOGYVENU5Y32EXPWB5NY7SNTSQAN4L47JWL3SCBZOLLAFXTZ6JK2RASOSQAL43SXXBA7ALY33GZ4R6QTXCN2RKXEPYRJ4PSJ34NEEL2XOAWXID2XQRJPDV3EHRZSDSKMAM";
+
 #[test]
 fn a_contact_added_says_whether_its_card_was_an_invitation() {
     let network = MockNetwork::new();
@@ -407,10 +417,11 @@ fn a_contact_added_says_whether_its_card_was_an_invitation() {
     let bob = driver.identity("Bob");
     let carol = driver.identity("Carol");
     let (_, invitation) = driver.invitation(bob);
-    let carol_card = match driver.ask(Command::OwnCard(carol)) {
+    let own_card = |driver: &mut Driver, identity| match driver.ask(Command::OwnCard(identity)) {
         Outcome::Card(card) => card,
         other => panic!("{other:?}"),
     };
+    let carol_card = own_card(&mut driver, carol);
     let add = |driver: &mut Driver, owner: UiIdentityId, card: &str| match driver.ask(
         Command::AddContact {
             identity: owner,
@@ -429,7 +440,10 @@ fn a_contact_added_says_whether_its_card_was_an_invitation() {
     };
     let (bob_at_alice, invited) = add(&mut driver, alice, &invitation);
     assert!(invited);
+    // The card an identity shares as its own is an invitation.
     let (carol_at_alice, invited) = add(&mut driver, alice, &carol_card);
+    assert!(invited);
+    let (plain_at_alice, invited) = add(&mut driver, alice, PLAIN_CARD);
     assert!(!invited);
     let flags = |driver: &mut Driver| match driver.ask(Command::LoadIdentity(alice)) {
         Outcome::Identity(snapshot) => {
@@ -441,14 +455,39 @@ fn a_contact_added_says_whether_its_card_was_an_invitation() {
                     .unwrap();
                 (view.invitation, view.accepted)
             };
-            (of(bob_at_alice), of(carol_at_alice))
+            (of(bob_at_alice), of(carol_at_alice), of(plain_at_alice))
         }
         other => panic!("{other:?}"),
     };
-    assert_eq!(flags(&mut driver), ((true, false), (false, false)));
+    assert_eq!(
+        flags(&mut driver),
+        ((true, false), (true, false), (false, false))
+    );
 
-    // Carol, in the default mode, drops Alice's request; once she adds
-    // Alice's card too and writes, the two are contacts.
+    // Carol revokes the invitation of her card, which her list names, and
+    // shares a new one. Alice's request through the revoked one is
+    // dropped, as one without an invitation is; once Carol adds Alice's
+    // card too and writes, the two are contacts, as before.
+    let shared = match driver.ask(Command::LoadIdentity(carol)) {
+        Outcome::Identity(snapshot) => {
+            assert_eq!(snapshot.invitations.len(), 1);
+            assert_eq!(
+                snapshot.invitations[0].label.as_deref(),
+                Some(SHARED_CARD_LABEL)
+            );
+            snapshot.invitations[0].id
+        }
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(own_card(&mut driver, carol), carol_card);
+    assert_eq!(
+        driver.ask(Command::RevokeInvitation {
+            invitation: shared,
+            discard_requests: false,
+        }),
+        Outcome::Revoked { discarded: 0 }
+    );
+    assert_ne!(own_card(&mut driver, carol), carol_card);
     assert!(matches!(
         driver.ask(Command::Send {
             contact: carol_at_alice,
@@ -456,12 +495,9 @@ fn a_contact_added_says_whether_its_card_was_an_invitation() {
         }),
         Outcome::MessageQueued(_)
     ));
-    let alice_card = match driver.ask(Command::OwnCard(alice)) {
-        Outcome::Card(card) => card,
-        other => panic!("{other:?}"),
-    };
+    let alice_card = own_card(&mut driver, alice);
     let (alice_at_carol, invited) = add(&mut driver, carol, &alice_card);
-    assert!(!invited);
+    assert!(invited);
     assert!(matches!(
         driver.ask(Command::Send {
             contact: alice_at_carol,
@@ -470,7 +506,10 @@ fn a_contact_added_says_whether_its_card_was_an_invitation() {
         Outcome::MessageQueued(_)
     ));
     driver.wait_event(|event| *event == RuntimeEvent::ContactAccepted(carol_at_alice));
-    assert_eq!(flags(&mut driver), ((true, false), (false, true)));
+    assert_eq!(
+        flags(&mut driver),
+        ((true, false), (true, true), (false, false))
+    );
 }
 
 #[test]

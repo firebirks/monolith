@@ -31,8 +31,9 @@ use monolith_runtime::api::{
 use monolith_runtime::{MAX_PAGE, Messenger, Missed, TorBackend};
 use monolith_ui_model::{
     BlockedView, Command, CommandId, ContactView, ConversationView, Failure, IdentitySnapshot,
-    IdentityView, InvitationView, Outcome, ProfileOnDisk, RequestView, RuntimeEvent, UiBlockedId,
-    UiContactId, UiIdentityId, UiInvitationId, UiRequestId, UiTransferId, Update,
+    IdentityView, InvitationView, Outcome, ProfileOnDisk, RequestView, RuntimeEvent,
+    SHARED_CARD_LABEL, UiBlockedId, UiContactId, UiIdentityId, UiInvitationId, UiRequestId,
+    UiTransferId, Update,
 };
 use tokio::sync::mpsc;
 use tokio::task::{self, JoinSet, LocalSet};
@@ -648,16 +649,6 @@ impl<B: TorBackend + 'static> Running<B> {
                 before,
                 limit,
             } => self.messages(contact, Some(before), limit),
-            Command::OwnCard(identity) => {
-                match convert::identity_id(identity).and_then(|identity| {
-                    self.messenger
-                        .own_card(&identity)
-                        .map_err(convert::command_error)
-                }) {
-                    Ok(card) => Outcome::Card(Zeroizing::new(card)),
-                    Err(failure) => Outcome::Failed(failure),
-                }
-            }
             Command::InvitationCard(invitation) => {
                 match self.invitation(invitation).and_then(|reference| {
                     self.messenger
@@ -853,6 +844,24 @@ impl<B: TorBackend + 'static> Running<B> {
             Command::BlockRequest(request) => {
                 let request = self.request(request)?;
                 Box::pin(async move { done(messenger.block_request(&request).await) })
+            }
+            // The card shared as the identity's own is that of one
+            // invitation, made the first time and again after a revocation,
+            // so that a request through it reaches the identity in the
+            // default request mode (`docs/DESKTOP.md` section 6).
+            Command::OwnCard(identity) => {
+                let identity = convert::identity_id(identity)?;
+                Box::pin(async move {
+                    Finished::Outcome(
+                        match messenger
+                            .labelled_invitation(&identity, SHARED_CARD_LABEL)
+                            .await
+                        {
+                            Ok((_, card)) => Outcome::Card(Zeroizing::new(card)),
+                            Err(error) => Outcome::Failed(convert::command_error(error)),
+                        },
+                    )
+                })
             }
             Command::CreateInvitation { identity, label } => {
                 let identity = convert::identity_id(identity)?;
