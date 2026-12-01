@@ -74,6 +74,27 @@ A beta that changes a storage format says so in its notes. Nothing offers a
 backup in the beta (`STATUS.md` D4, D16): the profile is the only copy of
 the identities, and the client and the READMEs say so.
 
+## What 0.1.0-beta.2 changes
+
+- "Share my card" gives an invitation card: the card of an invitation
+  of the identity labelled "My card", made the first time. It is revoked
+  like any invitation, under Invitations in Settings > Identities; that
+  changes neither the identity nor the contacts, and the next "Share my
+  card" gives another card (`DESIGN_QUESTIONS.md` B-1).
+- One card is enough. Alice adds Bob's card and writes to him; her
+  contact request goes out with that first message, not before. Bob sees
+  it under Requests and has to accept it before the conversation starts:
+  until then Alice's messages wait on her side, and none reaches Bob.
+- The card can be passed on. Anyone who has a copy can send a request,
+  within the request mode of the identity (Invitations only by default;
+  Nobody takes none) and the limits of `PROTOCOL.md` section 12: at most
+  8 requests waiting through one invitation, 32 in all.
+- A card saved with 0.1.0-beta.1 carries no invitation: someone who has
+  only that card still needs the other side to add theirs too.
+- No change of the protocol, the cryptography or the storage format: a
+  profile of 0.1.0-beta.1 opens as it was, and the two versions talk to
+  each other.
+
 ## Known limits of the beta
 
 - No signed manifest yet; trust rests on the SHA-256 given separately.
