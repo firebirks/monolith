@@ -408,8 +408,11 @@ file.
   authenticate once the vault did is changed or damaged, and is said to be
   damaged, not a wrong passphrase (P7-18).
 - A vault that does not open is left untouched. Monolith does not offer to
-  "reset" it; that would destroy the identity. The user can move the file
-  away by hand and start a new identity.
+  "reset" it; that would destroy the identity. The user can move the
+  profile folder away by hand and start a new profile. Moving `vault`
+  alone is not enough: the `messages` and `transfers` files left beside it
+  belong to the old vault, and a profile created next to them does not
+  open.
 - A newer `format_version` is refused. An older one is migrated by writing
   the new format through the normal atomic replace. There is no downgrade.
   A vault or store of a newer format or payload version is reported as

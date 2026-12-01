@@ -233,6 +233,16 @@ two platforms; the decision to publish.
   `monolith-identity`, `monolith-tor`, the persistence, contact store and
   link of `monolith-core`, or a manifest or lock file. Not run: the tests
   on Windows (no Windows machine here).
+- 2026-12-01: static, read-only audit of `778e98b` in five areas:
+  cryptography and the session handshake; wire format, parsing and
+  resource limits; storage and crash recovery; Tor, delivery and file
+  transfer; the application layer, the desktop client and the shared card
+  change. No critical, high or medium finding. Two low findings, confirmed
+  on the code and moved to the backlog (the Tor SOCKS proof race and the
+  profile created beside an old message store). A user-made invitation
+  labelled "My card" taken as the shared card is the behaviour of
+  `8d92c3a`. `docs/STORAGE.md` 3.6 now says to move the profile folder,
+  not the vault file alone. No code changed.
 
 ## Verification
 
@@ -275,3 +285,19 @@ records of T-CLEAN-8 to 14 are of the archive of `3777a27`.
   tests of `monolith-ui` in `tests/views.rs`, `layout.rs`, `keyboard.rs`
   and `idle.rs` never run there; they run with `cargo test -p monolith-ui
   --features fixtures`.
+- Under `SocksProof::ControlListeners`, a dial that waits for the SOCKS
+  proof returns `SocksUnavailable` when another dial failed while that
+  proof was being made (`monolith-tor/src/system.rs`, `prove_socks`): the
+  failure makes the new proof stale before the waiting dial checks it.
+  That delivery waits 10 to 60 s and shows Tor as the reason; nothing is
+  sent to an unproven endpoint and the next attempt makes a proof again.
+  Test: a control endpoint that delays `GETINFO net/listeners/socks`, one
+  dial proving, one waiting, a third failing in between; the waiting dial
+  must make its own proof.
+- `Installation::create` writes `vault` before it creates `messages`.
+  When a `messages` file of an older profile is still in the folder, the
+  creation fails with `Exists` and leaves the new `vault`, which then opens
+  as `MessageStoreChanged`. Reached only by moving `vault` alone out of a
+  profile folder; the client's own words say to move the folder. Test: a
+  directory holding a `messages` file of another key; `create` must fail
+  without leaving `vault`, or the open must not report a damaged store.
