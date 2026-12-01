@@ -37,6 +37,7 @@ Monolith. Windows: built, and run on the development machine only.
 | 11 | On Linux the default is always the Tor service; with Tor Browser alone (Ubuntu U24 in T-CLEAN-5) Monolith said "Tor unavailable" until the user changed Settings > Tor and restarted | fixed in `2b45516` |
 | 12 | A path pasted from Explorer's "Copy as path" keeps its quotes and is refused (card files, files to send, places to save, the Tor cookie) | fixed in `700d228` and `88f6f1b` |
 | 13 | On Debian 12, an account outside the group `debian-tor` is told that Tor is not running while the Tor service runs: the system refuses it the control socket, and Monolith took that for a missing control port | fixed after `0217865` (`TorCheck::ControlDenied`) |
+| 14 | "Share my card" gives a card without an invitation, which under the default request mode admits no request: two people have to import each other's cards, and the invitation that would have been enough is a separate action | fixed on the branch `beta-share-card-invitation` (`DESIGN_QUESTIONS.md` B-1) |
 
 Blockers only the owner can lift: a private channel for vulnerability
 reports (D17, the repository host's private reporting is off); the beta
@@ -175,6 +176,46 @@ two platforms; the decision to publish.
   mapping, the words of the Tor details. The Linux README says the same.
   `docs/RELEASE.md` names Debian 12 as the build system of the Linux
   archive, and `build.ps1` ends the `.sha256` line with LF.
+
+- 2026-12-01: branch `beta-share-card-invitation`, from `82a9495`, local
+  commits only (`DESIGN_QUESTIONS.md` B-1, decided by the owner). "Share
+  my card" gives the card of an invitation labelled "My card", made the
+  first time and again after a revocation; under Invitations only, whoever
+  gets that card can send a request, and the user accepts it without
+  importing a card. `3168dd9`: `LocalIdentity::labelled_invitation` looks
+  the label up and makes the invitation in one step under the lock of the
+  active set; a test of two calls whose writes are held makes one
+  invitation (seen failing against a lookup of durable members only), and
+  the invitation is found again after a restart and made anew after a
+  revocation; a full set gives `Full`. `442d5a4`: the bridge answers
+  `OwnCard` with that card; the dialogs say that anyone who gets it can
+  ask until "My card" is revoked under Invitations; a card that is not an
+  invitation still says that the other side must add the user's card.
+  `82e3c1e`: accepting a request through "My card" offers no revocation
+  (seen failing first). `46435df`: in `tor_smoke` B hands A the card of
+  "Share my card" and A never hands its own. `3560d42`: the READMEs,
+  `DESKTOP.md` and `BETA_TESTING.md` no longer ask for the mutual
+  exchange, and say that a request leaves with the first message. No
+  change of the wire, the handshake, the limits, the vault format or the
+  scheduler.
+- 2026-12-01: checks of that branch on Debian 12 (Rust 1.95.0): fmt,
+  clippy on all targets with `-D warnings`; the tests of
+  `monolith-desktop`, `monolith-ui` with `fixtures` (80 views),
+  `monolith-ui-model`, `monolith-runtime`, `monolith-cli`, and of
+  `monolith-core` those that make invitations (`invitations`,
+  `front_end`, `identities`, `observability`, `store`): all passed.
+  `tor_smoke` on the in-memory Tor passed. Step 21 of
+  `tests/tor-network/two-node.sh` (its setup and step 21 only, the lines
+  of the script unchanged but for `root`) passed on a private Chutney
+  network (Chutney `ae3a33c`, Tor 0.4.9.11 of Debian, three authorities,
+  five relays, two clients), 2026-12-01T10:10Z to 10:12Z: B's request
+  from A arrived 14.7 s after A wrote, A's message Delivered in 15 s, the
+  answer Received; both clients used loopback and Unix sockets only, no
+  DNS. The host has IPv6 off on its loopback, where the torrc of Chutney
+  binds a control port, so the run was made in a network namespace of the
+  user (`unshare -rn`) with only a loopback, IPv6 on; nothing of the host
+  was changed. Not run: the other steps of that test, the whole
+  workspace, Rust 1.85.1, Windows.
 
 ## Verification
 
