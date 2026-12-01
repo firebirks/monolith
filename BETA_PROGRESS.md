@@ -216,6 +216,23 @@ two platforms; the decision to publish.
   user (`unshare -rn`) with only a loopback, IPv6 on; nothing of the host
   was changed. Not run: the other steps of that test, the whole
   workspace, Rust 1.85.1, Windows.
+- 2026-12-01: `8d92c3a` pins which invitation the shared card takes when
+  the user made some labelled "My card" before: the oldest, with its
+  capability, quota and revocation; the next once it is revoked; a new
+  one only when none is left. No change of behaviour; the documents and
+  the caption of the list say "another" instead of "a new one". Checks at
+  `8d92c3a` on Debian 12: `cargo test --workspace --locked --no-fail-fast
+  --features monolith-ui/fixtures`, 86 binaries, 1466 passed, 0 failed, 3
+  ignored (the two Tor network tests and the KDF measurement); Rust
+  1.85.1, `check --workspace --all-targets` clean and `test --workspace`
+  86 binaries, 1362 passed, 0 failed, 3 ignored; fmt; clippy with `-D
+  warnings` on all targets, with and without the fixtures, for Linux and
+  for `x86_64-pc-windows-msvc` (compiled, not run); the fuzz targets
+  checked with `--cfg fuzzing` as CI does. The branch changes nothing in
+  `monolith-storage`, `monolith-protocol`, `monolith-session`,
+  `monolith-identity`, `monolith-tor`, the persistence, contact store and
+  link of `monolith-core`, or a manifest or lock file. Not run: the tests
+  on Windows (no Windows machine here).
 
 ## Verification
 
