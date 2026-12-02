@@ -87,7 +87,7 @@ the identities, and the client and the READMEs say so.
   it under Requests and has to accept it before the conversation starts:
   until then Alice's messages wait on her side, and none reaches Bob.
 - The card can be passed on. Anyone who has a copy can send a request,
-  within the request mode of the identity (Invitations only by default;
+  within the request mode of the identity (Card or invitation by default;
   Nobody takes none) and the limits of `PROTOCOL.md` section 12: at most
   8 requests waiting through one invitation, 32 in all.
 - An invitation ("Invite") works like the card, on its own: given to one

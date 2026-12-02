@@ -3546,3 +3546,26 @@ B-1 The card shared as one's own (decided by the owner on 2026-12-01).
     with the first message,
     because the runtime dials only when something is queued (P6-6); the
     scheduler is not changed.
+
+B-2 The request modes the desktop offers (decided by the owner on
+    2026-12-02). Since B-1 the card shared as one's own carries an
+    invitation, so under the default mode whoever has it can ask, and
+    "Anyone with my card" read as the same choice as "Invitations only".
+    The open mode differs only for a request without a capability: from
+    a card without one, as the CLI gives, or from a client that leaves
+    the capability out, which also gets past the revocation of "My card"
+    and of every invitation. For a user of the desktop it adds almost
+    nothing and weakens the revocation.
+
+    The client now offers two modes, "Card or invitation" (`Invitation`)
+    and "Nobody" (`Closed`), and the line under them says what the mode
+    in force does, one sentence for each. The open mode, "Anyone", is
+    offered with its own line only while the identity is set to it, which
+    only the command line does (`request-mode open`), so the client never
+    shows a mode other than the one in force; once another is chosen it
+    is no longer offered. The core, the runtime, the protocol and the CLI
+    keep the three modes; the default stays `Invitation`.
+
+    Considered and not taken: new words for the three modes, which left
+    two choices that do the same for nearly everyone; and keeping the
+    three labels with a longer caption, which left the question open.

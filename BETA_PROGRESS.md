@@ -243,6 +243,19 @@ two platforms; the decision to publish.
   labelled "My card" taken as the shared card is the behaviour of
   `8d92c3a`. `docs/STORAGE.md` 3.6 now says to move the profile folder,
   not the vault file alone. No code changed.
+- 2026-12-02: Settings > Identities offers two request modes, "Card or
+  invitation" and "Nobody", and the line under them says what the mode
+  in force does (`DESIGN_QUESTIONS.md` B-2). Since the shared card
+  carries an invitation, "Anyone with my card" read as the same choice as
+  "Invitations only"; the open mode is now offered, as "Anyone" with its
+  own line, only while an identity is set to it from the command line.
+  The core, the runtime and the CLI are unchanged. New view tests: the
+  line follows the mode in force under each of the three, and "Anyone" is
+  offered only to an identity set to it, side by side and in the menu of a
+  zoomed narrow window. Checks on Windows: `cargo test -p monolith-ui
+  --features fixtures`, 6 binaries, 132 passed, 0 failed; clippy with `-D
+  warnings` on all targets of `monolith-ui`, with and without the
+  fixtures, and of `monolith-desktop`; fmt.
 
 ## Verification
 

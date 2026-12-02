@@ -1067,7 +1067,7 @@ fn a_card_added_says_what_the_other_side_has_to_do_and_offers_the_own_card() {
 #[test]
 fn the_own_card_says_who_can_send_a_request_through_it_under_each_request_mode() {
     // The card shared as the identity's own carries an invitation: under
-    // Invitations only and Anyone with my card, whoever gets a copy can ask.
+    // Card or invitation and Anyone, whoever gets a copy can ask.
     const TAKES: &str = "Share this card with people you want to talk to. Anyone who gets it, \
                          also from someone you gave it to, can send you a request, and you \
                          decide on each one. To stop new requests through it, revoke \"My \
@@ -2008,9 +2008,79 @@ fn the_request_modes_stay_side_by_side_beside_the_pages() {
     for width in [880.0, 900.0, 960.0, 1040.0] {
         let window = Window::new("settings-identities", Vec2::new(width, 700.0));
         assert!(window.shows("Appearance"), "{width}");
-        assert!(window.shows("Anyone with my card"), "{width}");
+        assert!(window.shows("Card or invitation"), "{width}");
         assert!(window.shows("Nobody"), "{width}");
+        // With the open mode, which only an identity set to it offers.
+        let window = Window::new("settings-open", Vec2::new(width, 700.0));
+        for label in ["Card or invitation", "Anyone", "Nobody"] {
+            assert!(window.shows(label), "{label} at {width}");
+        }
     }
+}
+
+/// What the line under the request modes says of each.
+const CARD_OR_INVITATION_LINE: &str = "Someone who has your card or one of your invitations can \
+                                       send you a request, and you decide on each one. Revoking \
+                                       one stops new requests through it.";
+const OPEN_LINE: &str = "Anyone who has a card of yours can send you a request, even a card \
+                         without an invitation, so revoking your card or an invitation does not \
+                         keep everyone out. Once you choose another option, this one is no longer \
+                         offered here.";
+const NOBODY_LINE: &str = "No request reaches you, not even through your card or an invitation. \
+                           Someone who has your card can reach you once you have added their \
+                           card too.";
+
+#[test]
+fn the_line_under_the_request_modes_says_what_the_mode_in_force_does() {
+    // Two identities: the personal one in the mode of the state, Work in
+    // the default.
+    let tall = Vec2::new(1180.0, 2000.0);
+    for (name, personal) in [
+        ("settings-identities", CARD_OR_INVITATION_LINE),
+        ("settings-nobody", NOBODY_LINE),
+        ("settings-open", OPEN_LINE),
+    ] {
+        let window = Window::new(name, tall);
+        let lines = [CARD_OR_INVITATION_LINE, OPEN_LINE, NOBODY_LINE].map(|line| {
+            let expected =
+                usize::from(line == personal) + usize::from(line == CARD_OR_INVITATION_LINE);
+            (line, expected)
+        });
+        for (line, expected) in lines {
+            assert_eq!(
+                window.count(line),
+                expected,
+                "{name}: {line}\n{:#?}",
+                window.shown()
+            );
+        }
+    }
+}
+
+#[test]
+fn the_open_mode_is_offered_only_to_an_identity_set_to_it() {
+    let tall = Vec2::new(1180.0, 2000.0);
+    for name in ["settings-identities", "settings-nobody"] {
+        let window = Window::new(name, tall);
+        assert!(!window.shows("Anyone"), "{name}");
+    }
+    // Only the personal identity, not Work.
+    let window = Window::new("settings-open", tall);
+    assert_eq!(window.count("Anyone"), 1);
+
+    // A column too narrow for the modes side by side, as the smallest
+    // window gives under zoom, has them in a menu that offers the same.
+    let zoomed = Vec2::new(600.0, 700.0);
+    let mut window = Window::new("settings-identities", zoomed);
+    assert!(!window.shows("Nobody"), "{:#?}", window.shown());
+    window.click("Card or invitation");
+    assert!(window.shows("Nobody"), "{:#?}", window.shown());
+    assert!(!window.shows("Anyone"));
+    let mut window = Window::new("settings-open", zoomed);
+    assert!(!window.shows("Nobody"), "{:#?}", window.shown());
+    window.click("Anyone");
+    assert!(window.shows("Nobody"), "{:#?}", window.shown());
+    assert!(window.shows("Card or invitation"));
 }
 
 #[test]

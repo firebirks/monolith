@@ -229,8 +229,14 @@ window switchers, screen recorders and other programs on the same desktop.
   made only when none is left. When none has the label and 16 are active,
   the card is not shown and the dialog says that a limit is reached. Someone who gets
   the card, from the user or from anyone it was passed on to, can send a
-  request under Invitations only and Anyone with my card, without the
-  user adding their card first (`DESIGN_QUESTIONS.md` B-1).
+  request under Card or invitation and Anyone, without the user adding
+  their card first (`DESIGN_QUESTIONS.md` B-1).
+- Who can send requests: Settings > Identities offers, for each identity,
+  Card or invitation (the default, the request mode `Invitation`) and
+  Nobody (`Closed`), and the line under them says what the mode in force
+  does. The open mode, Anyone, is offered only while the identity is set
+  to it, which only the command line does; once another is chosen it is
+  no longer offered (`DESIGN_QUESTIONS.md` B-2).
 - Contacts: added by pasting a card or an invitation card, or reading one
   from a file (typed path or dropped on the window, at most 64 KiB, checked
   like pasted text). A request to a stranger leaves with the first message
@@ -257,7 +263,7 @@ window switchers, screen recorders and other programs on the same desktop.
 - An identity without contacts offers to add one and to share its card;
   Invite is in the strip under the list.
 - The user's own card says what it does under the request mode of the
-  identity: with Invitations only and with Anyone with my card, that
+  identity: with Card or invitation and with Anyone, that
   anyone who gets it, also from someone the user gave it to, can send a
   request, that the user decides on each, and that revoking "My card"
   under Invitations in Settings > Identities stops new requests through

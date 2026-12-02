@@ -49,6 +49,7 @@ pub const NAMES: &[&str] = &[
     "settings-appearance",
     "settings-identities",
     "settings-nobody",
+    "settings-open",
     "settings-blocked",
     "settings-tor",
     "settings-data",
@@ -1031,6 +1032,12 @@ pub fn fixture(name: &str) -> Option<App> {
         "settings-nobody" => {
             let mut builder = Builder::new().started(true);
             builder.mode = RequestMode::Closed;
+            settings(builder.ready().app(), SettingsPage::Identities)
+        }
+        // Set to the open mode elsewhere, which the client offers only then.
+        "settings-open" => {
+            let mut builder = Builder::new().started(true);
+            builder.mode = RequestMode::Open;
             settings(builder.ready().app(), SettingsPage::Identities)
         }
         "settings-blocked" => {

@@ -51,11 +51,49 @@ const THEMES: [(ThemeChoice, &str); 3] = [
     (ThemeChoice::Dark, "Dark"),
 ];
 
-const MODES: [(RequestMode, &str); 3] = [
-    (RequestMode::Invitation, "Invitations only"),
-    (RequestMode::Open, "Anyone with my card"),
+/// The request modes the client offers. The card shared as the identity's
+/// own carries an invitation, so whoever has it can ask under the first.
+const MODES: [(RequestMode, &str); 2] = [
+    (RequestMode::Invitation, "Card or invitation"),
     (RequestMode::Closed, "Nobody"),
 ];
+
+/// The same, with the open mode, which the client shows only while an
+/// identity is set to it from elsewhere, such as the command line
+/// (`DESIGN_QUESTIONS.md` B-2).
+const MODES_WITH_OPEN: [(RequestMode, &str); 3] = [
+    (RequestMode::Invitation, "Card or invitation"),
+    (RequestMode::Open, "Anyone"),
+    (RequestMode::Closed, "Nobody"),
+];
+
+/// The request modes offered to an identity set to `current`.
+fn modes(current: Option<RequestMode>) -> &'static [(RequestMode, &'static str)] {
+    if current == Some(RequestMode::Open) {
+        &MODES_WITH_OPEN
+    } else {
+        &MODES
+    }
+}
+
+/// What the request mode `mode` does, said under the choice.
+fn mode_line(mode: RequestMode) -> &'static str {
+    match mode {
+        RequestMode::Invitation => {
+            "Someone who has your card or one of your invitations can send you a request, and \
+             you decide on each one. Revoking one stops new requests through it."
+        }
+        RequestMode::Open => {
+            "Anyone who has a card of yours can send you a request, even a card without an \
+             invitation, so revoking your card or an invitation does not keep everyone out. \
+             Once you choose another option, this one is no longer offered here."
+        }
+        RequestMode::Closed => {
+            "No request reaches you, not even through your card or an invitation. Someone who \
+             has your card can reach you once you have added their card too."
+        }
+    }
+}
 
 /// The pages: what they are called, their icon, and what the list of a
 /// narrow window says of them.
@@ -557,22 +595,23 @@ fn identity_card(
     ui.add_space(theme.space.xs);
 
     let mut mode = card.mode.unwrap_or(RequestMode::Invitation);
+    let offered = modes(card.mode);
     let active = card.invitations.as_ref().map_or(0, Vec::len);
     let fits = roomy(ui, theme);
+    // The line says what the mode in force does, not one being changed to.
     choice_card(
         ui,
         theme,
         "Who can send you requests",
-        "With Invitations only, a request needs one of your invitations, and the card you \
-         share is one. With Nobody, no request reaches you, not even through an invitation.",
+        mode_line(mode),
         |ui| {
             if fits {
                 ui.add_enabled(
                     card.mode.is_some(),
-                    Segmented::new(("request-mode", id), &mut mode, &MODES).full_width(true),
+                    Segmented::new(("request-mode", id), &mut mode, offered).full_width(true),
                 );
             } else {
-                mode_menu(ui, id, card.mode.is_some(), &mut mode);
+                mode_menu(ui, id, card.mode.is_some(), offered, &mut mode);
             }
             if card.mode == Some(RequestMode::Closed) && active > 0 {
                 ui.add_space(theme.space.xs);
@@ -736,10 +775,16 @@ fn blocked_row(ui: &mut Ui, theme: &Theme, fingerprint: &str, busy: bool) -> boo
     clicked
 }
 
-/// The request modes as a button that opens them as a menu, for a column
-/// too narrow for the three side by side.
-fn mode_menu(ui: &mut Ui, id: UiIdentityId, enabled: bool, mode: &mut RequestMode) {
-    let current = MODES
+/// The request modes `offered` as a button that opens them as a menu, for
+/// a column too narrow for them side by side.
+fn mode_menu(
+    ui: &mut Ui,
+    id: UiIdentityId,
+    enabled: bool,
+    offered: &[(RequestMode, &str)],
+    mode: &mut RequestMode,
+) {
+    let current = offered
         .iter()
         .find(|(option, _)| option == mode)
         .map_or("", |(_, label)| *label);
@@ -751,7 +796,7 @@ fn mode_menu(ui: &mut Ui, id: UiIdentityId, enabled: bool, mode: &mut RequestMod
         )
     });
     menu_below(&button.inner, |ui| {
-        for (option, label) in MODES {
+        for &(option, label) in offered {
             let icon = match option {
                 RequestMode::Invitation => icons::TICKET,
                 RequestMode::Open => icons::ID_CARD,
