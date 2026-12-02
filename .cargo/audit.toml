@@ -35,4 +35,10 @@ ignore = [
     # on `u8`, the assembly of `cmov`; no 32-bit target is built. 0.4.3 and
     # 0.4.4 need Rust 1.87. Review on 2027-01-15.
     "RUSTSEC-2026-0385",
+    # snow 0.10.0: when a handshake message fails, the rollback does not
+    # restore the cipher key and nonce. monolith-session takes the handshake
+    # state by value at every step and drops it on the first error; no step
+    # is tried again. 0.10.2 and 0.10.3 need Rust 1.87. Review on
+    # 2027-01-15.
+    "RUSTSEC-2026-0626",
 ]

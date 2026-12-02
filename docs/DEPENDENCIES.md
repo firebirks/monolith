@@ -690,6 +690,21 @@ Advisories ignored, to be reviewed on 2027-01-15:
   Monolith builds no 32-bit target. 0.4.4, the fixed release, and 0.4.3
   need Rust 1.87, above the minimum Rust version. `Cargo.lock` keeps
   0.4.2.
+- RUSTSEC-2026-0626, `snow` 0.10.0 (2026-12-01, found by CI on the beta
+  branch): when a handshake message fails to read or write, the rollback
+  of the handshake state restores the hash and chaining key but not the
+  cipher key and nonce. An application that goes on with the same
+  handshake after the error is out of step with the peer, so a tampered
+  message can make the genuine one fail; one that tries a write again can
+  expose a sealed public key. Monolith does neither: every step in
+  `crates/monolith-session/src/handshake.rs`, the three reads and the
+  three writes, owns the handshake state, taken by value or made in that
+  step, and returns an error that drops it; the type system leaves no way
+  to try a step again.
+  A failed handshake ends the stream (S52). The fix touches the handshake
+  only, not the transport state. 0.10.2 and 0.10.3, the fixed releases of
+  0.10, need Rust 1.87, above the minimum Rust version; 0.9.7, also
+  fixed, is the previous minor version. `Cargo.lock` keeps 0.10.0.
 
 Yanked releases replaced in Phase 8 (found by the final verification):
 `async-executor` 1.14.0 by 1.14.1 and `clipboard-win` 5.4.1 by 5.4.3,

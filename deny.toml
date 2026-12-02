@@ -42,6 +42,15 @@ ignore = [
     # functions, and Monolith builds no 32-bit target. 0.4.3 and 0.4.4
     # need Rust 1.87. Review on 2027-01-15.
     { id = "RUSTSEC-2026-0385", reason = "ctutils through digest and universal-hash compares bytes with the cmov assembly, not the affected mask functions; no 32-bit target; the fix needs Rust 1.87. Review 2027-01-15." },
+    # snow 0.10.0: when a handshake message fails, the rollback does not
+    # restore the cipher key and nonce, so a handshake used again after the
+    # error is out of step, and a write tried again can expose a sealed
+    # public key. monolith-session takes the handshake state by value at
+    # every step, reading and writing, and drops it on the first error; no
+    # step is tried again. The fix changes the handshake only. 0.10.2 and
+    # 0.10.3 need Rust 1.87; 0.9.7, also fixed, is the previous minor
+    # version. Review on 2027-01-15.
+    { id = "RUSTSEC-2026-0626", reason = "snow handshake rollback; monolith-session drops the handshake state on its first error and never uses it again; the fix needs Rust 1.87. Review 2027-01-15." },
 ]
 
 [licenses]

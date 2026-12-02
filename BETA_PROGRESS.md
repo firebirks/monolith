@@ -256,6 +256,15 @@ two platforms; the decision to publish.
   --features fixtures`, 6 binaries, 132 passed, 0 failed; clippy with `-D
   warnings` on all targets of `monolith-ui`, with and without the
   fixtures, and of `monolith-desktop`; fmt.
+- 2026-12-02: CI run 46707927915 (`2336b27`) failed `deny` and `audit`
+  on RUSTSEC-2026-0626, published 2026-12-01: in `snow` 0.10.0 the
+  rollback of a failed handshake message does not restore the cipher key
+  and nonce. Monolith drops the handshake state on its first error and
+  never uses it again, so the flaw is not reached; the fixed 0.10
+  releases need Rust 1.87. The advisory is ignored in `deny.toml` and
+  `.cargo/audit.toml`, with its reason in `docs/DEPENDENCIES.md` section
+  3, for review on 2027-01-15, as RUSTSEC-2026-0385 was. No code or lock
+  file changed. `cargo deny check` and `cargo audit` pass locally.
 
 ## Verification
 
