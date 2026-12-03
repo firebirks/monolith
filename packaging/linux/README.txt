@@ -60,9 +60,18 @@ Tor hides your IP address from your contacts, and whom you talk to from
 your network. It does not hide that you use Tor, and whoever has your card
 can tell when you are online.
 
-Tails and Whonix need a filter for the control port of Tor (the folder
-integrations/ of the Monolith source) and have not been tried with this
-beta.
+On Tails, Monolith uses the Tor of Tails and has no Tor settings. Tails
+lets it in only from /usr/bin/monolith-desktop and with its profile for
+the control port filter, the file integrations/tails/onion-grater/
+monolith.yml of the Monolith source. Both are gone when Tails shuts down.
+In each session, with an administration password set at the Welcome
+Screen:
+
+    sudo install -m 0755 monolith-desktop /usr/bin/monolith-desktop
+    sudo install -m 0644 monolith.yml /etc/onion-grater.d/monolith.yml
+
+Whonix needs a filter as well (the folder integrations/whonix of the
+Monolith source) and has not been tried with this beta.
 
 Contacts
 --------

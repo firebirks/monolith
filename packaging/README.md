@@ -92,10 +92,13 @@ file, the target and the files it reads.
 
 ## Tails and Whonix
 
-Not tried with the beta. On Tails the archive's binary does not match the
-onion-grater profile, which names `/usr/bin/monolith`; the program has to
-be kept in the persistent storage, and the control port of Tor is reached
-through onion-grater with the profile in `integrations/tails/`; on Whonix
-the profile and the firewall rule are in `integrations/whonix/`
-(`docs/PLATFORM_TAILS.md`, `docs/PLATFORM_WHONIX.md`). Nothing in the
-package changes how Monolith reaches Tor.
+On Tails the client uses the Tor of Tails through onion-grater
+(`docs/PLATFORM_TAILS.md` section 3.6). The profile in
+`integrations/tails/` names `/usr/bin/monolith-desktop`, so in each
+session the binary is installed there and the profile next to the other
+profiles, as `integrations/tails/README.md` says; from the home folder,
+where `install.sh` puts it, the filter does not let it in. The archive
+can be kept in the Persistent Storage. On Whonix the profile and the
+firewall rule are in `integrations/whonix/` (`docs/PLATFORM_WHONIX.md`);
+Whonix has not been tried. Nothing in the package changes how Monolith
+reaches Tor.
