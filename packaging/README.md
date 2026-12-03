@@ -32,7 +32,9 @@ installer for the user's home (`install.sh`: `~/.local/bin`,
 `~/.local/share/applications`, `~/.local/share/icons`), `uninstall.sh`,
 which removes those three files and nothing else (the profile stays and
 its paths are printed), a README for
-the user, `LICENSE`, the licences of the fonts and icons, and
+the user, the onion-grater profile for Tails
+(`integrations/tails/onion-grater/monolith.yml`, which `install.sh` does
+not use), `LICENSE`, the licences of the fonts and icons, and
 `THIRD-PARTY-NOTICES.txt`. Its files are sorted, owned by nobody and dated
 at the commit, so that the same commit and toolchain give the same
 archive. The Windows archive holds the binary, a README, `LICENSE`, the
@@ -95,8 +97,9 @@ file, the target and the files it reads.
 On Tails the client uses the Tor of Tails through onion-grater
 (`docs/PLATFORM_TAILS.md` section 3.6). The profile in
 `integrations/tails/` names `/usr/bin/monolith-desktop`, so in each
-session the binary is installed there and the profile next to the other
-profiles, as `integrations/tails/README.md` says; from the home folder,
+session the binary is installed there and the profile, which the archive
+holds, next to the other profiles, as `integrations/tails/README.md` and
+the README of the archive say; from the home folder,
 where `install.sh` puts it, the filter does not let it in. The archive
 can be kept in the Persistent Storage. On Whonix the profile and the
 firewall rule are in `integrations/whonix/` (`docs/PLATFORM_WHONIX.md`);

@@ -62,10 +62,9 @@ can tell when you are online.
 
 On Tails, Monolith uses the Tor of Tails and has no Tor settings. Tails
 lets it in only from /usr/bin/monolith-desktop and with its profile for
-the control port filter, the file integrations/tails/onion-grater/
-monolith.yml of the Monolith source. Both are gone when Tails shuts down.
-In each session, with an administration password set at the Welcome
-Screen:
+the control port filter, monolith.yml in this folder. Both are gone when
+Tails shuts down. In each session, with an administration password set at
+the Welcome Screen, from this folder:
 
     sudo install -m 0755 monolith-desktop /usr/bin/monolith-desktop
     sudo install -m 0644 monolith.yml /etc/onion-grater.d/monolith.yml

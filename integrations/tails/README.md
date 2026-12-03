@@ -7,7 +7,8 @@ Files for running Monolith on Tails. The design is in
 | --- | --- | --- |
 | `onion-grater/monolith.yml` | `/etc/onion-grater.d/monolith.yml` | Control port filter profile |
 
-Status: draft, not yet tested on Tails.
+Status: draft. Checked on Tails 7.18 with the desktop client
+(`docs/PLATFORM_TAILS.md` section 3.5).
 
 Installing the profile needs an administration password, which has to be set
 at the Welcome Screen. The installation does not survive a reboot.

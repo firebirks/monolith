@@ -34,11 +34,14 @@ host=$(rustc -vV | sed -n 's/^host: //p')
 cp "$built/release/monolith-desktop" "$out/"
 cp packaging/linux/monolith.desktop packaging/linux/install.sh packaging/linux/uninstall.sh "$out/"
 cp packaging/linux/README.txt "$out/"
+# The onion-grater profile, which Tails needs (README.txt).
+cp integrations/tails/onion-grater/monolith.yml "$out/"
 cp LICENSE "$out/"
 cp crates/monolith-ui-kit/assets/licenses/* "$out/licenses/"
 python3 packaging/notices.py "$host" "$out/THIRD-PARTY-NOTICES.txt"
 chmod 0755 "$out/monolith-desktop" "$out/install.sh" "$out/uninstall.sh"
-chmod 0644 "$out/monolith.png" "$out/monolith.desktop" "$out/README.txt" "$out/LICENSE" \
+chmod 0644 "$out/monolith.png" "$out/monolith.desktop" "$out/README.txt" "$out/monolith.yml" \
+    "$out/LICENSE" \
     "$out/THIRD-PARTY-NOTICES.txt" "$out"/licenses/*
 
 # The same files give the same archive: names sorted, no owner, the time of
