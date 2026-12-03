@@ -33,7 +33,7 @@ Provisional, and not to be built on yet:
 
 | Area | State | Decided where |
 | --- | --- | --- |
-| Tails Onion Service integration | blocked on experiments on a current Tails | PLATFORM_TAILS.md 3.4 |
+| Tails Onion Service integration | `ADD_ONION` through the filter checked on Tails 7.18; adapter not reviewed | PLATFORM_TAILS.md 3.4, 3.5 |
 | Whonix isolation and firewall integration | measures specified, untested | PLATFORM_WHONIX.md 4.5 |
 | Vault KDF parameters | proposed, benchmark pending | STORAGE.md 3.3 |
 | Padding block size | mechanism decided, value not | ADR 0003 |
@@ -148,7 +148,8 @@ Tor and platforms
    addresses.
 9. Tor's manual says control-port Onion Services are unsupported with the
    syscall sandbox, and Tails enables the sandbox. OnionShare on Tails
-   works this way regardless. Recorded as something to verify first.
+   works this way regardless. Verified on Tails 7.18: `ADD_ONION` through
+   the filter works with the sandbox on (`PLATFORM_TAILS.md` 3.5).
 10. SOCKS isolation credentials. One token per contact for the life of the
     process, in Tor's `<torS0X>0` format, instead of per-session
     credentials.

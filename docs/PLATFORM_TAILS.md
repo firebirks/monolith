@@ -4,14 +4,13 @@ Tails is a primary target. Monolith on Tails uses the Tor that Tails runs,
 goes through Tails' control port filter, and by default keeps nothing after
 shutdown.
 
-Status: not final, and blocked. Nothing here has been run on Tails. The
-central assumption, that Monolith can create an Onion Service through
-Tails' filtered control port, has not been tested and is contradicted by a
-statement in Tor's own manual (section 3.3). Section 3.4 lists what has to
-be verified by experiment on a current supported Tails release. Those
-checks are a precondition for the Tails adapter: it does not start before
-the results are recorded in this document. They do not gate the generic
-system Tor backend of Phase 3 (`DESIGN_QUESTIONS.md` T3-1).
+Status: not final. The central assumption, that Monolith can create an
+Onion Service through Tails' filtered control port while Tor runs with its
+syscall sandbox, was checked on Tails 7.18 on 2026-12-03 and holds, against
+a statement in Tor's own manual (section 3.3). Section 3.5 records the
+checks. Section 3.4 lists what had to be verified before the Tails adapter;
+items 5 and 6 are still open and do not block it. They do not gate the
+generic system Tor backend of Phase 3 (`DESIGN_QUESTIONS.md` T3-1).
 
 Statements about Tails come from the sources in section 9, read on
 2026-10-01. Configuration quotes are from the Tails source at tag 7.11; the
@@ -138,8 +137,10 @@ systems without a filter the port is chosen by the operating system.
 Tails runs Tor with `Sandbox 1`. The tor manual says that launching Onion
 Services through the control port is not supported with the syscall sandbox.
 OnionShare on Tails appears to create its services exactly this way and is
-a shipped feature. Which of the two statements describes current Tails is
-not known. It has to be found out by experiment, not by reading.
+a shipped feature. On Tails 7.18, with the sandbox on, a service created
+through the filtered control port was published and reachable (section
+3.5). Why the manual's statement does not apply was not traced in the
+tor source.
 
 ### 3.4 Preconditions to verify on Tails
 
@@ -175,7 +176,80 @@ Rules for this work:
   changes upstream. An honest limitation is preferred to an unsafe
   workaround.
 
-Status of each item: not verified.
+Status of each item, from the checks of section 3.5:
+
+1. Verified: `ADD_ONION` works through the filter with `Sandbox 1`.
+2. In part: the profile OnionShare ships was read; its traffic was not
+   observed.
+3. In part: OnionShare's profile is shipped in the image. Whether it also
+   runs in a network namespace or has a firewall rule of its own was not
+   checked.
+4. Verified: the draft profile is accepted as it is, for the two forms
+   with target `29170`.
+5. Not verified.
+6. No workaround was needed. The sandbox and Tails' Tor configuration were
+   left as they are.
+
+### 3.5 Checks on Tails 7.18
+
+Made on 2026-12-03, on Tails 7.18 (image of 2026-11-24, tor 0.4.9.17)
+booted from its ISO image in a virtual machine, with an administration
+password and Tor connected by Tor Connection. Monolith at commit `4d3fcbf`.
+
+Platform:
+
+- `/etc/tor/torrc` line 10 is `Sandbox 1`. The tor process runs with
+  `Seccomp: 2` and four seccomp filters in `/proc/<pid>/status`: the
+  syscall sandbox is on.
+- `/run/tor/control` and `/run/tor/control.authcookie` belong to
+  `debian-tor` with modes 0660 and 0640; `amnesia` is not in that group.
+- Listening TCP sockets: `127.0.0.1:9050`, `10.200.1.1:9050`,
+  `127.0.0.1:9040`, `127.0.0.1:9052`, `127.0.0.1:9062`, `127.0.0.1:9063`
+  and onion-grater on `0.0.0.0:951`. Nothing listens on 9150 or 9151.
+- Profiles in `/etc/onion-grater.d/`: `onioncircuits`, `onionshare`,
+  `tor-browser`, `tor-connection-assistant`.
+
+The filter, probed with a short script that speaks the control protocol
+on `127.0.0.1:951`:
+
+- `PROTOCOLINFO 1` is answered `AUTH METHODS=NULL` with the real Tor
+  version and no cookie file, and `AUTHENTICATE` with no argument is
+  answered `250 OK`, whatever the client.
+- Run as `/usr/bin/python3.13`, which no profile names, the filter logs
+  `filter: None` and answers every other command `510 Command filtered`.
+- The draft profile installed as `/etc/onion-grater.d/monolith.yml`, and
+  the script run from a copy of the interpreter at `/usr/bin/monolith`:
+  the filter logs `loaded filter: monolith` (T2). Then
+  - `GETINFO status/circuit-established` is answered `1`;
+  - `ADD_ONION NEW:ED25519-V3 Flags=MaxStreamsCloseCircuit MaxStreams=8
+    PoWDefensesEnabled=1 Port=29170,29170` is answered with a ServiceID
+    and a private key (T1);
+  - a SOCKS connection through `127.0.0.1:9050` to port 29170 of that
+    service reached the script's listener on `127.0.0.1:29170` at the first
+    attempt;
+  - `DEL_ONION` of the service, `ADD_ONION` from the returned key with the
+    same flags and target, and `DEL_ONION` again are answered `250`;
+  - the form the client of `4d3fcbf` sends, with target
+    `127.0.0.1:<port chosen by the system>`, and `GETINFO version`,
+    `GETINFO net/listeners/socks` and `GETCONF Sandbox` are answered
+    `510 Command filtered`.
+- The connection reached the service from the Tor that published it, over
+  rendezvous circuits; a dial from another Tor was not made.
+
+The desktop client of `4d3fcbf`, run from the home folder: its window and
+the welcome of an ephemeral session work. It shows "Tor unavailable": its
+default control endpoint is `/run/tor/control`, which `amnesia` may not
+open, it authenticates only with SAFECOOKIE, which the filter does not
+offer, and its listener port is chosen by the system. A changed endpoint
+is said to be saved but is not kept, since nothing is written without the
+Persistent Storage.
+
+OnionShare's profile matches `/usr/bin/onionshare` and
+`/usr/bin/onionshare-cli` for `amnesia`. It allows `ADD_ONION` with
+virtual port 80 and a target port from 17600 to 17650, `DEL_ONION`,
+`GETINFO version` and `onions/current`, `GETCONF
+hiddenservicesinglehopmode`, sets `__owningcontrollerprocess`, and passes
+`HS_DESC` events.
 
 ## 4. What is needed, by situation
 
@@ -284,15 +358,14 @@ suspend). Monolith does not claim more than Tails does. Tails uses no swap.
 
 ## 7. Open items
 
-T1. The preconditions of section 3.4. Blocking for the Tails adapter, not
-    for the generic backend of Phase 3 (`DESIGN_QUESTIONS.md` T3-1).
-    Beyond the basic question they include whether `ADD_ONION` with
-    `MaxStreams`, `MaxStreamsCloseCircuit` and `PoWDefensesEnabled` is
-    accepted.
+T1. The preconditions of section 3.4. Items 1 to 4 checked on Tails 7.18
+    (section 3.5), including that `ADD_ONION` with `MaxStreams`,
+    `MaxStreamsCloseCircuit` and `PoWDefensesEnabled` is accepted. Items 5
+    and 6 remain; they do not block the Tails adapter.
 
-T2. Confirm that onion-grater matches an unconfined `/usr/bin/monolith` by
-    executable path, and that the draft profile parses and behaves as
-    intended.
+T2. Confirmed on Tails 7.18: onion-grater matches an unconfined
+    `/usr/bin/monolith` by executable path, and the draft profile parses
+    and behaves as intended.
 
 T3. Decide whether Monolith ships an AppArmor profile of its own before
     asking for inclusion.
