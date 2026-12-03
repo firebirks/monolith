@@ -241,6 +241,15 @@ pub(crate) fn tor_config_on(settings: &TorSettings, filtered: bool) -> Option<Sy
     })
 }
 
+/// Whether saving the preferences is refused for their Tor settings
+/// (`new`, the settings in force being `saved`). Only settings that change
+/// are checked: the others were checked when Monolith started, which
+/// replaces settings it refuses, or are not used, as on Tails, where the
+/// Tor of Tails replaces them and the window offers no way to change them.
+pub(crate) fn tor_change_refused(saved: &TorSettings, new: &TorSettings, filtered: bool) -> bool {
+    new != saved && tor_config_on(new, filtered).is_none()
+}
+
 /// The Tor of Tails (`docs/PLATFORM_TAILS.md` sections 1 and 3), which
 /// no setting changes: its SOCKS port, and its control port filter,
 /// onion-grater, which answers authentication itself and lets the programs
@@ -377,6 +386,18 @@ mod tests {
         settings.cookie_file = COOKIE.to_owned();
         settings.socks = "192.168.1.1:9050".to_owned();
         assert!(tor_config(&settings).is_none());
+    }
+
+    #[test]
+    fn only_tor_settings_that_change_are_checked_when_saved() {
+        let good = defaults().preferences.tor;
+        let mut bad = good.clone();
+        bad.cookie_file = "relative/cookie".to_owned();
+        // Left as they were, as on Tails, where they are not used.
+        assert!(!tor_change_refused(&bad, &bad, true));
+        assert!(!tor_change_refused(&bad, &bad, false));
+        assert!(tor_change_refused(&good, &bad, false));
+        assert!(!tor_change_refused(&bad, &good, false));
     }
 
     #[test]

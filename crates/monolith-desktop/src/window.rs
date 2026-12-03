@@ -225,7 +225,11 @@ impl Window {
                 dialog,
             },
             Effect::Preferences(preferences) => {
-                if config::tor_config_on(&preferences.tor, self.filtered).is_none() {
+                if config::tor_change_refused(
+                    &self.config.preferences.tor,
+                    &preferences.tor,
+                    self.filtered,
+                ) {
                     self.app
                         .effect_done(EffectResult::Failed(Failure::TorSettings));
                     return;
