@@ -384,6 +384,7 @@ fn tor_check(status: &monolith_tor::TorStatus) -> TorCheck {
             TorCheck::AuthenticationFailed
         }
         ControlStatus::Denied => TorCheck::ControlDenied,
+        ControlStatus::Refused => TorCheck::Refused,
         // With the SOCKS proof on, the SOCKS endpoint is not tried without
         // the control endpoint: whether Tor runs is not known.
         ControlStatus::Unavailable if status.socks == SocksStatus::Unproven => TorCheck::NoControl,
@@ -2532,6 +2533,7 @@ mod tests {
             SocksStatus::Reachable,
         ] {
             assert_eq!(check(ControlStatus::Denied, socks), TorCheck::ControlDenied);
+            assert_eq!(check(ControlStatus::Refused, socks), TorCheck::Refused);
         }
         assert_eq!(
             check(ControlStatus::Unavailable, SocksStatus::Unproven),

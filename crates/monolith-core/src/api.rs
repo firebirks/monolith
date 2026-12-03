@@ -431,6 +431,10 @@ pub enum TorCheck {
     /// the cookie file, as it refuses the control socket and the cookie of
     /// Debian's Tor service to an account outside the group `debian-tor`.
     ControlDenied,
+    /// The control endpoint took the authentication, then refused the
+    /// status query: a control port filter whose profile does not name
+    /// this program, as on Tails without Monolith's profile.
+    Refused,
     /// The Tor answering is older than Monolith supports.
     TooOld {
         /// The version Tor reported.

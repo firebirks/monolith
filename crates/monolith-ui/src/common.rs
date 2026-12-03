@@ -84,6 +84,13 @@ pub(crate) fn tor_words(check: Option<&TorCheck>) -> String {
                                           every program of this account then has full control \
                                           of that Tor."
             .to_owned(),
+        Some(TorCheck::Refused) => "The filter in front of the control port of Tor does \
+                                    not let Monolith in. On Tails, Monolith has to be \
+                                    installed as /usr/bin/monolith-desktop and its profile in \
+                                    /etc/onion-grater.d, as the README of the folder \
+                                    integrations/tails of its source says; then press Check \
+                                    again."
+            .to_owned(),
         Some(TorCheck::TooOld { version }) => {
             format!("Tor {version} is too old. Install a newer version of Tor.")
         }

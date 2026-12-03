@@ -267,6 +267,9 @@ answers a SOCKS5 greeting. From that it reports one of:
 - control unavailable: the control endpoint cannot be reached or does not
   speak the protocol;
 - authentication failed;
+- refused: the authentication was taken, then the status query refused,
+  as a control port filter refuses a program its profile does not name
+  (Tails without Monolith's profile, or with Monolith at another path);
 - unsupported Tor: older than the feature baseline;
 - not ready: Tor answers but has no circuit, with the bootstrap progress
   when Tor gave one;

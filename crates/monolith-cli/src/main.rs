@@ -245,6 +245,13 @@ fn describe(status: &TorStatus) -> Vec<String> {
         ControlStatus::InvalidResponse => {
             lines.push("Tor control: answers, but not as Tor".to_owned());
         }
+        ControlStatus::Refused => {
+            lines.push(
+                "Tor control: authenticated, but the status query was refused (a filter whose \
+                 profile does not name this program)"
+                    .to_owned(),
+            );
+        }
         ControlStatus::UnsupportedVersion(version) => lines.push(format!(
             "Tor control: Tor {version} is older than the supported baseline {FEATURE_BASELINE}"
         )),

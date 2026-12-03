@@ -527,6 +527,21 @@ fn authentication_follows_the_configuration_not_the_server() {
             ControlStatus::Reachable { .. }
         ));
         assert_eq!(control.lines()[1], "AUTHENTICATE\r\n");
+
+        // A filter that takes the authentication of a program its profile
+        // does not name, then refuses its commands.
+        let control = FakeControl::start(Script {
+            methods: "NULL",
+            circuit: "510 Command filtered\r\n",
+            ..Script::good()
+        })
+        .await;
+        let backend = system(
+            closed_port().await,
+            control.address,
+            ControlAuth::TrustedFilter,
+        );
+        assert_eq!(backend.status().await.control, ControlStatus::Refused);
     });
 }
 

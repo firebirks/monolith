@@ -248,6 +248,8 @@ pub enum TorCheck {
     /// This account may not use the control endpoint or read the cookie
     /// file.
     ControlDenied,
+    /// A control port filter does not let this program in.
+    Refused,
     /// Too old.
     TooOld {
         /// The version.

@@ -1835,6 +1835,27 @@ fn a_control_endpoint_the_account_may_not_use_offers_tor_browser_or_the_group() 
 }
 
 #[test]
+fn a_filter_that_refuses_monolith_says_what_to_install() {
+    let mut window = Window::new("tor-unavailable", WIDE);
+    window.app.model.open(Dialog::TorDetails);
+    window.settle();
+    window.click("Check again");
+    window.answer(|command| match command {
+        Command::CheckTor => Some(Outcome::Tor(TorCheck::Refused)),
+        _ => None,
+    });
+    for part in [
+        "does not let Monolith in",
+        "/usr/bin/monolith-desktop",
+        "/etc/onion-grater.d",
+    ] {
+        assert!(window.shows_part(part), "{part}: {:#?}", window.shown());
+    }
+    assert_eq!(window.count_part("debian-tor"), 0);
+    assert_eq!(window.count_part("Tor is not running"), 0);
+}
+
+#[test]
 fn notices_end_with_a_period_and_empty_states_have_titles_without_one() {
     let mut window = Window::new("conversation", WIDE);
     window.app.model.open(Dialog::OwnCard {

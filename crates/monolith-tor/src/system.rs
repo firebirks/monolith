@@ -160,8 +160,10 @@ impl SystemTorBackend {
         if version < FEATURE_BASELINE {
             return ControlStatus::UnsupportedVersion(version);
         }
-        let Ok(circuit_established) = control.circuit_established().await else {
-            return ControlStatus::InvalidResponse;
+        let circuit_established = match control.circuit_established().await {
+            Ok(established) => established,
+            Err(TorError::CommandRefused) => return ControlStatus::Refused,
+            Err(_) => return ControlStatus::InvalidResponse,
         };
         let Ok(bootstrap) = control.bootstrap().await else {
             return ControlStatus::InvalidResponse;

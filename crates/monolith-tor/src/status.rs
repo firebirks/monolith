@@ -105,6 +105,10 @@ pub enum ControlStatus {
     /// It answered with something that is not a control reply Monolith
     /// accepts.
     InvalidResponse,
+    /// It took the authentication, then refused the status query, as a
+    /// control port filter refuses a program its profile does not name
+    /// (`510 Command filtered` from onion-grater).
+    Refused,
     /// It reported a Tor below the feature baseline.
     UnsupportedVersion(TorVersion),
     /// It answered every question.
