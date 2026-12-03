@@ -259,6 +259,26 @@ virtual port 80 and a target port from 17600 to 17650, `DEL_ONION`,
 hiddenservicesinglehopmode`, sets `__owningcontrollerprocess`, and passes
 `HS_DESC` events.
 
+### 3.6 The desktop client on Tails
+
+When `/etc/os-release` says `ID=tails`, the desktop client uses the Tor of
+Tails and nothing the user sets:
+
+- SOCKS `127.0.0.1:9050`, not proved through the control port (as on
+  every filtered system);
+- control `127.0.0.1:951`, the filter, with the authentication the filter
+  answers itself (`TrustedFilter`). Only root can bind port 951 or write
+  `/etc/os-release`, so no program of `amnesia` can stand in for the
+  filter;
+- each Onion Service on the first free port of 29170 to 29185, named by
+  the port alone in `ADD_ONION` (section 3.2).
+
+The Tor settings of the settings file are not read for Tor on Tails, and
+the Tor page shows the Tor of Tails in their place. A filter that takes
+the authentication but refuses the status query, because the profile is
+not installed or the binary is not at a path it names, is reported as
+such, with what to install.
+
 ## 4. What is needed, by situation
 
 ### 4.1 Development testing

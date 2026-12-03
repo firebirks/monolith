@@ -22,7 +22,7 @@ use egui::{
     RawInput, Rect, Vec2, ViewportCommand, ViewportId, pos2,
 };
 use monolith_ui::fixtures::{NOW, conversation_window, fixture, long_text, many_contacts};
-use monolith_ui::{App, Effect, EffectResult};
+use monolith_ui::{App, Effect, EffectResult, FixedTor};
 use monolith_ui_kit::avatar::color_index;
 use monolith_ui_kit::{TextField, Theme, fonts, icons, theme};
 use monolith_ui_model::{
@@ -1748,6 +1748,42 @@ fn tor_is_said_the_same_in_its_details_and_in_the_settings() {
     window.click("Connection settings");
     assert!(window.shows("SOCKS endpoint"));
     assert!(window.shows(&said[0]), "{:#?}", window.shown());
+}
+
+#[test]
+fn a_tor_the_platform_decides_offers_no_settings_and_says_its_own_words() {
+    let mut app = fixture("tor-unavailable").unwrap();
+    app.set_fixed_tor(Some(FixedTor {
+        title: "The Tor of Tails".to_owned(),
+        note: "Monolith uses the Tor that Tails runs.".to_owned(),
+        connecting: "Tor is not connected yet. Connect with Tor Connection.".to_owned(),
+        unavailable: "Monolith cannot use the Tor of Tails.".to_owned(),
+    }));
+    let mut window = Window::with(app, WIDE);
+    window.app.model.open(Dialog::TorDetails);
+    window.settle();
+    assert!(
+        window.shows("Monolith cannot use the Tor of Tails."),
+        "{:#?}",
+        window.shown()
+    );
+    for other in ["Tor Browser", "debian-tor", "Tor is not running"] {
+        assert_eq!(window.count_part(other), 0, "{other}");
+    }
+    window.click("Check again");
+    window.answer(|command| match command {
+        Command::CheckTor => Some(Outcome::Tor(TorCheck::Connecting { progress: None })),
+        _ => None,
+    });
+    assert!(window.shows("Tor is not connected yet. Connect with Tor Connection."));
+
+    // The Tor page shows the Tor of the platform in place of the settings.
+    window.click("Connection settings");
+    assert!(window.shows("The Tor of Tails"), "{:#?}", window.shown());
+    assert!(window.shows("Monolith uses the Tor that Tails runs."));
+    for field in ["SOCKS endpoint", "Control endpoint", "Cookie file", "Save"] {
+        assert!(!window.shows(field), "{field}");
+    }
 }
 
 #[test]

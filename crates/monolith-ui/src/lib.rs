@@ -24,7 +24,7 @@ mod sidebar;
 mod transfers;
 
 pub use app::{
-    App, CloseWarning, Effect, EffectResult, Preferences, SettingsPage, ThemeChoice, TorPreset,
-    TorSettings, View, close_warning,
+    App, CloseWarning, Effect, EffectResult, FixedTor, Preferences, SettingsPage, ThemeChoice,
+    TorPreset, TorSettings, View, close_warning,
 };
 pub use shell::show;

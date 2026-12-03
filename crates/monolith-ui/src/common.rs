@@ -6,6 +6,8 @@ use monolith_ui_kit::line::Line;
 use monolith_ui_kit::tor_status::TorState;
 use monolith_ui_model::{Model, Prose, Span, TorCheck, TorIndicator, Waiting};
 
+use crate::app::FixedTor;
+
 /// `prose` as a line to draw, each of its names a name
 /// (`DESIGN_QUESTIONS.md` P7-2).
 pub(crate) fn line(prose: &Prose) -> Line {
@@ -43,8 +45,23 @@ pub(crate) const WHAT_TOR_HIDES: &str = "Tor hides your IP address from your con
                                          you are online.";
 
 /// What the last check of Tor found, and what to do about it: the same
-/// words in the Tor details and on the Tor page of the settings.
-pub(crate) fn tor_words(check: Option<&TorCheck>) -> String {
+/// words in the Tor details and on the Tor page of the settings. With a
+/// Tor the platform decides (`fixed`), what to do is said in its words.
+pub(crate) fn tor_words(check: Option<&TorCheck>, fixed: Option<&FixedTor>) -> String {
+    if let Some(fixed) = fixed {
+        match check {
+            Some(TorCheck::Connecting { .. }) => return fixed.connecting.clone(),
+            Some(
+                TorCheck::NotRunning
+                | TorCheck::NoControl
+                | TorCheck::SocksUnavailable
+                | TorCheck::ControlUnavailable
+                | TorCheck::AuthenticationFailed
+                | TorCheck::ControlDenied,
+            ) => return fixed.unavailable.clone(),
+            None | Some(TorCheck::Ready { .. } | TorCheck::Refused | TorCheck::TooOld { .. }) => {}
+        }
+    }
     match check {
         None => "Tor has not been checked yet.".to_owned(),
         Some(TorCheck::Ready { version, .. }) => format!("Tor {version} is running."),

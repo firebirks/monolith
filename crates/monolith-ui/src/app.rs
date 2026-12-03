@@ -61,6 +61,24 @@ pub struct TorPreset {
     pub settings: TorSettings,
 }
 
+/// A Tor the platform decides and the user does not set, such as the Tor
+/// of Tails behind its control port filter; given by the desktop. The Tor
+/// page shows it in place of the connection settings, and the words about
+/// Tor tell what to do on that platform, not about Tor Browser, a Tor
+/// service or the connection settings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FixedTor {
+    /// The title of the row that stands for the connection settings.
+    pub title: String,
+    /// What that row says: which Tor Monolith uses, and that nothing is
+    /// set.
+    pub note: String,
+    /// What is said while Tor is connecting.
+    pub connecting: String,
+    /// What is said when that Tor cannot be used.
+    pub unavailable: String,
+}
+
 /// The preferences kept in the settings file. Nothing else is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Preferences {
@@ -276,6 +294,8 @@ pub struct App {
     pub(crate) last_conversation: Option<UiContactId>,
     /// The Tor settings offered on the Tor page, the default first.
     pub(crate) tor_presets: Vec<TorPreset>,
+    /// The Tor of the platform, which replaces the Tor settings.
+    pub(crate) fixed_tor: Option<FixedTor>,
     /// The data directory named when Monolith was started was refused
     /// (`docs/PLATFORM_TAILS.md` section 5).
     pub(crate) data_dir_refused: bool,
@@ -327,6 +347,7 @@ impl App {
             focus_search: false,
             last_conversation: None,
             tor_presets: Vec::new(),
+            fixed_tor: None,
             data_dir_refused: false,
             toast_area: None,
             effects: Vec::new(),
@@ -343,6 +364,12 @@ impl App {
     /// Sets the Tor settings offered on the Tor page, the default first.
     pub fn set_tor_presets(&mut self, presets: Vec<TorPreset>) {
         self.tor_presets = presets;
+    }
+
+    /// Says that the platform decides which Tor Monolith uses: the Tor page
+    /// then offers no settings.
+    pub fn set_fixed_tor(&mut self, fixed: Option<FixedTor>) {
+        self.fixed_tor = fixed;
     }
 
     /// A window for tests and screenshots: a fixed time, default

@@ -251,16 +251,23 @@ pub fn run(options: Options) -> Result<(), StartError> {
         Some(path) => config::read(path, defaults),
         None => defaults,
     };
-    let tor_settings_refused = (config::tor_config_on(&config.preferences.tor, filtered).is_none()
-        || !cookie_here(Path::new(present::typed_path(
-            &config.preferences.tor.cookie_file,
-        ))))
+    // On Tails the Tor of Tails is used, and the Tor settings are not.
+    let tor_settings_refused = !tails
+        && (config::tor_config_on(&config.preferences.tor, filtered).is_none()
+            || !cookie_here(Path::new(present::typed_path(
+                &config.preferences.tor.cookie_file,
+            ))))
         && config.preferences.tor != default_tor;
     if tor_settings_refused {
         config.preferences.tor = default_tor;
     }
     // The default endpoints always parse; nothing else is ever used.
-    let Some(tor) = backend_config(&config.preferences.tor, filtered) else {
+    let tor = if tails {
+        config::tails_tor()
+    } else {
+        backend_config(&config.preferences.tor, filtered)
+    };
+    let Some(tor) = tor else {
         return Err(StartError::Window);
     };
     let (data_dir, data_dir_refused) =
@@ -313,6 +320,7 @@ pub fn run(options: Options) -> Result<(), StartError> {
                 config.preferences.clone(),
             );
             app.set_tor_presets(presets);
+            app.set_fixed_tor(tails.then(places::tails_tor_words));
             if tor_settings_refused {
                 app.effect_done(EffectResult::Failed(Failure::TorSettings));
             }

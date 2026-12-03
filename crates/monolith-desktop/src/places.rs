@@ -4,7 +4,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use monolith_ui::{TorPreset, TorSettings};
+use monolith_ui::{FixedTor, TorPreset, TorSettings};
 
 fn absolute(variable: &str) -> Option<PathBuf> {
     std::env::var_os(variable)
@@ -266,6 +266,24 @@ fn expert_bundle() -> TorSettings {
         })
         .unwrap_or_default();
     settings("127.0.0.1:9050", "127.0.0.1:9051", cookie)
+}
+
+/// What the window says of the Tor of Tails, which it uses in place of the
+/// Tor settings (`config::tails_tor`).
+pub fn tails_tor_words() -> FixedTor {
+    FixedTor {
+        title: "The Tor of Tails".to_owned(),
+        note: "Monolith uses the Tor that Tails runs, through its control port filter, \
+               which lets Monolith publish its onion services and nothing else. There is \
+               nothing to set."
+            .to_owned(),
+        connecting: "Tor is not connected yet. Connect to Tor with Tor Connection, then \
+                     press Check again."
+            .to_owned(),
+        unavailable: "Monolith cannot use the Tor of Tails. Connect to Tor with Tor \
+                      Connection, then press Check again."
+            .to_owned(),
+    }
 }
 
 /// The settings the user can pick from, the default first.

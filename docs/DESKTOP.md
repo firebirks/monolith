@@ -163,8 +163,8 @@ no top bar while the list is shown, shows the same state beside the
 identity switcher. The labels name Tor, not the contact: whether a contact
 is online is never known. The Tor details dialog says what the last
 check found in plain words (not running, SOCKS or control not working,
-authentication refused, too old, outdated) and offers a check and the
-settings. While the SOCKS endpoint is not tried for want of the control
+authentication refused, refused by a control port filter, too old,
+outdated) and offers a check and the settings. While the SOCKS endpoint is not tried for want of the control
 endpoint, it names the control port instead of saying that Tor is not
 running (P7-15). Nothing in the client offers to connect without Tor. Outside
 Tails and Whonix the client dials only once Tor has listed its SOCKS
@@ -174,6 +174,11 @@ SOCKS endpoint, the check says that SOCKS is not working. Step 21 of the
 private Tor network test (`tests/tor-network/README.md`) runs two clients
 with this configuration against real Tor processes, driven through their
 window code by `crates/monolith-desktop/examples/tor_smoke.rs`.
+
+On Tails the client uses the Tor of Tails and no Tor settings
+(`PLATFORM_TAILS.md` section 3.6): the Tor page says so in place of the
+settings, and the Tor details tell to connect with Tor Connection instead
+of naming Tor Browser, a Tor service or the settings.
 
 A message that cannot be delivered stays Queued; the conversation says
 why, from the runtime's last deferral: the contact could not be reached,

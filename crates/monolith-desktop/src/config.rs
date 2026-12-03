@@ -241,6 +241,28 @@ pub(crate) fn tor_config_on(settings: &TorSettings, filtered: bool) -> Option<Sy
     })
 }
 
+/// The Tor of Tails (`docs/PLATFORM_TAILS.md` sections 1 and 3), which
+/// no setting changes: its SOCKS port, and its control port filter,
+/// onion-grater, which answers authentication itself and lets the programs
+/// its profile names publish Onion Services on the ports of its range
+/// ([`OnionTarget::FilterRange`]) and do nothing else.
+///
+/// Authentication is left to the filter only here, where the platform
+/// provides the access control around it: Tails was recognized by files
+/// only root can write (`places::is_tails`), the filter listens on port
+/// 951, which only root can bind, and Tor holds port 9050 for as long as
+/// Tails runs. The SOCKS endpoint is not proved, as on every filtered
+/// system ([`socks_proof`]).
+pub fn tails_tor() -> Option<SystemTorConfig> {
+    Some(SystemTorConfig {
+        socks: Endpoint::parse("127.0.0.1:9050").ok()?,
+        control: Endpoint::parse("127.0.0.1:951").ok()?,
+        auth: ControlAuth::TrustedFilter,
+        socks_proof: socks_proof(true),
+        target: OnionTarget::FilterRange,
+    })
+}
+
 /// Whether a dial waits until Tor proved the SOCKS endpoint its own
 /// ([`SocksProof::ControlListeners`]), on a system whose Tor is the
 /// platform's own behind a filter (`filtered`), or not.
@@ -355,6 +377,33 @@ mod tests {
         settings.cookie_file = COOKIE.to_owned();
         settings.socks = "192.168.1.1:9050".to_owned();
         assert!(tor_config(&settings).is_none());
+    }
+
+    #[test]
+    fn the_tor_of_tails_is_its_filter_and_the_range_of_its_profile() {
+        let tails = tails_tor();
+        assert_eq!(
+            tails,
+            Some(SystemTorConfig {
+                socks: Endpoint::parse("127.0.0.1:9050").unwrap(),
+                control: Endpoint::parse("127.0.0.1:951").unwrap(),
+                auth: ControlAuth::TrustedFilter,
+                socks_proof: SocksProof::Off,
+                target: OnionTarget::FilterRange,
+            })
+        );
+        // No setting leads there: settings always authenticate with
+        // SAFECOOKIE and let the system choose the listener's port.
+        let settings = TorSettings {
+            socks: "127.0.0.1:9050".to_owned(),
+            control: "127.0.0.1:951".to_owned(),
+            cookie_file: COOKIE.to_owned(),
+        };
+        for filtered in [false, true] {
+            let config = tor_config_on(&settings, filtered).unwrap();
+            assert!(matches!(config.auth, ControlAuth::SafeCookie { .. }));
+            assert_eq!(config.target, OnionTarget::AnyPort);
+        }
     }
 
     #[test]

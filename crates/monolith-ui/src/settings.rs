@@ -813,7 +813,7 @@ fn mode_menu(
 
 fn tor(ui: &mut Ui, app: &mut App, theme: &Theme) {
     // As the Tor details say it.
-    let words = common::tor_words(app.model.tor_check());
+    let words = common::tor_words(app.model.tor_check(), app.fixed_tor.as_ref());
     let (state, label) = common::tor_state(&app.model);
     let checking = app.model.tor_checking();
     let outdated = common::tor_outdated(app.model.tor_check());
@@ -851,6 +851,22 @@ fn tor(ui: &mut Ui, app: &mut App, theme: &Theme) {
     }
 
     section(ui, theme, "Connection");
+    if let Some(fixed) = &app.fixed_tor {
+        SettingsGroup::new("tor-fixed").show(ui, |rows| {
+            rows.row(
+                SettingsRow::new("fixed", &fixed.title)
+                    .description(&fixed.note)
+                    .icon(icons::NETWORK),
+            );
+        });
+        ui.add_space(theme.space.xs);
+        caption(
+            ui,
+            theme,
+            "Monolith only reaches other people through Tor. There is no direct connection.",
+        );
+        return;
+    }
     let mut save = false;
     let mut picked: Option<usize> = None;
     let hint = app

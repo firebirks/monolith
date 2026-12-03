@@ -1888,7 +1888,7 @@ fn tor_details(ctx: &Context, app: &mut App) {
     let checking = app.model.tor_checking();
     let found = app.model.tor_check();
     let ready = matches!(found, Some(TorCheck::Ready { .. }));
-    let words = common::tor_words(found);
+    let words = common::tor_words(found, app.fixed_tor.as_ref());
     let outdated = common::tor_outdated(found);
     let (mut check, mut settings, mut close_clicked) = (false, false, false);
     let out = Modal::new("tor-details", "Tor").show(
