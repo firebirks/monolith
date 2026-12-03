@@ -9,7 +9,9 @@ Onion Service through Tails' filtered control port while Tor runs with its
 syscall sandbox, was checked on Tails 7.18 on 2026-12-03 and holds, against
 a statement in Tor's own manual (section 3.3). Section 3.5 records the
 checks. Section 3.4 lists what had to be verified before the Tails adapter;
-items 5 and 6 are still open and do not block it. They do not gate the
+items 5 and 6 are still open and do not block it. The desktop client uses
+the Tor of Tails (section 3.6); two of its instances exchanged messages on
+the same Tails 7.18 (section 3.5). They do not gate the
 generic system Tor backend of Phase 3 (`DESIGN_QUESTIONS.md` T3-1).
 
 Statements about Tails come from the sources in section 9, read on
@@ -193,7 +195,9 @@ Status of each item, from the checks of section 3.5:
    runs in a network namespace or has a firewall rule of its own was not
    checked.
 4. Verified: the draft profile is accepted as it is, for the two forms
-   with target `29170`.
+   with target `29170`; the profile with the range of section 3.2 is
+   accepted for new services with targets `29170` and `29171`, sent by
+   the desktop client.
 5. Not verified.
 6. No workaround was needed. The sandbox and Tails' Tor configuration were
    left as they are.
@@ -251,6 +255,30 @@ open, it authenticates only with SAFECOOKIE, which the filter does not
 offer, and its listener port is chosen by the system. A changed endpoint
 is said to be saved but is not kept, since nothing is written without the
 Persistent Storage.
+
+The desktop client of `b3d5268`, installed as `/usr/bin/monolith-desktop`,
+in two instances, each in an ephemeral session:
+
+- With the profile above, which does not name `/usr/bin/monolith-desktop`,
+  the filter logs `filter: None` and refuses `GETINFO
+  status/circuit-established`. The Tor details and the Tor page say that
+  the filter does not let Monolith in and what to install; the Tor page
+  shows the Tor of Tails in place of the settings.
+- With `integrations/tails/onion-grater/monolith.yml` of that commit
+  installed, Check again says "Tor 0.4.9.17 is running" and the client is
+  connected.
+- One identity in each instance: their listeners took `127.0.0.1:29170`
+  and `127.0.0.1:29171`, and the services were published.
+- The card of the second identity added in the first: the request came
+  through, was accepted, and messages were delivered both ways. Both
+  services belong to the same Tor.
+- The only command the filter refused in either instance is `GETINFO
+  status/bootstrap-phase`, which the profile leaves out; the progress is
+  then unknown (`TOR_CONTROL_SURFACE.md`), and readiness comes from
+  `status/circuit-established`.
+- Not exercised: a service restored from its key, `DEL_ONION`, the
+  Persistent Storage, a reconnection of Tor, a file transfer, and a dial
+  from another Tor.
 
 OnionShare's profile matches `/usr/bin/onionshare` and
 `/usr/bin/onionshare-cli` for `amnesia`. It allows `ADD_ONION` with
@@ -392,8 +420,8 @@ T1. The preconditions of section 3.4. Items 1 to 4 checked on Tails 7.18
     and 6 remain; they do not block the Tails adapter.
 
 T2. Confirmed on Tails 7.18: onion-grater matches an unconfined
-    `/usr/bin/monolith` by executable path, and the draft profile parses
-    and behaves as intended.
+    `/usr/bin/monolith` and `/usr/bin/monolith-desktop` by executable
+    path, and the profile parses and behaves as intended.
 
 T3. Decide whether Monolith ships an AppArmor profile of its own before
     asking for inclusion.

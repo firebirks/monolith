@@ -1,7 +1,8 @@
 ## onion-grater profile for Monolith on Tails.
 ##
-## DRAFT. Checked on Tails 7.18 with target port 29170 only
-## (docs/PLATFORM_TAILS.md section 3.5).
+## DRAFT. Checked on Tails 7.18 with the desktop client, new services with
+## target ports 29170 and 29171; a service restored from its key only with
+## 29170 (docs/PLATFORM_TAILS.md section 3.5).
 ##
 ## Install as /etc/onion-grater.d/monolith.yml (root, mode 0644). The filter
 ## reads profiles on every new client connection; no restart is needed.
