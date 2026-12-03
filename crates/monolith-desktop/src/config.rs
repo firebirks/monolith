@@ -6,7 +6,7 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use monolith_runtime::{ControlAuth, Endpoint, SocksProof, SystemTorConfig};
+use monolith_runtime::{ControlAuth, Endpoint, OnionTarget, SocksProof, SystemTorConfig};
 use monolith_ui::{Preferences, ThemeChoice, TorSettings};
 use monolith_ui_model::present;
 
@@ -237,6 +237,7 @@ pub(crate) fn tor_config_on(settings: &TorSettings, filtered: bool) -> Option<Sy
         control,
         auth: ControlAuth::SafeCookie { cookie_file },
         socks_proof: socks_proof(filtered),
+        target: OnionTarget::AnyPort,
     })
 }
 

@@ -20,8 +20,8 @@ use std::process::ExitCode;
 
 use monolith_protocol::limits::PROTOCOL_VERSION;
 use monolith_tor::{
-    Bootstrap, ControlAuth, ControlStatus, Endpoint, FEATURE_BASELINE, RECOMMENDED, Readiness,
-    SocksProof, SocksStatus, SystemTorBackend, SystemTorConfig, TorBackend, TorStatus,
+    Bootstrap, ControlAuth, ControlStatus, Endpoint, FEATURE_BASELINE, OnionTarget, RECOMMENDED,
+    Readiness, SocksProof, SocksStatus, SystemTorBackend, SystemTorConfig, TorBackend, TorStatus,
 };
 
 const USAGE: &str = "\
@@ -204,6 +204,7 @@ fn parse_options(args: &[String]) -> Result<(SystemTorConfig, Vec<String>), Stri
             control,
             auth,
             socks_proof: SocksProof::Off,
+            target: OnionTarget::AnyPort,
         },
         words,
     ))

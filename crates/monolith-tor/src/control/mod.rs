@@ -9,7 +9,7 @@ pub(crate) mod auth;
 pub(crate) mod command;
 mod reply;
 
-use core::net::{SocketAddr, SocketAddrV4};
+use core::net::SocketAddr;
 use std::path::Path;
 
 use monolith_identity::{OnionServiceKey, ServiceId};
@@ -17,7 +17,7 @@ use monolith_protocol::limits::{CONTROL_COMMAND_TIMEOUT, CONTROL_CONNECT_TIMEOUT
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use zeroize::Zeroizing;
 
-pub(crate) use command::OnionKey;
+pub(crate) use command::{OnionKey, Target};
 pub use reply::{Reply, ReplyParser};
 
 use self::auth::{
@@ -165,11 +165,11 @@ impl ControlConnection {
         parse_socks_listeners(&reply, socks)
     }
 
-    /// `ADD_ONION`, with `target` as the address Tor connects to.
+    /// `ADD_ONION`, with `target` as where Tor connects to.
     pub(crate) async fn add_onion(
         &mut self,
         key: OnionKey<'_>,
-        target: SocketAddrV4,
+        target: Target,
     ) -> Result<(OnionServiceKey, Option<OnionServiceSecret>), TorError> {
         let new = matches!(key, OnionKey::New);
         let reply = self.command(&Command::AddOnion { key, target }).await?;

@@ -13,7 +13,7 @@ use zeroize::Zeroizing;
 
 use super::auth::NONCE_LEN;
 use crate::secret::hex;
-use crate::{OnionServiceSecret, TorError};
+use crate::{FILTER_TARGET_PORTS, OnionServiceSecret, TorError};
 
 /// The key part of an `ADD_ONION`.
 pub(crate) enum OnionKey<'a> {
@@ -21,6 +21,17 @@ pub(crate) enum OnionKey<'a> {
     New,
     /// `ED25519-V3:<key>`: a key Tor returned earlier.
     Existing(&'a OnionServiceSecret),
+}
+
+/// Where Tor connects for an `ADD_ONION`: the listener Monolith bound
+/// (`docs/TOR_CONTROL_SURFACE.md` section 2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Target {
+    /// `<address>:<port>`: a loopback address and a port other than 0.
+    Address(SocketAddrV4),
+    /// `<port>`, which Tor takes as a port of `127.0.0.1`: a port of
+    /// [`FILTER_TARGET_PORTS`], the only form a filter profile allows.
+    Port(u16),
 }
 
 /// A control command.
@@ -40,10 +51,7 @@ pub(crate) enum Command<'a> {
     /// `GETINFO net/listeners/socks`
     SocksListeners,
     /// `ADD_ONION` in one of its two forms, with the listener as target.
-    AddOnion {
-        key: OnionKey<'a>,
-        target: SocketAddrV4,
-    },
+    AddOnion { key: OnionKey<'a>, target: Target },
     /// `DEL_ONION <service id>`
     DelOnion(&'a ServiceId),
 }
@@ -52,7 +60,8 @@ impl Command<'_> {
     /// The command line, with CRLF. The buffer is erased when dropped,
     /// because `ADD_ONION` with an existing key carries the key.
     ///
-    /// Fails only for an `ADD_ONION` target that is not a loopback address.
+    /// Fails only for an `ADD_ONION` target that is not a loopback address,
+    /// or a port alone outside [`FILTER_TARGET_PORTS`].
     pub(crate) fn encode(&self) -> Result<Zeroizing<Vec<u8>>, TorError> {
         let mut line = Zeroizing::new(Vec::with_capacity(256));
         match self {
@@ -72,9 +81,15 @@ impl Command<'_> {
             Self::BootstrapPhase => line.extend_from_slice(b"GETINFO status/bootstrap-phase"),
             Self::SocksListeners => line.extend_from_slice(b"GETINFO net/listeners/socks"),
             Self::AddOnion { key, target } => {
-                if !target.ip().is_loopback() || target.port() == 0 {
-                    return Err(TorError::Listener);
-                }
+                let target = match target {
+                    Target::Address(address)
+                        if address.ip().is_loopback() && address.port() != 0 =>
+                    {
+                        format!("{}:{}", address.ip(), address.port())
+                    }
+                    Target::Port(port) if FILTER_TARGET_PORTS.contains(port) => port.to_string(),
+                    _ => return Err(TorError::Listener),
+                };
                 line.extend_from_slice(b"ADD_ONION ");
                 match key {
                     OnionKey::New => line.extend_from_slice(b"NEW:ED25519-V3"),
@@ -86,9 +101,7 @@ impl Command<'_> {
                 line.extend_from_slice(
                     format!(
                         " Flags=MaxStreamsCloseCircuit MaxStreams={ONION_MAX_STREAMS} \
-                         PoWDefensesEnabled=1 Port={ONION_VIRTUAL_PORT},{}:{}",
-                        target.ip(),
-                        target.port()
+                         PoWDefensesEnabled=1 Port={ONION_VIRTUAL_PORT},{target}"
                     )
                     .as_bytes(),
                 );
@@ -120,7 +133,7 @@ mod tests {
 
     #[test]
     fn every_command_is_byte_for_byte_the_documented_one() {
-        let target = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 41234);
+        let target = Target::Address(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 41234));
         assert_eq!(text(&Command::ProtocolInfo), "PROTOCOLINFO 1\r\n");
         assert_eq!(
             text(&Command::AuthChallenge(&[0xAB; 32])),
@@ -166,6 +179,26 @@ mod tests {
                 "A".repeat(86)
             )
         );
+        // The forms of a filter profile: the target is the port alone.
+        assert_eq!(
+            text(&Command::AddOnion {
+                key: OnionKey::New,
+                target: Target::Port(29170)
+            }),
+            "ADD_ONION NEW:ED25519-V3 Flags=MaxStreamsCloseCircuit MaxStreams=8 \
+             PoWDefensesEnabled=1 Port=29170,29170\r\n"
+        );
+        assert_eq!(
+            text(&Command::AddOnion {
+                key: OnionKey::Existing(&secret),
+                target: Target::Port(29185)
+            }),
+            format!(
+                "ADD_ONION ED25519-V3:{}== Flags=MaxStreamsCloseCircuit MaxStreams=8 \
+                 PoWDefensesEnabled=1 Port=29170,29185\r\n",
+                "A".repeat(86)
+            )
+        );
         let id = service();
         assert_eq!(
             text(&Command::DelOnion(&id)),
@@ -175,9 +208,14 @@ mod tests {
 
     #[test]
     fn add_onion_never_carries_a_forbidden_flag_or_option() {
-        let target = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 41234);
         let secret = OnionServiceSecret::from_bytes(&[7; 64]);
-        for key in [OnionKey::New, OnionKey::Existing(&secret)] {
+        for (key, target) in [
+            (
+                OnionKey::New,
+                Target::Address(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 41234)),
+            ),
+            (OnionKey::Existing(&secret), Target::Port(29170)),
+        ] {
             let line = text(&Command::AddOnion { key, target });
             for forbidden in [
                 "Detach",
@@ -203,9 +241,9 @@ mod tests {
     #[test]
     fn add_onion_refuses_a_target_that_is_not_loopback() {
         for target in [
-            SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 41234),
-            SocketAddrV4::new(Ipv4Addr::new(10, 152, 152, 11), 29170),
-            SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0),
+            Target::Address(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 41234)),
+            Target::Address(SocketAddrV4::new(Ipv4Addr::new(10, 152, 152, 11), 29170)),
+            Target::Address(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)),
         ] {
             assert!(
                 Command::AddOnion {
@@ -214,7 +252,31 @@ mod tests {
                 }
                 .encode()
                 .is_err(),
-                "{target}"
+                "{target:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn add_onion_names_a_port_alone_only_from_the_filter_range() {
+        for port in [0, 80, 29169, 29186, 41234, u16::MAX] {
+            assert!(
+                Command::AddOnion {
+                    key: OnionKey::New,
+                    target: Target::Port(port)
+                }
+                .encode()
+                .is_err(),
+                "{port}"
+            );
+        }
+        for port in FILTER_TARGET_PORTS {
+            assert!(
+                text(&Command::AddOnion {
+                    key: OnionKey::New,
+                    target: Target::Port(port)
+                })
+                .ends_with(&format!(" Port=29170,{port}\r\n"))
             );
         }
     }

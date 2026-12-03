@@ -36,7 +36,7 @@ use monolith_protocol::body::{Message, MessageId};
 use monolith_protocol::session::Action;
 use monolith_protocol::text::ChatText;
 use monolith_tor::{
-    ControlAuth, Endpoint, KeySource, OnionService, PublishedOnionService, SocksProof,
+    ControlAuth, Endpoint, KeySource, OnionService, OnionTarget, PublishedOnionService, SocksProof,
     SystemTorBackend, SystemTorConfig, TorBackend,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -67,6 +67,7 @@ fn config(side: &str) -> SystemTorConfig {
             cookie_file: PathBuf::from(var("COOKIE")),
         },
         socks_proof: SocksProof::Off,
+        target: OnionTarget::AnyPort,
     }
 }
 

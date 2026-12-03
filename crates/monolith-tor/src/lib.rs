@@ -39,7 +39,10 @@ mod system;
 #[cfg(test)]
 mod testing;
 
-pub use config::{ControlAuth, Endpoint, SOCKS_PROOF_LIFETIME, SocksProof, SystemTorConfig};
+pub use config::{
+    ControlAuth, Endpoint, FILTER_TARGET_PORTS, OnionTarget, SOCKS_PROOF_LIFETIME, SocksProof,
+    SystemTorConfig,
+};
 pub use error::TorError;
 pub use mock::{DialHold, MockNetwork, MockOnionService, MockTorBackend};
 pub use secret::{IsolationGroup, ONION_SECRET_LEN, OnionServiceSecret};

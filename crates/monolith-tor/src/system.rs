@@ -15,13 +15,13 @@ use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
-use crate::control::{ControlConnection, OnionKey};
+use crate::control::{ControlConnection, OnionKey, Target};
 use crate::socks;
 use crate::stream::{TorStream, connect};
 use crate::{
-    ControlAuth, ControlStatus, FEATURE_BASELINE, IsolationGroup, KeySource, OnionService,
-    OnionServiceSecret, SOCKS_PROOF_LIFETIME, SocksProof, SocksStatus, SystemTorConfig, TorBackend,
-    TorError, TorStatus,
+    ControlAuth, ControlStatus, FEATURE_BASELINE, FILTER_TARGET_PORTS, IsolationGroup, KeySource,
+    OnionService, OnionServiceSecret, OnionTarget, SOCKS_PROOF_LIFETIME, SocksProof, SocksStatus,
+    SystemTorConfig, TorBackend, TorError, TorStatus,
 };
 
 /// A [`TorBackend`] that uses a Tor the system runs.
@@ -248,16 +248,16 @@ impl TorBackend for SystemTorBackend {
         if control.version() < FEATURE_BASELINE {
             return Err(TorError::UnsupportedTorVersion);
         }
-        // Loopback only, with a port the operating system chooses. The
-        // Onion Service is the only intended way in; the listener is
-        // reachable by local processes, which is why every stream has to
-        // pass the handshake.
-        // The one listener: on 127.0.0.1, from a SocketAddr.
-        #[allow(clippy::disallowed_methods)]
-        let bound = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).await;
-        let listener = bound.map_err(|_| TorError::Listener)?;
-        let SocketAddr::V4(target) = listener.local_addr().map_err(|_| TorError::Listener)? else {
+        // Loopback only. The Onion Service is the only intended way in;
+        // the listener is reachable by local processes, which is why every
+        // stream has to pass the handshake.
+        let listener = bind_listener(self.config.target).await?;
+        let SocketAddr::V4(bound) = listener.local_addr().map_err(|_| TorError::Listener)? else {
             return Err(TorError::Listener);
+        };
+        let target = match self.config.target {
+            OnionTarget::AnyPort => Target::Address(bound),
+            OnionTarget::FilterRange => Target::Port(bound.port()),
         };
         let (service_key, secret) = match &key {
             KeySource::Generate => control.add_onion(OnionKey::New, target).await?,
@@ -283,6 +283,25 @@ impl TorBackend for SystemTorBackend {
             failures: Arc::clone(&self.failures),
         })
     }
+}
+
+/// The listener of one Onion Service, on `127.0.0.1`: on a port the
+/// operating system chooses, or on the first port of
+/// [`FILTER_TARGET_PORTS`] that no other socket holds.
+async fn bind_listener(target: OnionTarget) -> Result<TcpListener, TorError> {
+    let ports = match target {
+        OnionTarget::AnyPort => 0..=0,
+        OnionTarget::FilterRange => FILTER_TARGET_PORTS,
+    };
+    for port in ports {
+        // The one listener: on 127.0.0.1, from a SocketAddr.
+        #[allow(clippy::disallowed_methods)]
+        let bound = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)).await;
+        if let Ok(listener) = bound {
+            return Ok(listener);
+        }
+    }
+    Err(TorError::Listener)
 }
 
 /// An Onion Service published on a system Tor.

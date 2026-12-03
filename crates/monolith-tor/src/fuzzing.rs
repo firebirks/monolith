@@ -11,7 +11,7 @@ use core::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use monolith_identity::OnionServiceKey;
 
 use crate::config::EndpointKind;
-use crate::control::{OnionKey, auth, command::Command};
+use crate::control::{OnionKey, Target, auth, command::Command};
 pub use crate::control::{Reply, ReplyParser};
 pub use crate::socks::{ConnectReply, decode_connect_reply};
 use crate::{Bootstrap, Endpoint, OnionServiceSecret, TorError, TorVersion};
@@ -69,7 +69,7 @@ pub fn add_onion_line(key: &[u8; 64], port: u16) -> Option<Vec<u8>> {
     let secret = OnionServiceSecret::from_bytes(key);
     Command::AddOnion {
         key: OnionKey::Existing(&secret),
-        target: SocketAddrV4::new(Ipv4Addr::LOCALHOST, port),
+        target: Target::Address(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)),
     }
     .encode()
     .ok()

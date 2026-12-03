@@ -8,6 +8,7 @@
 
 use core::fmt;
 use core::net::SocketAddr;
+use core::ops::RangeInclusive;
 use core::time::Duration;
 use std::path::PathBuf;
 
@@ -133,6 +134,30 @@ pub enum SocksProof {
 /// a lost Onion Service end a proof at once.
 pub const SOCKS_PROOF_LIFETIME: Duration = Duration::from_secs(30);
 
+/// The listener ports a control port filter lets `ADD_ONION` name, for
+/// [`OnionTarget::FilterRange`]: the ports the Tails profile names
+/// (`docs/PLATFORM_TAILS.md` section 3.2). One for each local identity,
+/// the service that creating an identity publishes for a moment, and ports
+/// other programs hold.
+pub const FILTER_TARGET_PORTS: RangeInclusive<u16> = 29170..=29185;
+
+/// Where Tor sends the streams of an Onion Service: the port of
+/// `127.0.0.1` its listener is bound to, and how `ADD_ONION` names it
+/// (`docs/TOR_CONTROL_SURFACE.md` section 2).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OnionTarget {
+    /// A port the operating system chooses, named `127.0.0.1:<port>`: a
+    /// Tor on the same host that no filter stands in front of.
+    #[default]
+    AnyPort,
+    /// The first port of [`FILTER_TARGET_PORTS`] that can be bound, named
+    /// by the port alone, which Tor takes as a port of `127.0.0.1`: a
+    /// filter whose profile names the ports, as on Tails. Each service has
+    /// a listener of its own, so a stream still says which service it was
+    /// sent to. With every port of the range taken, nothing is published.
+    FilterRange,
+}
+
 /// The configuration of a [`crate::SystemTorBackend`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SystemTorConfig {
@@ -144,6 +169,8 @@ pub struct SystemTorConfig {
     pub auth: ControlAuth,
     /// Whether a dial waits for proof that the SOCKS endpoint is Tor's.
     pub socks_proof: SocksProof,
+    /// Where the streams of a published Onion Service arrive.
+    pub target: OnionTarget,
 }
 
 #[cfg(test)]

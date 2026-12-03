@@ -22,9 +22,9 @@ use std::time::Duration;
 use hmac::{Hmac, KeyInit, Mac};
 use monolith_identity::{IdentitySecretKey, OnionServiceKey, ServiceId};
 use monolith_tor::{
-    Bootstrap, ControlAuth, ControlStatus, Endpoint, KeySource, OnionService, OnionServiceSecret,
-    Readiness, SOCKS_PROOF_LIFETIME, SocksProof, SocksStatus, SystemTorBackend, SystemTorConfig,
-    TorBackend, TorError,
+    Bootstrap, ControlAuth, ControlStatus, Endpoint, FILTER_TARGET_PORTS, KeySource, OnionService,
+    OnionServiceSecret, OnionTarget, Readiness, SOCKS_PROOF_LIFETIME, SocksProof, SocksStatus,
+    SystemTorBackend, SystemTorConfig, TorBackend, TorError,
 };
 use sha2::Sha256;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -349,6 +349,7 @@ fn system(socks: SocketAddr, control: SocketAddr, auth: ControlAuth) -> SystemTo
         control: Endpoint::tcp(control).unwrap(),
         auth,
         socks_proof: SocksProof::Off,
+        target: OnionTarget::AnyPort,
     })
 }
 
@@ -359,6 +360,7 @@ fn proved(socks: SocketAddr, control: SocketAddr, auth: ControlAuth) -> SystemTo
         control: Endpoint::tcp(control).unwrap(),
         auth,
         socks_proof: SocksProof::ControlListeners,
+        target: OnionTarget::AnyPort,
     })
 }
 
@@ -425,6 +427,7 @@ fn backend_with(socks: SocketAddr) -> SystemTorBackend {
         control: Endpoint::tcp(socks).unwrap(),
         auth: any_cookie(),
         socks_proof: SocksProof::Off,
+        target: OnionTarget::AnyPort,
     })
 }
 
@@ -698,6 +701,82 @@ fn two_published_services_coexist_and_each_owns_its_listener() {
                 ServiceId::from_key(&key(77)).as_str()
             )]
         );
+        second.close().await.unwrap();
+    });
+}
+
+#[test]
+fn services_behind_a_filter_take_the_first_free_port_of_its_range() {
+    // On Tails the profile names the target ports: each service binds the
+    // first port of the range no socket holds, ADD_ONION names that port
+    // alone, and with the whole range taken nothing is sent to Tor.
+    run(async {
+        let control = FakeControl::start(Script {
+            methods: "NULL",
+            ..Script::good()
+        })
+        .await;
+        let backend = SystemTorBackend::new(SystemTorConfig {
+            socks: Endpoint::tcp(closed_port().await).unwrap(),
+            control: Endpoint::tcp(control.address).unwrap(),
+            auth: ControlAuth::TrustedFilter,
+            socks_proof: SocksProof::Off,
+            target: OnionTarget::FilterRange,
+        });
+        let added = || -> Vec<String> {
+            control
+                .lines()
+                .into_iter()
+                .filter(|line| line.starts_with("ADD_ONION"))
+                .collect()
+        };
+        let port_of = |line: &str| -> u16 {
+            let prefix = "ADD_ONION NEW:ED25519-V3 Flags=MaxStreamsCloseCircuit MaxStreams=8 \
+                          PoWDefensesEnabled=1 Port=29170,";
+            let port = line
+                .strip_prefix(prefix)
+                .unwrap()
+                .strip_suffix("\r\n")
+                .unwrap();
+            assert!(port.bytes().all(|digit| digit.is_ascii_digit()), "{line}");
+            port.parse().unwrap()
+        };
+
+        let mut first = backend.publish_onion(KeySource::Generate).await.unwrap();
+        let mut second = backend.publish_onion(KeySource::Generate).await.unwrap();
+        let ports: Vec<u16> = added().iter().map(|line| port_of(line)).collect();
+        assert_eq!(ports.len(), 2);
+        assert!(FILTER_TARGET_PORTS.contains(&ports[0]));
+        assert!(FILTER_TARGET_PORTS.contains(&ports[1]));
+        assert!(ports[0] < ports[1]);
+
+        // Each service owns the listener on its own port.
+        let quiet = Duration::from_millis(200);
+        let _to_second = TcpStream::connect(("127.0.0.1", ports[1])).await.unwrap();
+        assert!(tokio::time::timeout(quiet, first.accept()).await.is_err());
+        assert!(second.accept().await.is_ok());
+        let _to_first = TcpStream::connect(("127.0.0.1", ports[0])).await.unwrap();
+        assert!(first.accept().await.is_ok());
+
+        // Every other port of the range taken: no listener, no ADD_ONION.
+        let mut held = Vec::new();
+        for port in FILTER_TARGET_PORTS {
+            if let Ok(listener) = TcpListener::bind(("127.0.0.1", port)).await {
+                held.push(listener);
+            }
+        }
+        assert_eq!(
+            backend.publish_onion(KeySource::Generate).await.err(),
+            Some(TorError::Listener)
+        );
+        assert_eq!(added().len(), 2);
+
+        // A port given back is taken again.
+        first.close().await.unwrap();
+        let again = backend.publish_onion(KeySource::Generate).await.unwrap();
+        assert_eq!(port_of(added().last().unwrap()), ports[0]);
+        drop(held);
+        again.close().await.unwrap();
         second.close().await.unwrap();
     });
 }
@@ -1094,6 +1173,7 @@ fn a_control_endpoint_the_account_may_not_use_is_said_to_be_denied() {
             control: Endpoint::parse(&format!("unix:{}", path.display())).unwrap(),
             auth: any_cookie(),
             socks_proof: SocksProof::ControlListeners,
+            target: OnionTarget::AnyPort,
         });
         let status = backend.status().await;
         assert_eq!(status.control, ControlStatus::Denied);

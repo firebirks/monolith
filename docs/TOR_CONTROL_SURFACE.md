@@ -171,7 +171,9 @@ Exactly two forms. They differ only in the key.
 | Tails | `<port>`, the first port from 29170 to 29185 that the listener could bind | `127.0.0.1:<port>`, Monolith's loopback listener. The profile names the ports, so the operating system cannot choose one. |
 | Whonix | `29170` | onion-grater rewrites it to `<workstation address>:29170` |
 
-Phase 3 implements the first row only. On Tails and Whonix the profile
+Phase 3 implemented the first row. The Tails row is implemented by the
+target `OnionTarget::FilterRange` of the system backend; the Whonix row is
+not implemented. On Tails and Whonix the profile
 regex fixes the argument string up to the target port, and Monolith emits
 the keywords in exactly the order shown above. The Tails range and its
 size are explained in `PLATFORM_TAILS.md` section 3.2.

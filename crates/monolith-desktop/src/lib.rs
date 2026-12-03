@@ -27,7 +27,9 @@ use std::time::Instant;
 
 use core::time::Duration;
 
-use monolith_runtime::{ControlAuth, Endpoint, SystemTorBackend, SystemTorConfig, local};
+use monolith_runtime::{
+    ControlAuth, Endpoint, OnionTarget, SystemTorBackend, SystemTorConfig, local,
+};
 use monolith_ui::{App, EffectResult, TorSettings};
 use monolith_ui_model::{Failure, Model, present};
 
@@ -194,6 +196,7 @@ fn backend_config(settings: &TorSettings, filtered: bool) -> Option<SystemTorCon
             },
         },
         socks_proof: config::socks_proof(filtered),
+        target: OnionTarget::AnyPort,
     })
 }
 

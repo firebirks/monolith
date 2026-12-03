@@ -30,7 +30,7 @@ use monolith_storage::dir::{DiskDir, VAULT, VAULT_NEW};
 pub use monolith_storage::local;
 use monolith_storage::vault::{KdfParams, Passphrase};
 pub use monolith_tor::{
-    ControlAuth, Endpoint, SocksProof, SystemTorBackend, SystemTorConfig, TorBackend,
+    ControlAuth, Endpoint, OnionTarget, SocksProof, SystemTorBackend, SystemTorConfig, TorBackend,
 };
 use tokio::sync::broadcast;
 
