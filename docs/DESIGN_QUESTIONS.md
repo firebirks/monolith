@@ -96,7 +96,7 @@ Decided at the start of Phase 2, in ADR 0002:
 | 6 | Duplicate-session resolution | After confirmation only. Same initiator: newer wins. Different initiators: the session initiated by the smaller identity key is preferred; if it is the older one it is probed first and loses if it is dead. | PROTOCOL.md 14 |
 | 7 | Maximum sizes and budgets | One table per category; worst-case memory about 119 MiB. | RESOURCE_LIMITS.md |
 | 8 | Rekey and reconnect thresholds | 24 hours, 2^32 frames or 2^40 bytes per direction; then a new handshake. No in-band rekey. | CRYPTOGRAPHY.md 7 |
-| 9 | Tails control path | `amnesia` process to onion-grater on `127.0.0.1:951`, matched by executable path and user, to Tor's control port 9052; service target `127.0.0.1:29170`. | PLATFORM_TAILS.md 3 |
+| 9 | Tails control path | `amnesia` process to onion-grater on `127.0.0.1:951`, matched by executable path and user, to Tor's control port 9052; service target a port of `127.0.0.1:29170` to `29185`. | PLATFORM_TAILS.md 3 |
 | 10 | Whonix profile and port mapping | Opt-in profile merged on the Gateway; `ADD_ONION` target rewritten to `{client-address}:29170`; listener bound to the Workstation's internal IPv4 address; connections accepted from the Gateway address only, by Monolith and by a source-restricted firewall rule. Untested. | PLATFORM_WHONIX.md 4 to 6 |
 | 11 | Local storage encryption | Vault: Argon2id, wrapped random key, XChaCha20-Poly1305, atomic replace. Message store: open, SQLCipher recommended. | STORAGE.md, ADR 0005 |
 | 12 | History off by default on ordinary Linux and Whonix | Yes, off by default on every platform. | STORAGE.md 1 |
@@ -229,7 +229,7 @@ Nothing below is settled. Each is described in the document named.
 | CR-2 | A recipient-bound card format for per-contact endpoints | DESIGN_QUESTIONS.md 8.2 |
 | CR-3 | A bound on how far an epoch may jump in one card | DESIGN_QUESTIONS.md 8.2 |
 | P9 | Whether the card in a ContactRequest is still needed | PROTOCOL.md 17 |
-| MI-1, MI-4 | Several local identities: a target port per identity on Tails and Whonix, and the phase that offers several in the interface | DESIGN_QUESTIONS.md 7 |
+| MI-1, MI-4 | Several local identities: a target port per identity on Whonix (decided for Tails), and the phase that offers several in the interface | DESIGN_QUESTIONS.md 7 |
 | C1 | `MaxStreams` value and semantics | TOR_CONTROL_SURFACE.md 6 |
 | C2 | Proof-of-work queue parameters | TOR_CONTROL_SURFACE.md 6 |
 | C3 | Confirming reachability on Tails and Whonix without `HS_DESC` | TOR_CONTROL_SURFACE.md 6 |
@@ -623,6 +623,9 @@ MI-1. The Tails and Whonix profiles fix the target port at 29170, so all
       not say which identity it addresses. Proposed: a small fixed range
       of ports in the profiles, one per identity; until then one identity
       at a time receives streams on those platforms. Phases 6 and 7.
+      Decided for Tails on 2026-12-03: the profile names 29170 to 29185,
+      and each service takes the first free port (`PLATFORM_TAILS.md`
+      3.2). Whonix keeps one port and one identity at a time for now.
 
 MI-2. The values of the per-identity and process-wide budgets, and the
       number of local identities one process may hold. Decided in Phase

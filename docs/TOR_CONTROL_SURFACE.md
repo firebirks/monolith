@@ -168,12 +168,13 @@ Exactly two forms. They differ only in the key.
 | Platform | `<target>` sent | What Tor connects to |
 | --- | --- | --- |
 | Linux, Tor on the same host | `127.0.0.1:<port>`, port chosen by the OS at bind time | Monolith's loopback listener |
-| Tails | `29170` | `127.0.0.1:29170`, Monolith's loopback listener. The profile fixes the port, so it cannot be chosen at bind time. |
+| Tails | `<port>`, the first port from 29170 to 29185 that the listener could bind | `127.0.0.1:<port>`, Monolith's loopback listener. The profile names the ports, so the operating system cannot choose one. |
 | Whonix | `29170` | onion-grater rewrites it to `<workstation address>:29170` |
 
-Phase 3 implements the first row only. On Tails and Whonix the complete
-argument string is fixed by the profile regex, and Monolith emits the
-keywords in exactly the order shown above.
+Phase 3 implements the first row only. On Tails and Whonix the profile
+regex fixes the argument string up to the target port, and Monolith emits
+the keywords in exactly the order shown above. The Tails range and its
+size are explained in `PLATFORM_TAILS.md` section 3.2.
 
 ## 3. Replies Monolith reads
 

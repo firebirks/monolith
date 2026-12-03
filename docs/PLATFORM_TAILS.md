@@ -78,8 +78,8 @@ reachable from the LAN.
     monolith (amnesia)
         -> 127.0.0.1:951            onion-grater
         -> 127.0.0.1:9052           Tor control port, cookie held by the filter
-        -> ADD_ONION ... Port=29170,29170
-    peer -> Tor -> 127.0.0.1:29170  Monolith listener
+        -> ADD_ONION ... Port=29170,<port>
+    peer -> Tor -> 127.0.0.1:<port> Monolith listener, <port> from 29170 to 29185
 
 What Monolith sees on port 951:
 
@@ -119,7 +119,7 @@ uses at the time of integration.
 
 - `GETINFO status/circuit-established`
 - `ADD_ONION` in the two exact shapes of `TOR_CONTROL_SURFACE.md`, with
-  virtual port 29170 and target port 29170 on loopback
+  virtual port 29170 and a target port from 29170 to 29185 on loopback
 - `DEL_ONION` with a 56-character service id
 
 It allows no `SETCONF`, no `GETCONF`, no `SIGNAL`, no other `GETINFO` key and
@@ -129,8 +129,14 @@ they would show Monolith the addresses of services other applications
 created. Monolith therefore does not learn when its descriptor has been
 uploaded and shows the service as published without that confirmation.
 
-The listener port is fixed at 29170 because the profile has to name it. On
-systems without a filter the port is chosen by the operating system.
+The profile has to name the listener ports, so they cannot be chosen by
+the operating system as on systems without a filter. It names 16 ports,
+29170 to 29185, and each service takes the first one its listener can
+bind. Each service then has a listener of its own, and a stream still says
+which local identity it is for (`TOR_INTEGRATION.md` section 4,
+`DESIGN_QUESTIONS.md` MI-1). 16 is one port for each of the
+`MAX_LOCAL_IDENTITIES` (8) identities, the service that creating an
+identity publishes for a moment, and ports that other programs hold.
 
 ### 3.3 Sandbox
 

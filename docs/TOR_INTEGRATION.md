@@ -241,15 +241,17 @@ supervisor of each identity runs the accept loop of its service with that
 identity: its party, its contact store and its budgets. Nothing about
 this is visible to a peer.
 
-Platforms whose filter profile fixes the target port (Tails, and Whonix,
-section 7) give every service the same listener, and a stream would no
-longer say which identity it addresses. Running several identities with
-inbound streams there needs one port per identity in the profiles, for
-example a small fixed range. Until the profiles allow that, those
-platforms can publish one identity's service at a time. Trying a first
-message against the key of every identity would also route a stream, at
-the cost of one X25519 operation per identity for every stream, and is
-not planned. Open item MI-1 in `DESIGN_QUESTIONS.md` section 7.
+A filter profile has to name the target ports. The Tails profile names a
+range, 29170 to 29185, and each service takes the first port of it that
+its listener can bind (`PLATFORM_TAILS.md` section 3.2), so a stream still
+reaches the listener of the service it was sent to. The Whonix profile
+(section 7) still fixes the target port at 29170: there every service
+would have the same listener and a stream would no longer say which
+identity it addresses, so Whonix can publish one identity's service at a
+time until its profile names a range as well. Trying a first message
+against the key of every identity would also route a stream, at the cost
+of one X25519 operation per identity for every stream, and is not
+planned. `DESIGN_QUESTIONS.md` MI-1.
 
 All services of a process are published by one Tor, which uses the same
 guards for all of them and is up exactly when they are. That can link
