@@ -12,8 +12,10 @@ Status: draft, not yet tested on Tails.
 Installing the profile needs an administration password, which has to be set
 at the Welcome Screen. The installation does not survive a reboot.
 
-    sudo install -m 0755 monolith /usr/bin/monolith
+    sudo install -m 0755 monolith-desktop /usr/bin/monolith-desktop
     sudo install -m 0644 onion-grater/monolith.yml /etc/onion-grater.d/monolith.yml
 
-The profile matches the executable path `/usr/bin/monolith` and the user
-`amnesia`. A binary at another path is refused by the filter.
+The command-line client is installed the same way, as `/usr/bin/monolith`.
+The profile matches the executable paths `/usr/bin/monolith-desktop` and
+`/usr/bin/monolith` and the user `amnesia`. A binary at another path is
+refused by the filter.

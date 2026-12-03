@@ -106,7 +106,9 @@ Profiles in `/etc/onion-grater.d/` are read on every new client connection,
 so adding one needs no service restart.
 
 A Rust binary without an AppArmor profile is matched by executable path. The
-profile therefore names `/usr/bin/monolith` and user `amnesia`.
+profile therefore names `/usr/bin/monolith-desktop` (the desktop client),
+`/usr/bin/monolith` (the command-line client) and user `amnesia`, as
+OnionShare's profile names its two programs.
 
 The Tails source describes this matching as racy and inherently insecure,
 and Tails is moving applications into network namespaces matched by address
@@ -264,7 +266,7 @@ hiddenservicesinglehopmode`, sets `__owningcontrollerprocess`, and passes
 Requirements: an administration password set at the Welcome Screen (it
 cannot be set later).
 
-    sudo install -m 0755 monolith /usr/bin/monolith
+    sudo install -m 0755 monolith-desktop /usr/bin/monolith-desktop
     sudo install -m 0644 monolith.yml /etc/onion-grater.d/monolith.yml
 
 No firewall change and no service restart are needed. Everything is gone
@@ -275,10 +277,10 @@ profile: the profile matches on the executable path. For a development
 build, edit the path in a local copy of the profile.
 
 Caveat: path matching does not authenticate the program. Any process of
-`amnesia` that can run or imitate the binary at that path gets the same
-control port rights. The rights are limited to creating Onion Services, in
-any number, that point at local port 29170, which is what makes this
-acceptable.
+`amnesia` that can run or imitate a binary at one of those paths gets the
+same control port rights. The rights are limited to creating Onion
+Services, in any number, that point at local ports 29170 to 29185, which is
+what makes this acceptable.
 
 ### 4.2 Local installation that survives reboots
 

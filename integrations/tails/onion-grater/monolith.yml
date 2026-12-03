@@ -6,9 +6,10 @@
 ## Install as /etc/onion-grater.d/monolith.yml (root, mode 0644). The filter
 ## reads profiles on every new client connection; no restart is needed.
 ##
-## The profile matches the unconfined executable /usr/bin/monolith run by the
-## live user. It must not overlap with any other profile: onion-grater
-## requires exactly one match per client.
+## The profile matches the unconfined executables /usr/bin/monolith (the
+## command-line client) and /usr/bin/monolith-desktop run by the live user.
+## It must not overlap with any other profile: onion-grater requires exactly
+## one match per client.
 ##
 ## Allowed: one status query, and creating and removing Onion Services with
 ## virtual port 29170 mapped to a port of 127.0.0.1 from 29170 to 29185, one
@@ -21,6 +22,7 @@
 - name: monolith
   apparmor-profiles:
     - '/usr/bin/monolith'
+    - '/usr/bin/monolith-desktop'
   users:
     - 'amnesia'
   commands:
