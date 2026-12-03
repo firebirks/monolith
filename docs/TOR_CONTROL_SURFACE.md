@@ -172,8 +172,9 @@ Exactly two forms. They differ only in the key.
 | Whonix | `29170` | onion-grater rewrites it to `<workstation address>:29170` |
 
 Phase 3 implemented the first row. The Tails row is implemented by the
-target `OnionTarget::FilterRange` of the system backend; the Whonix row is
-not implemented. On Tails and Whonix the profile
+target `OnionTarget::FilterRange` of the system backend, which the desktop
+client uses on Tails and the CLI with `--control-auth trusted-filter`; the
+Whonix row is not implemented. On Tails and Whonix the profile
 regex fixes the argument string up to the target port, and Monolith emits
 the keywords in exactly the order shown above. The Tails range and its
 size are explained in `PLATFORM_TAILS.md` section 3.2.

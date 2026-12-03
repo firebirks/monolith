@@ -59,7 +59,8 @@ Options (Tor endpoints, never anything but loopback or a local socket):
 An endpoint is 127.0.0.1:<port>, [::1]:<port> or unix:<absolute path>.
 The cookie file must be the one Tor writes; the control endpoint has to
 name that same file. trusted-filter is only for a filtering control proxy
-whose access control the platform provides.
+whose access control the platform provides; each onion service then takes
+the first free port from 29170 to 29185, the ports such a filter allows.
 
 No command ever prints a private key.";
 
@@ -189,14 +190,19 @@ fn parse_options(args: &[String]) -> Result<(SystemTorConfig, Vec<String>), Stri
     if !cookie_file.is_absolute() {
         return Err("--cookie-file must be an absolute path".to_owned());
     }
-    let auth = if trusted_filter {
+    // A filter allows the ports of its profile only (TOR_CONTROL_SURFACE.md
+    // section 2); a Tor without one takes any port.
+    let (auth, target) = if trusted_filter {
         eprintln!(
             "monolith: warning: no control authentication; whatever listens on the control \
              endpoint is taken for Tor"
         );
-        ControlAuth::TrustedFilter
+        (ControlAuth::TrustedFilter, OnionTarget::FilterRange)
     } else {
-        ControlAuth::SafeCookie { cookie_file }
+        (
+            ControlAuth::SafeCookie { cookie_file },
+            OnionTarget::AnyPort,
+        )
     };
     Ok((
         SystemTorConfig {
@@ -204,7 +210,7 @@ fn parse_options(args: &[String]) -> Result<(SystemTorConfig, Vec<String>), Stri
             control,
             auth,
             socks_proof: SocksProof::Off,
-            target: OnionTarget::AnyPort,
+            target,
         },
         words,
     ))
@@ -348,5 +354,30 @@ fn swap_state() -> &'static str {
         }
         Ok(_) => "none",
         Err(_) => "unknown",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn options(list: &[&str]) -> SystemTorConfig {
+        let args: Vec<String> = list.iter().map(|arg| (*arg).to_owned()).collect();
+        parse_options(&args).unwrap().0
+    }
+
+    #[test]
+    fn a_trusted_filter_gets_the_ports_of_its_range() {
+        let filtered = options(&[
+            "--control",
+            "127.0.0.1:951",
+            "--control-auth",
+            "trusted-filter",
+        ]);
+        assert_eq!(filtered.auth, ControlAuth::TrustedFilter);
+        assert_eq!(filtered.target, OnionTarget::FilterRange);
+        let own = options(&[]);
+        assert!(matches!(own.auth, ControlAuth::SafeCookie { .. }));
+        assert_eq!(own.target, OnionTarget::AnyPort);
     }
 }
