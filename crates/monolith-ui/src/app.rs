@@ -64,8 +64,9 @@ pub struct TorPreset {
 /// A Tor the platform decides and the user does not set, such as the Tor
 /// of Tails behind its control port filter; given by the desktop. The Tor
 /// page shows it in place of the connection settings, and the words about
-/// Tor tell what to do on that platform, not about Tor Browser, a Tor
-/// service or the connection settings.
+/// Tor, in the Tor details, on the Tor page and when an identity could not
+/// be made for want of Tor, tell what to do on that platform, not about Tor
+/// Browser, a Tor service or the connection settings.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FixedTor {
     /// The title of the row that stands for the connection settings.
@@ -77,6 +78,9 @@ pub struct FixedTor {
     pub connecting: String,
     /// What is said when that Tor cannot be used.
     pub unavailable: String,
+    /// What is said when an identity could not be made because its service
+    /// could not be published through that Tor.
+    pub failed: String,
 }
 
 /// The preferences kept in the settings file. Nothing else is.

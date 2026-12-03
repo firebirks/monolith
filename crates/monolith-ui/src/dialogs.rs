@@ -858,6 +858,8 @@ fn new_identity(ctx: &Context, app: &mut App) {
     let focus = nothing_focused(ctx);
     // Making an identity publishes its service, which takes Tor.
     let no_tor = app.model.tor_indicator() == TorIndicator::Unavailable;
+    // What a failure of Tor is said as on a platform that decides the Tor.
+    let tor_failed = app.fixed_tor.as_ref().map(|fixed| fixed.failed.clone());
     let Some(Dialog::NewIdentity { name, busy, error }) = app.model.dialog_mut() else {
         return;
     };
@@ -891,7 +893,12 @@ fn new_identity(ctx: &Context, app: &mut App) {
                     .show(ui)
                     .action;
                 }
-                error_line(ui, error);
+                match (error, &tor_failed) {
+                    (Some(Failure::Tor), Some(said)) => {
+                        ui.add(InlineError::new(said));
+                    }
+                    _ => error_line(ui, error),
+                }
             },
             |ui| {
                 let create = Button::primary("Create").enabled(!no_tor).busy(busy);

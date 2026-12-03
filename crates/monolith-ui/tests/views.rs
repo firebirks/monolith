@@ -800,6 +800,42 @@ fn escape_closes_a_dialog_over_the_settings_before_it_leaves_them() {
 }
 
 #[test]
+fn an_identity_not_made_for_want_of_tor_says_so_in_the_words_of_the_platform() {
+    let open = |window: &mut Window| {
+        window.app.model.open(Dialog::NewIdentity {
+            name: "Work".to_owned(),
+            busy: None,
+            error: Some(Failure::Tor),
+        });
+        window.settle();
+    };
+    let mut window = Window::new("settings-identities", WIDE);
+    open(&mut window);
+    assert!(
+        window.shows(Failure::Tor.message()),
+        "{:#?}",
+        window.shown()
+    );
+
+    let mut app = fixture("settings-identities").unwrap();
+    app.set_fixed_tor(Some(FixedTor {
+        title: "The Tor of Tails".to_owned(),
+        note: String::new(),
+        connecting: String::new(),
+        unavailable: String::new(),
+        failed: "Monolith could not publish through the Tor of Tails.".to_owned(),
+    }));
+    let mut window = Window::with(app, WIDE);
+    open(&mut window);
+    assert!(
+        window.shows("Monolith could not publish through the Tor of Tails."),
+        "{:#?}",
+        window.shown()
+    );
+    assert_eq!(window.count_part("Tor Browser"), 0);
+}
+
+#[test]
 fn a_name_field_takes_no_more_than_a_name_may_hold() {
     let mut window = Window::new("settings-identities", WIDE);
     window.app.model.open(Dialog::NewIdentity {
@@ -1758,6 +1794,7 @@ fn a_tor_the_platform_decides_offers_no_settings_and_says_its_own_words() {
         note: "Monolith uses the Tor that Tails runs.".to_owned(),
         connecting: "Tor is not connected yet. Connect with Tor Connection.".to_owned(),
         unavailable: "Monolith cannot use the Tor of Tails.".to_owned(),
+        failed: "Monolith could not publish through the Tor of Tails.".to_owned(),
     }));
     let mut window = Window::with(app, WIDE);
     window.app.model.open(Dialog::TorDetails);

@@ -283,6 +283,10 @@ pub fn tails_tor_words() -> FixedTor {
         unavailable: "Monolith cannot use the Tor of Tails. Connect to Tor with Tor \
                       Connection, then press Check again."
             .to_owned(),
+        failed: "Monolith could not publish the address of the identity through the Tor of \
+                 Tails. Connect to Tor with Tor Connection, then try again; if Tor is \
+                 connected, the Tor details say what is missing."
+            .to_owned(),
     }
 }
 
