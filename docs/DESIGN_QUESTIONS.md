@@ -3569,3 +3569,78 @@ B-2 The request modes the desktop offers (decided by the owner on
     Considered and not taken: new words for the three modes, which left
     two choices that do the same for nearly everyone; and keeping the
     three labels with a longer caption, which left the question open.
+
+## 17. Post-quantum and elliptic-curve resilience (research, open)
+
+After the statements of NSA and NCSC of 2026-12-02 and 2026-12-03, which
+leave open whether 256-bit elliptic curves are weaker than assumed, a
+research phase on the branch `research/post-quantum` studied how Monolith
+could stop depending on elliptic curves alone. The findings, the sources,
+the measurements and the prototypes are in `POST_QUANTUM_RESEARCH.md` and
+`research/pq-lab`. Nothing is decided: the production protocol, the beta
+candidate and the product crates are unchanged, and the candidates below
+are candidates only.
+
+### 17.1 Open questions
+
+PQ-1 The path. Ship the beta now with the limits declared; add hybrid
+    confidentiality (an XKhfs-style key exchange) before it; or add a
+    fully hybrid protocol (confidentiality and authentication) before it
+    (`POST_QUANTUM_RESEARCH.md` section 13). Hybrid confidentiality alone
+    protects recorded traffic and not authentication (section 9.2).
+
+PQ-2 External review. Whether a version 2 ships only after an external
+    review of the construction and of Monolith's binding rules, which
+    F-R2 already lists as unreviewed and which a version 2 would extend
+    (commitments, the fetched keys, the composite signature).
+
+PQ-3 ML-KEM-768 or ML-KEM-1024 (section 4.2). Every deployed hybrid with
+    X25519 found uses 768; 1024 costs about 1 to 4 KB more per handshake
+    and nothing measurable in time.
+
+PQ-4 The ML-DSA parameter set of the identity (section 5.1): 65 (category
+    3, with ML-KEM-768) or 87 (category 5). The identity key cannot be
+    rotated or revoked in version 1, which argues for a higher category;
+    44 drops to category 1 with a weak random source.
+
+PQ-5 The card layout (section 6): a commitment with an Ed25519 signature
+    (220 bytes, QR version 11 at M) or commitments only (124 bytes,
+    version 8). What an Ed25519 check on the card may decide before the
+    post-quantum keys are fetched: reject early, never accept.
+
+PQ-6 How the keys behind the commitments reach the initiator at first
+    contact (section 6.2): a fetch on the onion stream before the
+    handshake, or a first handshake of XX shape that carries them
+    encrypted; their caching with the contact, the bound on their size
+    and the rate limit of the fetch.
+
+PQ-7 The handshake shape (sections 4.1 and 5.4): the hybrid XK shape
+    (four messages, one more round trip, the initiator hidden as today),
+    a hybrid IK (two messages; the initiator's card readable by a later
+    thief of the responder's keys), or signatures in the handshake (three
+    messages, 5 to 7 KB more each way, no deniability).
+
+PQ-8 Suites and compatibility (section 7): one suite, bound into the card,
+    the fingerprint, the protocol name and the version label; no version
+    1 compatibility and no negotiation; typed endpoints in the card.
+    Identities made on the current beta candidate would be made again.
+
+PQ-9 Revocation. A hybrid identity allows a revocation statement that no
+    single family can forge; whether version 2 designs one or keeps none,
+    as version 1.
+
+PQ-10 The Noise library (section 10). `snow` has no ML-KEM and cannot run
+    a suite that names ML-KEM. Candidates: `clatter` (hybrid patterns,
+    no audit, older RustCrypto crates than the product's), a fork of
+    `snow`, or an engine of Monolith's own, which would need review.
+
+PQ-11 The minimum Rust version. On 1.85.1 the newest usable releases are
+    `ml-kem` 0.3.3, `ml-dsa` 0.1.1 and `snow` 0.10.0 (with
+    RUSTSEC-2026-0626 ignored); 1.87 allows the current releases and the
+    patched `snow`. Debian 13, Tails and Whonix ship 1.85.1 for builds
+    from source.
+
+PQ-12 Tor (section 8). When to move the recommended Tor version and what
+    `monolith doctor` says once Tor ships transitional or post-quantum
+    circuit handshakes; how the documents state that anonymity,
+    unlinkability, availability and presence stay on Tor's curves.
