@@ -25,8 +25,9 @@ use std::time::Instant;
 
 use pq_lab::card::{CardKind, Identity, LabCard, TransportCard, TransportKeys};
 use pq_lab::hybrid::{
-    Bundle, Card, Controller, Credential, FETCH_REQUEST_LEN, SUITE, TransportPair, answer_fetch,
-    fetch_request, open_fetch, transport_commitment,
+    CREDENTIAL_LEN, Card, Controller, Credential, FETCH_REQUEST_LEN, KeyEvent, Known, LogPage,
+    SUITE, TransportPair, answer_fetch, fetch_request, initiator_pages, message3, open_fetch,
+    read_message3, transport_commitment,
 };
 use pq_lab::noise::Protocol;
 use pq_lab::noise::{Handshake, Keys, Role};
@@ -265,7 +266,7 @@ fn hybrid_card_path() -> std::path::PathBuf {
 struct HybridResponder {
     transport: TransportPair,
     credential: Credential,
-    bundle: Bundle,
+    log: Vec<KeyEvent>,
 }
 
 impl HybridResponder {
@@ -273,14 +274,10 @@ impl HybridResponder {
         let ctl = Controller::incept();
         let transport = TransportPair::generate();
         let credential = Credential::issue(&ctl, &transport, 1, pq_lab::prims::random());
-        let bundle = Bundle {
-            kel: ctl.kel.clone(),
-            credential: credential.clone(),
-        };
         Self {
             transport,
             credential,
-            bundle,
+            log: ctl.log.clone(),
         }
     }
 }
@@ -308,6 +305,20 @@ fn hybrid_psk(card: &Card) -> [u8; 32] {
         .into()
 }
 
+/// Message 2's payload in the XXpsk0 alternative: the responder's first
+/// page and credential, as a fetch answer carries them.
+fn hybrid_bundle(log: &[KeyEvent], c: &Credential) -> Vec<u8> {
+    [LogPage::of(log, 0).encode(), c.encode()].concat()
+}
+
+fn read_hybrid_bundle(b: &[u8]) -> (LogPage, Credential) {
+    let (page, c) = b.split_at(b.len() - CREDENTIAL_LEN);
+    (
+        LogPage::decode(page).unwrap(),
+        Credential::decode(c).unwrap(),
+    )
+}
+
 /// The responder of the hybrid protocol flows. A request that does not verify
 /// ends the stream, as a failed handshake does.
 fn hybrid_serve(s: &mut TcpStream, mode: u8, hybrid: &HybridResponder) {
@@ -317,7 +328,12 @@ fn hybrid_serve(s: &mut TcpStream, mode: u8, hybrid: &HybridResponder) {
         if request.len() != FETCH_REQUEST_LEN {
             return;
         }
-        let Some(answer) = answer_fetch(&request, &[(&hybrid.credential, &hybrid.bundle)]) else {
+        let Some(answer) = answer_fetch(
+            &request,
+            &[&hybrid.credential],
+            &hybrid.log,
+            &hybrid.credential,
+        ) else {
             return;
         };
         send(s, &answer);
@@ -341,38 +357,70 @@ fn hybrid_serve(s: &mut TcpStream, mode: u8, hybrid: &HybridResponder) {
         keys,
     )
     .unwrap();
+    let mut initiator = None;
     for i in 0..4 {
         if i % 2 == 0 {
             let Some(m) = try_recv(s) else { return };
             let Ok(payload) = r.read(&m) else { return };
-            if i == 2 && mode != HYBRID_RECONNECT {
-                // A first contact: the initiator's bundle, checked against
-                // its own credential and the keys the handshake proved.
-                let b = Bundle::decode(&payload).unwrap();
-                let (_, c) = b.verify_against(&Card::of(&b.credential, None)).unwrap();
-                assert_eq!(
-                    transport_commitment(&c.dh, &c.kem),
-                    transport_commitment(
-                        &r.remote_static().unwrap(),
-                        r.remote_static_pq().unwrap()
-                    )
-                );
+            if i == 2 {
+                // The initiator's card and credential, the same on every
+                // connection; its log follows in the first transport frame.
+                let Ok(got) = read_message3(&payload) else {
+                    return;
+                };
+                initiator = Some(got);
             }
         } else {
+            // Message 4 carries nothing.
             let payload = if i == 1 && mode == HYBRID_XX_FIRST {
-                hybrid.bundle.encode()
+                hybrid_bundle(&hybrid.log, &hybrid.credential)
             } else {
                 Vec::new()
             };
             send(s, &r.write(&payload).unwrap());
         }
     }
+    let (card_i, c_i) = initiator.unwrap();
+    // The credential's transport keys are the ones the handshake proved.
+    if transport_commitment(&c_i.dh, &c_i.kem)
+        != transport_commitment(&r.remote_static().unwrap(), r.remote_static_pq().unwrap())
+    {
+        return;
+    }
     let mut t = r.into_transport().unwrap();
+    // The first frame: the initiator's log from the inception (one page,
+    // for a log of one event), then its credential checked against the
+    // log and its card.
     let Some(frame) = try_recv(s) else { return };
-    let Ok(ping) = t.recv.decrypt_with_ad(&[], &frame) else {
+    let Ok(page) = t.recv.decrypt_with_ad(&[], &frame) else {
         return;
     };
-    send(s, &t.send.encrypt_with_ad(&[], &ping));
+    let Ok(page) = LogPage::decode(&page) else {
+        return;
+    };
+    let Ok(known) = Known::first(&page, &card_i.identity) else {
+        return;
+    };
+    if known.verify_against(&card_i, &c_i).is_err() {
+        return;
+    }
+    send(s, &t.send.encrypt_with_ad(&[], b"ok"));
+}
+
+/// One fetch of a log of one event: the request, the answer, and the page
+/// and credential verified against the card. Returns the bytes exchanged
+/// and the credential.
+fn hybrid_fetch(s: &mut TcpStream, card: &Card) -> (usize, Credential) {
+    let request = fetch_request(card, 0);
+    send(s, &request);
+    let answer = recv(s);
+    let (page, c) = open_fetch(card, &request, &answer).unwrap();
+    assert_eq!(page.count, 1);
+    Known::first(&page, &card.identity)
+        .unwrap()
+        .verify_against(card, &c)
+        .unwrap();
+    (request.len() + answer.len(), c)
 }
 
 fn dial_hybrid(socks: &str, host: &str, port: u16, rounds: usize) {
@@ -381,33 +429,26 @@ fn dial_hybrid(socks: &str, host: &str, port: u16, rounds: usize) {
     let ctl = Controller::incept();
     let own = TransportPair::generate();
     let own_cred = Credential::issue(&ctl, &own, 1, pq_lab::prims::random());
-    let own_bundle = Bundle {
-        kel: ctl.kel.clone(),
-        credential: own_cred.clone(),
-    }
-    .encode();
-    let own_card = Card::of(&own_cred, None).encode();
+    let own_m3 = message3(&Card::of(&own_cred, None), &own_cred);
     // One untimed fetch, so that the reconnection has the keys cached.
     let cached = {
         let mut s = connect(socks, host, port);
         s.write_all(&[HYBRID_FIRST]).unwrap();
-        let request = fetch_request(&card);
-        send(&mut s, &request);
-        open_fetch(&card, &request, &recv(&mut s)).unwrap().1
+        hybrid_fetch(&mut s, &card).1
     };
     println!("construction,round,connect_ms,handshake_ms,confirmed_ms,handshake_bytes");
     for (mode, label) in [
         (
             HYBRID_FIRST,
-            "hybrid first contact: fetch, then hybridXK with the initiator's bundle",
+            "hybrid first contact: fetch, then hybridXK, then the initiator's log",
         ),
         (
             HYBRID_RECONNECT,
-            "hybrid reconnection: hybridXK, keys cached, compact card",
+            "hybrid reconnection: hybridXK, keys cached, then the initiator's log",
         ),
         (
             HYBRID_XX_FIRST,
-            "hybrid first contact without fetch: hybridXXpsk0 with both bundles",
+            "hybrid first contact without fetch: hybridXXpsk0, the responder's log in message 2",
         ),
     ] {
         for round in 0..rounds {
@@ -419,11 +460,9 @@ fn dial_hybrid(socks: &str, host: &str, port: u16, rounds: usize) {
             let mut bytes = 0;
             let mut responder = cached.clone();
             if mode == HYBRID_FIRST {
-                let request = fetch_request(&card);
-                send(&mut s, &request);
-                let answer = recv(&mut s);
-                bytes += request.len() + answer.len();
-                responder = open_fetch(&card, &request, &answer).unwrap().1;
+                let (n, c) = hybrid_fetch(&mut s, &card);
+                bytes += n;
+                responder = c;
             }
             let (pattern, rs, rspq) = if mode == HYBRID_XX_FIRST {
                 (MONOLITH_HYBRID_XX_PSK0, None, None)
@@ -450,15 +489,7 @@ fn dial_hybrid(socks: &str, host: &str, port: u16, rounds: usize) {
             .unwrap();
             for m in 0..4 {
                 if m % 2 == 0 {
-                    let payload = if m == 2 {
-                        if mode == HYBRID_RECONNECT {
-                            own_card.clone()
-                        } else {
-                            own_bundle.clone()
-                        }
-                    } else {
-                        Vec::new()
-                    };
+                    let payload = if m == 2 { own_m3.clone() } else { Vec::new() };
                     let msg = i.write(&payload).unwrap();
                     bytes += msg.len();
                     send(&mut s, &msg);
@@ -467,11 +498,13 @@ fn dial_hybrid(socks: &str, host: &str, port: u16, rounds: usize) {
                     bytes += msg.len();
                     let payload = i.read(&msg).unwrap();
                     if m == 1 && mode == HYBRID_XX_FIRST {
-                        // The responder's bundle, checked against the card and
-                        // against the static keys the handshake carried.
-                        let (_, c) = Bundle::decode(&payload)
+                        // The responder's page and credential, checked
+                        // against the card and against the static keys the
+                        // handshake carried.
+                        let (page, c) = read_hybrid_bundle(&payload);
+                        Known::first(&page, &card.identity)
                             .unwrap()
-                            .verify_against(&card)
+                            .verify_against(&card, &c)
                             .unwrap();
                         assert_eq!(
                             transport_commitment(&c.dh, &c.kem),
@@ -485,8 +518,11 @@ fn dial_hybrid(socks: &str, host: &str, port: u16, rounds: usize) {
             }
             let handshake = t1.elapsed();
             let mut t = i.into_transport().unwrap();
-            send(&mut s, &t.send.encrypt_with_ad(&[], b"ping"));
-            assert_eq!(t.recv.decrypt_with_ad(&[], &recv(&mut s)).unwrap(), b"ping");
+            // The first frame: the initiator's log, one page here.
+            for page in initiator_pages(&ctl.log) {
+                send(&mut s, &t.send.encrypt_with_ad(&[], &page.encode()));
+            }
+            assert_eq!(t.recv.decrypt_with_ad(&[], &recv(&mut s)).unwrap(), b"ok");
             let confirmed = t1.elapsed();
             println!(
                 "\"{label}\",{round},{:.1},{:.1},{:.1},{bytes}",

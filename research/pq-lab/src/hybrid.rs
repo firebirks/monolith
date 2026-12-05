@@ -1,26 +1,34 @@
-//! A model of Monolith Protocol v1, the hybrid protocol of `docs/hybrid/PROTOCOL.md`: hybrid
-//! authority keys and the key event log of an identity, the signed
-//! credential, the compact card, the bundle, and the fetch exchange that
-//! delivers a bundle to a holder of the card.
+//! A model of Monolith Protocol v1, the hybrid protocol of
+//! `docs/hybrid/PROTOCOL.md`: the composite authority keys of an identity
+//! and its key event log, the offline recovery kit that holds the next
+//! keys, the signed credential, the compact card, log pages and how a
+//! contact follows a log page by page, and the fetch exchange that delivers
+//! pages and the credential to a holder of the card.
 //!
 //! The model exists to test the rules of the specification (binding,
-//! substitution, rollback, duplicity, pre-rotation) and to measure sizes.
-//! It is not an implementation of the product and has no hardening.
+//! substitution, rollback, duplicity, pre-rotation, the recovery kit, the
+//! limits of a page and of a connection) and to measure sizes. It is not an
+//! implementation of the product and has no hardening.
 
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256, Sha512};
 
 use crate::prims::{self, DhKeypair, KemAlg, KemKeypair, SigAlg, SigKeypair};
 
-/// The suite identifier of Monolith Protocol v1: X25519 + ML-KEM-1024 in the hybrid
-/// XK, Ed25519 + ML-DSA-87 composite signatures, ChaCha20-Poly1305,
-/// SHA-256.
+/// The suite identifier of Monolith Protocol v1: X25519 + ML-KEM-1024 in
+/// the hybrid XK, ML-DSA-65 + Ed25519 composite signatures (RFC 10073),
+/// ChaCha20-Poly1305, SHA-256.
 pub const SUITE: u8 = 1;
-/// The most key events a bundle may carry.
-pub const MAX_KEL_EVENTS: usize = 16;
+/// The most key events one log page carries.
+pub const MAX_PAGE_EVENTS: usize = 8;
+/// The most key events a verifier takes from one connection. What is left
+/// is taken on the next connection, from where this one stopped.
+pub const MAX_EVENTS_PER_CONNECTION: usize = 64;
 
 /// The version byte of the card: Monolith Protocol v1.
 pub const CARD_VERSION: u8 = 1;
+/// The version byte of the recovery kit.
+pub const KIT_VERSION: u8 = 1;
 
 // The labels of `docs/hybrid/PROTOCOL.md` section 2.1. Every one has the
 // form `MONOLITH-V1-<NAME>`; the classical baseline's have the form
@@ -45,10 +53,15 @@ pub const LABEL_FETCH_MAC: &[u8] = b"MONOLITH-V1-FETCH-MAC";
 pub const LABEL_FETCH_SEAL: &[u8] = b"MONOLITH-V1-FETCH-SEAL";
 /// The key of one fetch answer.
 pub const LABEL_FETCH_RESPONSE: &[u8] = b"MONOLITH-V1-FETCH-RESPONSE";
+/// The HKDF salt that expands a recovery kit's secret into the seeds of
+/// the next authority keys.
+pub const LABEL_KIT_SEED: &[u8] = b"MONOLITH-V1-KIT-SEED";
+/// The check bytes of a recovery kit.
+pub const LABEL_KIT_CHECK: &[u8] = b"MONOLITH-V1-KIT-CHECK";
 /// The PSK of the XXpsk0 alternative (not adopted; `SECURITY.md` section 6).
 pub const LABEL_CARD_PSK: &[u8] = b"MONOLITH-V1-CARD-PSK";
 
-/// Every label, with the composite's.
+/// Every label, with the composite's last.
 pub const LABELS: &[&[u8]] = &[
     LABEL_SESSION,
     LABEL_KEY_EVENT,
@@ -60,22 +73,27 @@ pub const LABELS: &[&[u8]] = &[
     LABEL_FETCH_MAC,
     LABEL_FETCH_SEAL,
     LABEL_FETCH_RESPONSE,
+    LABEL_KIT_SEED,
+    LABEL_KIT_CHECK,
     LABEL_CARD_PSK,
     COMPOSITE_LABEL,
 ];
 
 const COMPOSITE_PREFIX: &[u8] = b"CompositeAlgorithmSignatures2025";
-/// The composite label. RFC 10073 defines no ML-DSA-87 + Ed25519 pair, so
-/// the label is Monolith's own; the construction is the RFC's.
-pub const COMPOSITE_LABEL: &[u8] = b"COMPSIG-MLDSA87-Ed25519-SHA512-MONOLITH-V1";
+/// The label of `id-MLDSA65-Ed25519-SHA512` (OID 1.3.6.1.5.5.7.6.48),
+/// RFC 10073 section 7. The pair, the label and the construction are the
+/// RFC's; Monolith adds nothing to them.
+pub const COMPOSITE_LABEL: &[u8] = b"COMPSIG-MLDSA65-Ed25519-SHA512";
 const CTX_EVENT: &[u8] = b"key-event";
 const CTX_CREDENTIAL: &[u8] = b"credential";
 
 const ED_LEN: usize = 32;
-const PQ_LEN: usize = 2592;
+const PQ_LEN: usize = 1952;
 const ED_SIG: usize = 64;
-const PQ_SIG: usize = 4627;
-/// Length of a composite signature: ML-DSA-87 then Ed25519.
+const PQ_SIG: usize = 3309;
+/// Length of a composite public key: ML-DSA-65 then Ed25519.
+pub const COMPOSITE_PK_LEN: usize = PQ_LEN + ED_LEN;
+/// Length of a composite signature: ML-DSA-65 then Ed25519.
 pub const COMPOSITE_SIG_LEN: usize = PQ_SIG + ED_SIG;
 const DH_PK: usize = 32;
 const KEM_PK: usize = 1568;
@@ -90,6 +108,14 @@ fn h(label: &[u8], parts: &[&[u8]]) -> [u8; 32] {
     d.finalize().into()
 }
 
+fn hmac(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
+    let mut mac = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(key).unwrap();
+    for p in parts {
+        mac.update(p);
+    }
+    mac.finalize().into_bytes().into()
+}
+
 /// Errors of the model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HybridError {
@@ -99,41 +125,70 @@ pub enum HybridError {
     Signature,
     /// A key event log that is not a valid chain.
     Chain,
-    /// A bundle of another identity, or a card it does not match.
+    /// A log or credential of another identity, or a card it does not
+    /// match.
     Mismatch,
     /// The identity was abandoned.
     Abandoned,
-    /// The card's check bytes are wrong (a typing error).
+    /// Check bytes that are wrong (a typing error).
     Check,
+    /// A recovery kit that is not the one the head of the log committed to.
+    Kit,
+    /// Two valid histories of the identity were seen.
+    Duplicity,
+    /// The peer gave no answer.
+    Refused,
 }
 
 // ------------------------------------------------------------ authority
 
-/// The public authority keys of a key state.
+/// The public authority keys of a key state: a composite public key of
+/// RFC 10073.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuthorityPublic {
+    /// ML-DSA-65.
+    pub pq: Vec<u8>,
     /// Ed25519.
     pub ed: Vec<u8>,
-    /// ML-DSA-87.
-    pub pq: Vec<u8>,
 }
 
 impl AuthorityPublic {
+    /// The composite public key of RFC 10073 section 4.1: ML-DSA-65, then
+    /// Ed25519.
+    pub fn encode(&self) -> Vec<u8> {
+        [self.pq.as_slice(), self.ed.as_slice()].concat()
+    }
+
+    /// Decodes exactly one composite public key.
+    pub fn decode(b: &[u8]) -> Result<Self, HybridError> {
+        if b.len() != COMPOSITE_PK_LEN {
+            return Err(HybridError::Encoding);
+        }
+        let (pq, ed) = b.split_at(PQ_LEN);
+        Ok(Self {
+            pq: pq.to_vec(),
+            ed: ed.to_vec(),
+        })
+    }
+
     /// The commitment a previous state makes to these keys.
     pub fn commitment(&self) -> [u8; 32] {
-        h(LABEL_NEXT_KEYS, &[&[SUITE], &self.ed, &self.pq])
+        h(LABEL_NEXT_KEYS, &[&[SUITE], &self.encode()])
     }
 }
 
-/// An authority key pair: Ed25519 and ML-DSA-87, made for the composite
-/// and never used alone.
+/// An authority key pair: ML-DSA-65 and Ed25519, made for the composite and
+/// never used alone.
 #[derive(Clone)]
 pub struct Authority {
-    ed: SigKeypair,
     pq: SigKeypair,
+    ed: SigKeypair,
 }
 
-fn representative(ctx: &[u8], msg: &[u8]) -> Vec<u8> {
+/// M' of RFC 10073 section 3.2: the prefix, the label, the length of the
+/// context in one byte, the context and SHA-512 of the message.
+pub fn composite_message(ctx: &[u8], msg: &[u8]) -> Vec<u8> {
+    assert!(ctx.len() <= 255);
     let mut m = COMPOSITE_PREFIX.to_vec();
     m.extend_from_slice(COMPOSITE_LABEL);
     m.push(ctx.len() as u8);
@@ -146,37 +201,47 @@ impl Authority {
     /// Fresh keys.
     pub fn generate() -> Self {
         Self {
+            pq: SigKeypair::generate(SigAlg::MlDsa65),
             ed: SigKeypair::generate(SigAlg::Ed25519),
-            pq: SigKeypair::generate(SigAlg::MlDsa87),
+        }
+    }
+
+    /// The keys of a private key in the format of RFC 10073 section 4.2:
+    /// the 32-byte ML-DSA-65 seed, then the 32-byte Ed25519 private key.
+    pub fn from_private(sk: &[u8; 64]) -> Self {
+        Self {
+            pq: SigKeypair::from_seed(SigAlg::MlDsa65, sk[..32].try_into().unwrap()),
+            ed: SigKeypair::from_seed(SigAlg::Ed25519, sk[32..].try_into().unwrap()),
         }
     }
 
     /// The public keys.
     pub fn public(&self) -> AuthorityPublic {
         AuthorityPublic {
-            ed: self.ed.public.clone(),
             pq: self.pq.public.clone(),
+            ed: self.ed.public.clone(),
         }
     }
 
-    /// The composite signature of RFC 10073's construction: ML-DSA-87 with
-    /// the label as its context, then Ed25519, both over M'.
+    /// The composite signature of RFC 10073 section 3.2: ML-DSA-65 over M'
+    /// with the label as its context, then Ed25519 over M'.
     pub fn sign(&self, ctx: &[u8], msg: &[u8]) -> Vec<u8> {
-        let m = representative(ctx, msg);
+        let m = composite_message(ctx, msg);
         let mut sig = self.pq.sign(COMPOSITE_LABEL, &m);
         sig.extend(self.ed.sign_ed25519_raw(&m));
         sig
     }
 }
 
-/// Verifies a composite signature: both components, no other outcome.
+/// Verifies a composite signature (RFC 10073 section 3.3): both
+/// components, no other outcome.
 pub fn composite_verify(public: &AuthorityPublic, ctx: &[u8], msg: &[u8], sig: &[u8]) -> bool {
-    if sig.len() != COMPOSITE_SIG_LEN {
+    if sig.len() != COMPOSITE_SIG_LEN || ctx.len() > 255 {
         return false;
     }
-    let m = representative(ctx, msg);
+    let m = composite_message(ctx, msg);
     let (pq_sig, ed_sig) = sig.split_at(PQ_SIG);
-    prims::verify(SigAlg::MlDsa87, &public.pq, COMPOSITE_LABEL, &m, pq_sig)
+    prims::verify(SigAlg::MlDsa65, &public.pq, COMPOSITE_LABEL, &m, pq_sig)
         && prims::verify_ed25519_raw(&public.ed, &m, ed_sig)
 }
 
@@ -211,7 +276,7 @@ pub struct KeyEvent {
 }
 
 /// Length of an encoded key event.
-pub const EVENT_LEN: usize = 1 + 32 + 8 + 32 + ED_LEN + PQ_LEN + 32 + COMPOSITE_SIG_LEN;
+pub const EVENT_LEN: usize = 1 + 32 + 8 + 32 + COMPOSITE_PK_LEN + 32 + COMPOSITE_SIG_LEN;
 
 impl KeyEvent {
     fn body(&self) -> Vec<u8> {
@@ -220,8 +285,7 @@ impl KeyEvent {
         b.extend_from_slice(&self.identity);
         b.extend_from_slice(&self.sn.to_be_bytes());
         b.extend_from_slice(&self.prev);
-        b.extend_from_slice(&self.keys.ed);
-        b.extend_from_slice(&self.keys.pq);
+        b.extend(self.keys.encode());
         b.extend_from_slice(&self.next);
         b
     }
@@ -269,25 +333,28 @@ impl KeyEvent {
             identity: take(32).try_into().unwrap(),
             sn: u64::from_be_bytes(take(8).try_into().unwrap()),
             prev: take(32).try_into().unwrap(),
-            keys: AuthorityPublic {
-                ed: take(ED_LEN),
-                pq: take(PQ_LEN),
-            },
+            keys: AuthorityPublic::decode(&take(COMPOSITE_PK_LEN))?,
             next: take(32).try_into().unwrap(),
             sig: take(COMPOSITE_SIG_LEN),
         })
     }
+
+    fn signature_verifies(&self) -> bool {
+        composite_verify(&self.keys, CTX_EVENT, &self.signed_bytes(), &self.sig)
+    }
 }
 
-/// What a verifier holds of an identity after a valid log.
+/// What a verifier holds of an identity after a valid log: a fixed-size
+/// state, whatever the length of the log. Verifying the next event needs
+/// nothing else.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyState {
     /// The identity: the digest of the inception.
     pub identity: [u8; 32],
     /// Sequence number of the last event.
     pub sn: u64,
-    /// Digest of every event, by sequence number.
-    pub digests: Vec<[u8; 32]>,
+    /// Digest of the last event.
+    pub head: [u8; 32],
     /// The current authority keys.
     pub keys: AuthorityPublic,
     /// The commitment to the next keys (all zero once abandoned).
@@ -295,110 +362,284 @@ pub struct KeyState {
 }
 
 impl KeyState {
-    /// Digest of the last event.
-    pub fn head(&self) -> [u8; 32] {
-        *self.digests.last().unwrap()
+    /// The state after an inception: sequence number 0, a zero identity
+    /// and a zero previous digest, signed by its own keys.
+    pub fn incept(ev: &KeyEvent) -> Result<Self, HybridError> {
+        if ev.kind != EventKind::Inception
+            || ev.sn != 0
+            || ev.identity != [0; 32]
+            || ev.prev != [0; 32]
+        {
+            return Err(HybridError::Chain);
+        }
+        if !ev.signature_verifies() {
+            return Err(HybridError::Signature);
+        }
+        let d = ev.digest();
+        Ok(Self {
+            identity: d,
+            sn: 0,
+            head: d,
+            keys: ev.keys.clone(),
+            next: ev.next,
+        })
     }
+
+    /// The state after one more event: a rotation that names the identity,
+    /// follows the head by number and digest, states keys whose commitment
+    /// the head made, and is signed by those new keys. The old keys play no
+    /// part, so a thief of the current keys cannot rotate. Nothing follows
+    /// an abandonment.
+    pub fn apply(&self, ev: &KeyEvent) -> Result<Self, HybridError> {
+        if self.abandoned() {
+            return Err(HybridError::Abandoned);
+        }
+        if ev.kind != EventKind::Rotation
+            || ev.identity != self.identity
+            || Some(ev.sn) != self.sn.checked_add(1)
+            || ev.prev != self.head
+            || ev.keys.commitment() != self.next
+        {
+            return Err(HybridError::Chain);
+        }
+        if !ev.signature_verifies() {
+            return Err(HybridError::Signature);
+        }
+        Ok(Self {
+            identity: self.identity,
+            sn: ev.sn,
+            head: ev.digest(),
+            keys: ev.keys.clone(),
+            next: ev.next,
+        })
+    }
+
+    /// The number of events up to the head.
+    pub fn count(&self) -> u64 {
+        self.sn + 1
+    }
+
     /// Whether the identity was abandoned.
     pub fn abandoned(&self) -> bool {
         self.next == [0; 32]
     }
 }
 
-/// Verifies a whole log from its inception.
-///
-/// - The inception has sequence number 0, a zero identity and a zero
-///   previous digest, and is signed by its own keys.
-/// - Every rotation names the identity, follows the previous event by
-///   number and digest, states keys whose commitment the previous event
-///   made, and is signed by those new keys. The old keys play no part, so
-///   a thief of the current keys cannot rotate.
-/// - Nothing follows an abandonment.
-pub fn verify_kel(events: &[KeyEvent]) -> Result<KeyState, HybridError> {
-    if events.is_empty() || events.len() > MAX_KEL_EVENTS {
-        return Err(HybridError::Chain);
-    }
-    let icp = &events[0];
-    if icp.kind != EventKind::Inception
-        || icp.sn != 0
-        || icp.identity != [0; 32]
-        || icp.prev != [0; 32]
-    {
-        return Err(HybridError::Chain);
-    }
-    if !composite_verify(&icp.keys, CTX_EVENT, &icp.signed_bytes(), &icp.sig) {
-        return Err(HybridError::Signature);
-    }
-    let identity = icp.digest();
-    let mut state = KeyState {
-        identity,
-        sn: 0,
-        digests: vec![identity],
-        keys: icp.keys.clone(),
-        next: icp.next,
-    };
-    for ev in &events[1..] {
-        if state.abandoned() {
-            return Err(HybridError::Abandoned);
-        }
-        if ev.kind != EventKind::Rotation
-            || ev.identity != identity
-            || ev.sn != state.sn + 1
-            || ev.prev != state.head()
-            || ev.keys.commitment() != state.next
-        {
-            return Err(HybridError::Chain);
-        }
-        if !composite_verify(&ev.keys, CTX_EVENT, &ev.signed_bytes(), &ev.sig) {
-            return Err(HybridError::Signature);
-        }
-        state.sn = ev.sn;
-        state.digests.push(ev.digest());
-        state.keys = ev.keys.clone();
-        state.next = ev.next;
-    }
-    Ok(state)
+/// Verifies a whole log from its inception, one event at a time. The log
+/// has no length bound; what bounds the work is the page and the
+/// connection (`LogPage`, `Follow`).
+pub fn verify_log(events: &[KeyEvent]) -> Result<KeyState, HybridError> {
+    let (first, rest) = events.split_first().ok_or(HybridError::Chain)?;
+    rest.iter()
+        .try_fold(KeyState::incept(first)?, |s, ev| s.apply(ev))
 }
 
-/// The controller of an identity: its log and its secret keys.
+// ------------------------------------------------------------ recovery kit
+
+/// Length of an encoded recovery kit (its QR code).
+pub const KIT_LEN: usize = 1 + 32 + 8 + 32 + 32 + 4;
+/// Length of the typed form of a kit: the secret and the check bytes in
+/// base32.
+pub const KIT_TEXT_LEN: usize = 58;
+
+/// The offline recovery kit: the secret from which the next authority keys
+/// are derived, and which event committed to them. Only the kit holds the
+/// next keys; the device and its backups never do once the user has
+/// confirmed the kit.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RecoveryKit {
+    /// The identity.
+    pub identity: [u8; 32],
+    /// Sequence number of the event that committed to the kit's keys.
+    pub sn: u64,
+    /// Digest of that event.
+    pub event: [u8; 32],
+    secret: [u8; 32],
+}
+
+impl std::fmt::Debug for RecoveryKit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RecoveryKit")
+            .field("sn", &self.sn)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The next authority keys of a kit secret: HKDF-SHA256 with the label as
+/// salt expands it into one seed per component (RFC 10073 section 3.1.1
+/// allows a seed expanded into the seeds of both components).
+fn kit_authority(secret: &[u8; 32]) -> Authority {
+    let prk = hmac(LABEL_KIT_SEED, &[secret]);
+    let pq = hmac(&prk, &[b"ML-DSA-65", &[1]]);
+    let ed = hmac(&prk, &[b"Ed25519", &[1]]);
+    Authority {
+        pq: SigKeypair::from_seed(SigAlg::MlDsa65, pq),
+        ed: SigKeypair::from_seed(SigAlg::Ed25519, ed),
+    }
+}
+
+fn kit_check(identity: &[u8; 32], secret: &[u8; 32]) -> [u8; 4] {
+    h(LABEL_KIT_CHECK, &[identity, secret])[..4]
+        .try_into()
+        .unwrap()
+}
+
+const B32: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+fn base32_decode(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for c in text.bytes() {
+        if c == b' ' || c == b'-' {
+            continue;
+        }
+        let v = B32.iter().position(|&x| x == c.to_ascii_uppercase())? as u32;
+        acc = (acc << 5) | v;
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    (acc == 0).then_some(out)
+}
+
+impl RecoveryKit {
+    fn new(identity: [u8; 32], sn: u64, event: [u8; 32], secret: [u8; 32]) -> Self {
+        Self {
+            identity,
+            sn,
+            event,
+            secret,
+        }
+    }
+
+    /// The next authority keys.
+    pub fn authority(&self) -> Authority {
+        kit_authority(&self.secret)
+    }
+
+    /// The QR code: version, identity, sequence number and digest of the
+    /// committing event, secret, check bytes.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut b = vec![KIT_VERSION];
+        b.extend_from_slice(&self.identity);
+        b.extend_from_slice(&self.sn.to_be_bytes());
+        b.extend_from_slice(&self.event);
+        b.extend_from_slice(&self.secret);
+        b.extend_from_slice(&kit_check(&self.identity, &self.secret));
+        b
+    }
+
+    /// Decodes a scanned kit.
+    pub fn decode(b: &[u8]) -> Result<Self, HybridError> {
+        if b.len() != KIT_LEN || b[0] != KIT_VERSION {
+            return Err(HybridError::Encoding);
+        }
+        let identity: [u8; 32] = b[1..33].try_into().unwrap();
+        let secret: [u8; 32] = b[73..105].try_into().unwrap();
+        if kit_check(&identity, &secret) != b[105..] {
+            return Err(HybridError::Check);
+        }
+        Ok(Self::new(
+            identity,
+            u64::from_be_bytes(b[33..41].try_into().unwrap()),
+            b[41..73].try_into().unwrap(),
+            secret,
+        ))
+    }
+
+    /// The typed form: the secret and 4 check bytes bound to the identity,
+    /// in base32, 58 characters.
+    pub fn text(&self) -> String {
+        crate::card::base32(&[&self.secret[..], &kit_check(&self.identity, &self.secret)].concat())
+    }
+
+    /// Reads a typed kit for the state the log says it belongs to. Spaces,
+    /// hyphens and lower case are accepted.
+    pub fn from_text(
+        identity: [u8; 32],
+        sn: u64,
+        event: [u8; 32],
+        text: &str,
+    ) -> Result<Self, HybridError> {
+        let b = base32_decode(text).ok_or(HybridError::Encoding)?;
+        if b.len() != 36 {
+            return Err(HybridError::Encoding);
+        }
+        let secret: [u8; 32] = b[..32].try_into().unwrap();
+        if kit_check(&identity, &secret) != b[32..] {
+            return Err(HybridError::Check);
+        }
+        Ok(Self::new(identity, sn, event, secret))
+    }
+}
+
+// ------------------------------------------------------------ controller
+
+/// What a backup of the device holds: the log and the current keys, never
+/// the next keys.
+#[derive(Clone)]
+pub struct Backup {
+    /// The log.
+    pub log: Vec<KeyEvent>,
+    current: Authority,
+}
+
+/// The controller of an identity, on its device: its log, its current keys
+/// and, only until the user confirms the kit, the kit.
 #[derive(Clone)]
 pub struct Controller {
     /// The log.
-    pub kel: Vec<KeyEvent>,
+    pub log: Vec<KeyEvent>,
+    state: KeyState,
     current: Authority,
-    next: Option<Authority>,
+    pending: Option<RecoveryKit>,
 }
 
 impl Controller {
-    /// A new identity: an inception with fresh current and next keys.
+    /// A new identity: an inception with fresh current keys and a fresh
+    /// kit, which waits on the device until the user confirms it.
     pub fn incept() -> Self {
         let current = Authority::generate();
-        let next = Authority::generate();
+        let secret: [u8; 32] = prims::random();
         let mut ev = KeyEvent {
             kind: EventKind::Inception,
             identity: [0; 32],
             sn: 0,
             prev: [0; 32],
             keys: current.public(),
-            next: next.public().commitment(),
+            next: kit_authority(&secret).public().commitment(),
             sig: Vec::new(),
         };
         ev.sig = current.sign(CTX_EVENT, &ev.signed_bytes());
+        let state = KeyState::incept(&ev).expect("a fresh inception is valid");
+        let identity = state.identity;
         Self {
-            kel: vec![ev],
+            log: vec![ev],
+            state,
             current,
-            next: Some(next),
+            pending: Some(RecoveryKit::new(identity, 0, identity, secret)),
         }
     }
 
     /// The identity.
     pub fn identity(&self) -> [u8; 32] {
-        self.kel[0].digest()
+        self.state.identity
     }
 
     /// The current key state as a verifier sees it.
-    pub fn state(&self) -> KeyState {
-        verify_kel(&self.kel).expect("a controller's own log is valid")
+    pub fn state(&self) -> &KeyState {
+        &self.state
+    }
+
+    fn push(&mut self, ev: KeyEvent) {
+        self.state = self
+            .state
+            .apply(&ev)
+            .expect("a controller's own event is valid");
+        self.log.push(ev);
     }
 
     /// The current authority keys.
@@ -406,20 +647,78 @@ impl Controller {
         &self.current
     }
 
-    /// The pre-rotated next keys (what an offline recovery kit would hold).
-    pub fn next_keys(&self) -> Option<&Authority> {
-        self.next.as_ref()
+    /// The kit to print, while it is not confirmed.
+    pub fn kit(&self) -> Option<&RecoveryKit> {
+        self.pending.as_ref()
+    }
+
+    /// Whether the device holds the next keys (only between the making of
+    /// a kit and its confirmation).
+    pub fn holds_next_keys(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// The user types back (or scans) the kit; if it gives the keys the
+    /// head committed to, the device erases its copy.
+    pub fn confirm_kit(&mut self, typed: &RecoveryKit) -> Result<(), HybridError> {
+        let pending = self.pending.as_ref().ok_or(HybridError::Kit)?;
+        if typed != pending {
+            return Err(HybridError::Kit);
+        }
+        self.check_kit(typed)?;
+        self.pending = None;
+        Ok(())
+    }
+
+    /// The user declines the kit: the device erases the next keys all the
+    /// same. The identity can then never rotate, recover or be abandoned.
+    pub fn skip_kit(&mut self) {
+        self.pending = None;
+    }
+
+    /// A backup: the log and the current keys.
+    pub fn backup(&self) -> Backup {
+        Backup {
+            log: self.log.clone(),
+            current: self.current.clone(),
+        }
+    }
+
+    /// A device restored from a backup.
+    pub fn restore(b: &Backup) -> Self {
+        Self {
+            log: b.log.clone(),
+            state: verify_log(&b.log).expect("a backup's log is valid"),
+            current: b.current.clone(),
+            pending: None,
+        }
+    }
+
+    /// The next keys of a kit, if it is the kit the head committed to.
+    fn check_kit(&self, kit: &RecoveryKit) -> Result<Authority, HybridError> {
+        let state = &self.state;
+        if state.abandoned() {
+            return Err(HybridError::Abandoned);
+        }
+        let next = kit.authority();
+        if kit.identity != state.identity
+            || kit.sn != state.sn
+            || kit.event != state.head
+            || next.public().commitment() != state.next
+        {
+            return Err(HybridError::Kit);
+        }
+        Ok(next)
     }
 
     /// Makes the rotation event that `next` signs, with `then` as the new
     /// commitment (None abandons). Does not change the controller.
     pub fn rotation_event(&self, next: &Authority, then: Option<&Authority>) -> KeyEvent {
-        let last = self.kel.last().unwrap();
         let mut ev = KeyEvent {
             kind: EventKind::Rotation,
-            identity: self.identity(),
-            sn: last.sn + 1,
-            prev: last.digest(),
+            identity: self.state.identity,
+            sn: self.state.sn + 1,
+            prev: self.state.head,
             keys: next.public(),
             next: then.map_or([0; 32], |t| t.public().commitment()),
             sig: Vec::new(),
@@ -428,92 +727,436 @@ impl Controller {
         ev
     }
 
-    /// Rotates: the pre-rotated keys become current, new next keys are made.
-    pub fn rotate(&mut self) {
-        let next = self.next.take().expect("not abandoned");
-        let then = Authority::generate();
-        let ev = self.rotation_event(&next, Some(&then));
-        self.kel.push(ev);
+    /// Rotates with the kit: its keys become current, a new kit is made
+    /// and waits for confirmation. The old kit's sheet now holds the
+    /// current keys and must be destroyed.
+    pub fn rotate(&mut self, kit: &RecoveryKit) -> Result<(), HybridError> {
+        let next = self.check_kit(kit)?;
+        let secret: [u8; 32] = prims::random();
+        let ev = self.rotation_event(&next, Some(&kit_authority(&secret)));
+        let (sn, d) = (ev.sn, ev.digest());
+        self.push(ev);
         self.current = next;
-        self.next = Some(then);
+        self.pending = Some(RecoveryKit::new(self.identity(), sn, d, secret));
+        Ok(())
     }
 
-    /// Abandons the identity: a rotation to no next keys.
-    pub fn abandon(&mut self) {
-        let next = self.next.take().expect("not abandoned");
+    /// Abandons the identity with the kit: a rotation to no next keys.
+    pub fn abandon(&mut self, kit: &RecoveryKit) -> Result<(), HybridError> {
+        let next = self.check_kit(kit)?;
         let ev = self.rotation_event(&next, None);
-        self.kel.push(ev);
+        self.push(ev);
         self.current = next;
+        self.pending = None;
+        Ok(())
+    }
+
+    /// Recovery after the loss or theft of the device: a log of the
+    /// identity (from a backup or from a contact) and the kit, no current
+    /// keys. The kit rotates at once, so whatever a thief holds of the old
+    /// current keys stops being the head's.
+    pub fn recover(log: Vec<KeyEvent>, kit: &RecoveryKit) -> Result<Self, HybridError> {
+        let state = verify_log(&log)?;
+        let mut c = Self {
+            log,
+            state,
+            current: kit.authority(),
+            pending: None,
+        };
+        c.rotate(kit)?;
+        Ok(c)
+    }
+}
+
+// ------------------------------------------------------------ log pages
+
+/// The header of a page: suite, the sender's log length, the event count.
+pub const PAGE_HEADER_LEN: usize = 1 + 8 + 1;
+/// The largest page.
+pub const MAX_PAGE_LEN: usize = PAGE_HEADER_LEN + MAX_PAGE_EVENTS * EVENT_LEN;
+
+/// A page of a log: at most `MAX_PAGE_EVENTS` consecutive events, and how
+/// many events the sender's log has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogPage {
+    /// The number of events of the sender's log.
+    pub count: u64,
+    /// Consecutive events.
+    pub events: Vec<KeyEvent>,
+}
+
+impl LogPage {
+    /// The page of `log` that starts at `from` (at the last event if `from`
+    /// is past it).
+    pub fn of(log: &[KeyEvent], from: u64) -> Self {
+        let from = usize::try_from(from)
+            .unwrap_or(usize::MAX)
+            .min(log.len() - 1);
+        Self {
+            count: log.len() as u64,
+            events: log[from..(from + MAX_PAGE_EVENTS).min(log.len())].to_vec(),
+        }
+    }
+
+    /// Sequence number of the first event.
+    pub fn from(&self) -> u64 {
+        self.events[0].sn
+    }
+
+    fn well_formed(&self) -> bool {
+        !self.events.is_empty()
+            && self.events.len() <= MAX_PAGE_EVENTS
+            && self
+                .events
+                .windows(2)
+                .all(|w| w[0].sn.checked_add(1) == Some(w[1].sn))
+            && self.events.last().unwrap().sn < self.count
+    }
+
+    /// Encodes: suite, count, number of events, events.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut b = vec![SUITE];
+        b.extend_from_slice(&self.count.to_be_bytes());
+        b.push(self.events.len() as u8);
+        for e in &self.events {
+            b.extend(e.encode());
+        }
+        b
+    }
+
+    /// Decodes exactly one page; its length is checked before anything
+    /// else is read.
+    pub fn decode(b: &[u8]) -> Result<Self, HybridError> {
+        if b.len() < PAGE_HEADER_LEN || b.len() > MAX_PAGE_LEN || b[0] != SUITE {
+            return Err(HybridError::Encoding);
+        }
+        let n = usize::from(b[9]);
+        if n == 0 || n > MAX_PAGE_EVENTS || b.len() != PAGE_HEADER_LEN + n * EVENT_LEN {
+            return Err(HybridError::Encoding);
+        }
+        let page = Self {
+            count: u64::from_be_bytes(b[1..9].try_into().unwrap()),
+            events: b[PAGE_HEADER_LEN..]
+                .chunks(EVENT_LEN)
+                .map(KeyEvent::decode)
+                .collect::<Result<_, _>>()?,
+        };
+        if !page.well_formed() {
+            return Err(HybridError::Encoding);
+        }
+        Ok(page)
     }
 }
 
 // ------------------------------------------------------------ what a contact holds
 
-/// The result of offering a log to what a contact holds of the identity.
+/// The result of offering a page to what a contact holds of the identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Accept {
-    /// The log extends what was held.
+    /// The page extends what was held.
     Updated,
     /// Nothing new.
     Unchanged,
-    /// A valid log that stops before what is held: an older view, which
+    /// The sender's log is shorter than what is held: an older view, which
     /// changes nothing.
     Older,
+    /// The page does not join what is held at a point the contact can
+    /// check; ask again from this sequence number.
+    Ask(u64),
     /// Two different valid events with one sequence number: evidence that
     /// the identity's keys were used twice. The record stays in conflict.
     Duplicity,
-    /// Not a valid log of this identity.
+    /// Not a valid page of this identity.
     Invalid,
 }
 
-/// What a contact keeps of a remote identity: the first log it saw,
-/// extended only by logs that agree with it.
+/// What a contact keeps of a remote identity: the state at the head, and
+/// every event with its digest. Verifying a new event needs only the
+/// state; the digests let a page be compared with what is held and a
+/// second history be proven; the events let the contact give the identity
+/// its own log back after a restore or a theft.
 #[derive(Clone, Debug)]
 pub struct Known {
     /// The verified state.
     pub state: KeyState,
+    events: Vec<KeyEvent>,
+    digests: Vec<[u8; 32]>,
     /// Set once duplicity was seen; nothing is trusted until the user
     /// decides (first seen, never unseen).
     pub conflict: bool,
 }
 
 impl Known {
-    /// Starts from a first verified log.
-    pub fn first(events: &[KeyEvent]) -> Result<Self, HybridError> {
+    /// Starts from a first page, which must start at the inception of the
+    /// identity the card names.
+    pub fn first(page: &LogPage, identity: &[u8; 32]) -> Result<Self, HybridError> {
+        if !page.well_formed() {
+            return Err(HybridError::Encoding);
+        }
+        let mut state = KeyState::incept(&page.events[0])?;
+        if state.identity != *identity {
+            return Err(HybridError::Mismatch);
+        }
+        let mut digests = vec![state.head];
+        for ev in &page.events[1..] {
+            state = state.apply(ev)?;
+            digests.push(state.head);
+        }
         Ok(Self {
-            state: verify_kel(events)?,
+            state,
+            events: page.events.clone(),
+            digests,
             conflict: false,
         })
     }
 
-    /// Offers a log.
-    pub fn offer(&mut self, events: &[KeyEvent]) -> Accept {
-        let Ok(other) = verify_kel(events) else {
-            return Accept::Invalid;
-        };
-        if other.identity != self.state.identity {
-            return Accept::Invalid;
-        }
-        let common = self.state.digests.len().min(other.digests.len());
-        if self.state.digests[..common] != other.digests[..common] {
-            self.conflict = true;
-            return Accept::Duplicity;
-        }
+    /// The log held, inception first.
+    pub fn log(&self) -> &[KeyEvent] {
+        &self.events
+    }
+
+    /// Whether the log held contains the event of this digest.
+    pub fn contains(&self, digest: &[u8; 32]) -> bool {
+        self.digests.contains(digest)
+    }
+
+    /// Offers a page. Every event of it is verified: events the contact
+    /// holds are compared by digest and their signatures checked, new
+    /// events are verified one by one from the state, and a different event
+    /// at a held number is checked as a second history. The page is taken
+    /// whole or not at all.
+    pub fn offer(&mut self, page: &LogPage) -> Accept {
         if self.conflict {
             return Accept::Duplicity;
         }
-        match other.digests.len().cmp(&self.state.digests.len()) {
-            std::cmp::Ordering::Greater => {
-                self.state = other;
-                Accept::Updated
-            }
-            std::cmp::Ordering::Equal => Accept::Unchanged,
-            std::cmp::Ordering::Less => Accept::Older,
+        if !page.well_formed() {
+            return Accept::Invalid;
         }
+        if page.from() > self.state.count() {
+            // A gap: events between the head and the page are missing.
+            return Accept::Ask(self.state.sn);
+        }
+        let back = |p: u64| p.saturating_sub(MAX_PAGE_EVENTS as u64 - 1);
+        let mut state = self.state.clone();
+        let mut added = Vec::new();
+        let mut new_events = Vec::new();
+        // The event of the page just before the current one, once checked.
+        let mut before: Option<&KeyEvent> = None;
+        for ev in &page.events {
+            let p = ev.sn;
+            if p <= self.state.sn {
+                let held = self.digests[p as usize];
+                if ev.digest() == held {
+                    if !ev.signature_verifies() {
+                        return Accept::Invalid;
+                    }
+                    before = Some(ev);
+                    continue;
+                }
+                if p == 0 {
+                    return Accept::Invalid;
+                }
+                // A different event at a held number. The keys it must
+                // carry are those the event before committed to: known from
+                // the page's previous event, or, at the head, from the
+                // state itself.
+                let commitment = match before {
+                    Some(b) => b.next,
+                    None if p == self.state.sn => self.state.keys.commitment(),
+                    None => return Accept::Ask(back(p)),
+                };
+                let second = ev.kind == EventKind::Rotation
+                    && ev.identity == self.state.identity
+                    && ev.prev == self.digests[p as usize - 1]
+                    && ev.keys.commitment() == commitment;
+                if !second {
+                    // At the head with nothing before it, the page may come
+                    // from a history that left this one earlier.
+                    return if before.is_none() {
+                        Accept::Ask(back(p))
+                    } else {
+                        Accept::Invalid
+                    };
+                }
+                if !ev.signature_verifies() {
+                    return Accept::Invalid;
+                }
+                self.conflict = true;
+                return Accept::Duplicity;
+            }
+            match state.apply(ev) {
+                Ok(s) => {
+                    state = s;
+                    added.push(state.head);
+                    new_events.push(ev.clone());
+                    before = Some(ev);
+                }
+                Err(_) if before.is_none() && ev.prev != state.head => {
+                    // A new event that does not follow the head, with
+                    // nothing held in the page to check it against.
+                    return Accept::Ask(self.state.sn);
+                }
+                Err(_) => return Accept::Invalid,
+            }
+        }
+        if !added.is_empty() {
+            self.state = state;
+            self.digests.extend(added);
+            self.events.extend(new_events);
+            Accept::Updated
+        } else if page.count < self.state.count() {
+            Accept::Older
+        } else {
+            Accept::Unchanged
+        }
+    }
+
+    /// Verifies a credential against what is held and against the card it
+    /// came with. The card is the anchor: the log must be of the card's
+    /// identity and contain the card's state; the credential must be
+    /// signed by the keys of the head and be the card's credential or a
+    /// newer one.
+    pub fn verify_against(&self, card: &Card, c: &Credential) -> Result<(), HybridError> {
+        if self.conflict {
+            return Err(HybridError::Duplicity);
+        }
+        if self.state.identity != card.identity || !self.contains(&card.state) {
+            return Err(HybridError::Mismatch);
+        }
+        if self.state.abandoned() {
+            return Err(HybridError::Abandoned);
+        }
+        if c.identity != self.state.identity || c.state != self.state.head {
+            return Err(HybridError::Mismatch);
+        }
+        if !composite_verify(&self.state.keys, CTX_CREDENTIAL, &c.signed_bytes(), &c.sig) {
+            return Err(HybridError::Signature);
+        }
+        let same = c.state == card.state && c.epoch == card.epoch;
+        if same
+            && (transport_commitment(&c.dh, &c.kem) != card.transport
+                || c.endpoint != card.endpoint)
+        {
+            return Err(HybridError::Mismatch);
+        }
+        if c.state == card.state && c.epoch < card.epoch {
+            return Err(HybridError::Mismatch);
+        }
+        Ok(())
     }
 }
 
-// ------------------------------------------------------------ credential, card, bundle
+/// The pages an initiator sends after message 4, whatever the responder
+/// holds: its whole log from the inception, or its last
+/// `MAX_EVENTS_PER_CONNECTION` events if it is longer, in pages of at most
+/// `MAX_PAGE_EVENTS`. What is sent depends only on the initiator's own log,
+/// so nothing in it answers to what the responder holds.
+pub fn initiator_pages(log: &[KeyEvent]) -> Vec<LogPage> {
+    let from = log.len().saturating_sub(MAX_EVENTS_PER_CONNECTION);
+    log[from..]
+        .chunks(MAX_PAGE_EVENTS)
+        .map(|events| LogPage {
+            count: log.len() as u64,
+            events: events.to_vec(),
+        })
+        .collect()
+}
+
+/// How many pages an initiator whose log has `count` events sends after
+/// message 4. The responder reads and verifies all of them, even when it
+/// already holds the whole log after the first: when it closes must not
+/// depend on what it holds.
+pub fn initiator_page_count(count: u64) -> usize {
+    (count.min(MAX_EVENTS_PER_CONNECTION as u64) as usize).div_ceil(MAX_PAGE_EVENTS)
+}
+
+/// Where following a log stands after a page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// Ask for the page that starts at `Follow::from`.
+    More,
+    /// The contact holds the sender's whole log.
+    Done,
+    /// This connection has given all it may; go on at the next one, from
+    /// where this one stopped.
+    OutOfBudget,
+}
+
+/// Following a log page by page within one connection: the limit of a
+/// connection, and the progress to keep for the next one.
+#[derive(Clone, Debug)]
+pub struct Follow {
+    identity: [u8; 32],
+    known: Option<Known>,
+    from: u64,
+    taken: usize,
+}
+
+impl Follow {
+    /// Starts from what is held (none at a first contact).
+    pub fn new(identity: [u8; 32], held: Option<Known>) -> Result<Self, HybridError> {
+        if held.as_ref().is_some_and(|k| k.state.identity != identity) {
+            return Err(HybridError::Mismatch);
+        }
+        let from = held.as_ref().map_or(0, |k| k.state.sn);
+        Ok(Self {
+            identity,
+            known: held,
+            from,
+            taken: 0,
+        })
+    }
+
+    /// The sequence number to ask from next.
+    pub fn from(&self) -> u64 {
+        self.from
+    }
+
+    /// Takes one page.
+    pub fn page(&mut self, page: &LogPage) -> Result<Step, HybridError> {
+        if self.taken + page.events.len() > MAX_EVENTS_PER_CONNECTION {
+            return Ok(Step::OutOfBudget);
+        }
+        self.taken += page.events.len();
+        match &mut self.known {
+            // A log that does not start here cannot be checked: ask for
+            // its inception.
+            None if page.from() != 0 => {
+                self.from = 0;
+                return Ok(Step::More);
+            }
+            None => self.known = Some(Known::first(page, &self.identity)?),
+            Some(k) => match k.offer(page) {
+                Accept::Updated | Accept::Unchanged | Accept::Older => {}
+                Accept::Ask(n) => {
+                    self.from = n;
+                    return Ok(Step::More);
+                }
+                Accept::Duplicity => return Err(HybridError::Duplicity),
+                Accept::Invalid => return Err(HybridError::Chain),
+            },
+        }
+        let k = self.known.as_ref().unwrap();
+        self.from = k.state.sn;
+        Ok(if k.state.count() >= page.count {
+            Step::Done
+        } else {
+            Step::More
+        })
+    }
+
+    /// What is held so far.
+    pub fn known(&self) -> Option<&Known> {
+        self.known.as_ref()
+    }
+
+    /// The progress to keep.
+    pub fn into_known(self) -> Option<Known> {
+        self.known
+    }
+}
+
+// ------------------------------------------------------------ credential, card
 
 /// The transport keys of a credential.
 #[derive(Clone)]
@@ -586,7 +1229,7 @@ impl Credential {
     ) -> Self {
         let mut c = Self {
             identity: ctl.identity(),
-            state: ctl.state().head(),
+            state: ctl.state.head,
             epoch,
             dh: transport.dh.public,
             kem: transport.kem.public.clone(),
@@ -597,7 +1240,8 @@ impl Credential {
         c
     }
 
-    fn encode(&self) -> Vec<u8> {
+    /// The fixed-length encoding.
+    pub fn encode(&self) -> Vec<u8> {
         let mut e = Vec::with_capacity(CREDENTIAL_LEN);
         e.extend_from_slice(&self.identity);
         e.extend_from_slice(&self.state);
@@ -610,7 +1254,8 @@ impl Credential {
         e
     }
 
-    fn decode(b: &[u8]) -> Result<Self, HybridError> {
+    /// Decodes exactly one credential.
+    pub fn decode(b: &[u8]) -> Result<Self, HybridError> {
         if b.len() != CREDENTIAL_LEN || b[32 + 32 + 8 + DH_PK + KEM_PK..][..2] != [3, 32] {
             return Err(HybridError::Encoding);
         }
@@ -642,7 +1287,7 @@ impl Credential {
 
 /// The compact card: commitments and routing, no signature. It is the
 /// trust anchor a user hands over; everything in it is checked against the
-/// bundle before use.
+/// log and the credential before use.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Card {
     /// The identity (the fingerprint).
@@ -727,80 +1372,26 @@ impl Card {
     }
 }
 
-/// A bundle: the whole key event log and the current credential.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Bundle {
-    /// The log, inception first.
-    pub kel: Vec<KeyEvent>,
-    /// The current credential.
-    pub credential: Credential,
+// ------------------------------------------------------------ handshake payloads
+
+/// Message 3's payload: the initiator's card and credential, the same on a
+/// first contact and on a reconnection. Message 4 carries nothing; the
+/// initiator's log follows in pages (`initiator_pages`).
+pub fn message3(card: &Card, c: &Credential) -> Vec<u8> {
+    [card.encode(), c.encode()].concat()
 }
 
-impl Bundle {
-    /// Encodes: suite, event count, events, credential.
-    pub fn encode(&self) -> Vec<u8> {
-        let mut b = vec![SUITE, self.kel.len() as u8];
-        for e in &self.kel {
-            b.extend(e.encode());
-        }
-        b.extend(self.credential.encode());
-        b
+/// Reads message 3's payload.
+pub fn read_message3(b: &[u8]) -> Result<(Card, Credential), HybridError> {
+    let card_len = b
+        .len()
+        .checked_sub(CREDENTIAL_LEN)
+        .ok_or(HybridError::Encoding)?;
+    if !CARD_LEN.contains(&card_len) {
+        return Err(HybridError::Encoding);
     }
-
-    /// The largest bundle.
-    pub const MAX_LEN: usize = 2 + MAX_KEL_EVENTS * EVENT_LEN + CREDENTIAL_LEN;
-
-    /// Decodes exactly one bundle.
-    pub fn decode(b: &[u8]) -> Result<Self, HybridError> {
-        if b.len() < 2 || b.len() > Self::MAX_LEN || b[0] != SUITE {
-            return Err(HybridError::Encoding);
-        }
-        let n = usize::from(b[1]);
-        if n == 0 || n > MAX_KEL_EVENTS || b.len() != 2 + n * EVENT_LEN + CREDENTIAL_LEN {
-            return Err(HybridError::Encoding);
-        }
-        let kel = (0..n)
-            .map(|i| KeyEvent::decode(&b[2 + i * EVENT_LEN..2 + (i + 1) * EVENT_LEN]))
-            .collect::<Result<_, _>>()?;
-        Ok(Self {
-            kel,
-            credential: Credential::decode(&b[2 + n * EVENT_LEN..])?,
-        })
-    }
-
-    /// Verifies a bundle against the card it was fetched with. Returns the
-    /// key state and the credential to use.
-    ///
-    /// The card is the anchor: the log must be of the card's identity and
-    /// contain the card's state; the credential must be signed by the keys
-    /// of the log's head and be the card's credential or a newer one.
-    pub fn verify_against(&self, card: &Card) -> Result<(KeyState, Credential), HybridError> {
-        let state = verify_kel(&self.kel)?;
-        if state.identity != card.identity || !state.digests.contains(&card.state) {
-            return Err(HybridError::Mismatch);
-        }
-        if state.abandoned() {
-            return Err(HybridError::Abandoned);
-        }
-        let c = &self.credential;
-        if c.identity != state.identity || c.state != state.head() {
-            return Err(HybridError::Mismatch);
-        }
-        if !composite_verify(&state.keys, CTX_CREDENTIAL, &c.signed_bytes(), &c.sig) {
-            return Err(HybridError::Signature);
-        }
-        let same = c.state == card.state && c.epoch == card.epoch;
-        if same
-            && (transport_commitment(&c.dh, &c.kem) != card.transport
-                || c.endpoint != card.endpoint)
-        {
-            return Err(HybridError::Mismatch);
-        }
-        if c.state == card.state && c.epoch < card.epoch {
-            return Err(HybridError::Mismatch);
-        }
-        Ok((state, c.clone()))
-    }
+    let (card, c) = b.split_at(card_len);
+    Ok((Card::decode(card)?, Credential::decode(c)?))
 }
 
 // ------------------------------------------------------------ fetch
@@ -814,40 +1405,49 @@ fn fetch_keys(identity: &[u8; 32], transport: &[u8; 32]) -> ([u8; 32], [u8; 32])
     )
 }
 
-/// Length of a fetch request: a nonce and a tag.
-pub const FETCH_REQUEST_LEN: usize = 16 + 32;
+/// Length of a fetch request: a nonce, the sequence number to start from,
+/// and a tag over both.
+pub const FETCH_REQUEST_LEN: usize = 16 + 8 + 32;
 
-/// A fetch request for the card: 16 random bytes and an HMAC over them.
-pub fn fetch_request(card: &Card) -> Vec<u8> {
+/// A fetch request for the card, for the page that starts at `from`.
+pub fn fetch_request(card: &Card, from: u64) -> Vec<u8> {
     let (mac_key, _) = fetch_keys(&card.identity, &card.transport);
     let nonce: [u8; 16] = prims::random();
-    let mut mac = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(&mac_key).unwrap();
-    mac.update(&nonce);
     let mut r = nonce.to_vec();
-    r.extend_from_slice(&mac.finalize().into_bytes());
+    r.extend_from_slice(&from.to_be_bytes());
+    let tag = hmac(&mac_key, &[&r]);
+    r.extend_from_slice(&tag);
     r
 }
 
 /// The responder side: answers a request only if it was made from one of
-/// the credentials it serves (the current one, and the one it retired
-/// last), with the bundle sealed under a key of that credential. Anything
-/// else gets no answer.
-pub fn answer_fetch(request: &[u8], served: &[(&Credential, &Bundle)]) -> Option<Vec<u8>> {
+/// the credentials it accepts (the current one, and the one it retired
+/// last), with the page asked for and the current credential, sealed under
+/// a key of the credential the request was made from. Anything else gets
+/// no answer.
+pub fn answer_fetch(
+    request: &[u8],
+    accepted: &[&Credential],
+    log: &[KeyEvent],
+    current: &Credential,
+) -> Option<Vec<u8>> {
     if request.len() != FETCH_REQUEST_LEN {
         return None;
     }
-    let (nonce, tag) = request.split_at(16);
-    for (c, bundle) in served {
+    let (body, tag) = request.split_at(24);
+    for c in accepted {
         let (mac_key, seal_key) = fetch_keys(&c.identity, &transport_commitment(&c.dh, &c.kem));
         let mut mac = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(&mac_key).unwrap();
-        mac.update(nonce);
+        mac.update(body);
         if mac.verify_slice(tag).is_ok() {
+            let from = u64::from_be_bytes(body[16..24].try_into().unwrap());
+            let plain = [LogPage::of(log, from).encode(), current.encode()].concat();
             let salt: [u8; 16] = prims::random();
             let mut out = salt.to_vec();
             out.extend(seal(
                 &response_key(&seal_key, request, &salt),
                 request,
-                &bundle.encode(),
+                &plain,
             ));
             return Some(out);
         }
@@ -877,16 +1477,21 @@ fn seal(key: &[u8; 32], request: &[u8], data: &[u8]) -> Vec<u8> {
         .unwrap()
 }
 
-/// The initiator side: opens the answer (16 bytes of salt, then the
-/// sealed bundle) and verifies the bundle against the card.
+/// The largest fetch answer.
+pub const MAX_FETCH_ANSWER_LEN: usize = 16 + MAX_PAGE_LEN + CREDENTIAL_LEN + 16;
+
+/// The initiator side: opens one answer (16 bytes of salt, then the sealed
+/// page and credential). Verifying them is `Follow`'s and `Known`'s work.
 pub fn open_fetch(
     card: &Card,
     request: &[u8],
     answer: &[u8],
-) -> Result<(KeyState, Credential), HybridError> {
+) -> Result<(LogPage, Credential), HybridError> {
     use chacha20poly1305::aead::{Aead, Payload};
     use chacha20poly1305::{ChaCha20Poly1305, KeyInit};
-    if answer.len() < 16 || answer.len() > 16 + Bundle::MAX_LEN + 16 {
+    if answer.len() < 16 + PAGE_HEADER_LEN + CREDENTIAL_LEN + 16
+        || answer.len() > MAX_FETCH_ANSWER_LEN
+    {
         return Err(HybridError::Encoding);
     }
     let (salt, sealed) = answer.split_at(16);
@@ -902,5 +1507,41 @@ pub fn open_fetch(
             },
         )
         .map_err(|_| HybridError::Encoding)?;
-    Bundle::decode(&plain)?.verify_against(card)
+    let (page, c) = plain.split_at(plain.len() - CREDENTIAL_LEN);
+    Ok((LogPage::decode(page)?, Credential::decode(c)?))
+}
+
+/// The outcome of a fetch on one connection.
+#[derive(Clone, Debug)]
+pub enum Fetched {
+    /// The whole log and a credential verified against the card.
+    Done(Known, Credential),
+    /// The connection's limit was reached; the progress to keep with the
+    /// pending contact.
+    Partial(Option<Known>),
+}
+
+/// A whole fetch on one connection: pages from what is held (none at a
+/// first contact) until the log is complete, then the credential checked
+/// against the card. `ask` sends a request and returns the answer.
+pub fn fetch(
+    card: &Card,
+    held: Option<Known>,
+    mut ask: impl FnMut(&[u8]) -> Option<Vec<u8>>,
+) -> Result<Fetched, HybridError> {
+    let mut follow = Follow::new(card.identity, held)?;
+    loop {
+        let request = fetch_request(card, follow.from());
+        let answer = ask(&request).ok_or(HybridError::Refused)?;
+        let (page, credential) = open_fetch(card, &request, &answer)?;
+        match follow.page(&page)? {
+            Step::More => {}
+            Step::OutOfBudget => return Ok(Fetched::Partial(follow.into_known())),
+            Step::Done => {
+                let known = follow.into_known().unwrap();
+                known.verify_against(card, &credential)?;
+                return Ok(Fetched::Done(known, credential));
+            }
+        }
+    }
 }

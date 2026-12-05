@@ -24,7 +24,20 @@ with the same length (`MONOLITH-V2-*` to `MONOLITH-V1-*`, the prologue
 
 `matrix-hybrid.txt` was `matrix-v2.txt`. It was run again after the
 renaming (2026-12-05): apart from the three construction names, the
-output is byte for byte the one recorded before.
+output is byte for byte the one recorded before. It was run once more
+after the composite became ML-DSA-65 + Ed25519 (ADR 0017): the two
+constructions of the protocol changed their names, and every outcome is
+the one recorded before.
+
+## The decisions that closed Stage 0 (ADR 0017)
+
+`bench-v2-windows.md` and `*-v2.csv` measure the design before those
+decisions: ML-DSA-87, a log of at most 16 events sent as a bundle, a
+48-byte fetch request. `bench-hybrid-windows.md` measures the design
+after them: ML-DSA-65 + Ed25519 as RFC 10073 registers it, log pages of
+up to 8 events, message 3 with the card and the credential, message 4
+empty, the initiator's log after it. The Tor runs were not repeated for
+it.
 
 `vectors/clatter-hybrid.txt` was written by `clatter` with a test
 prologue that still reads `MONOLITH-SESSION-V2`; it is test data, not a

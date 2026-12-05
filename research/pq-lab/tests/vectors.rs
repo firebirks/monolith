@@ -1,6 +1,6 @@
 //! The primitives of Monolith Protocol v1 against independent test
 //! vectors: Wycheproof (C2SP) for X25519, Ed25519, ChaCha20-Poly1305,
-//! ML-KEM-1024 and ML-DSA-87, and the CCTV list of ML-KEM-1024
+//! ML-KEM-1024, ML-DSA-65 and ML-DSA-87, and the CCTV list of ML-KEM-1024
 //! encapsulation keys that fail the FIPS 203 modulus check. Run
 //! `vectors/fetch.sh` first; the files are pinned and checksummed there.
 //!
@@ -11,7 +11,7 @@ use std::io::Read;
 
 use chacha20poly1305::aead::{Aead, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, KeyInit};
-use ml_dsa::{MlDsa87, Signature, VerifyingKey};
+use ml_dsa::{MlDsa65, MlDsa87, MlDsaParams, Signature, VerifyingKey};
 use ml_kem::kem::{Decapsulate as _, KeyExport as _};
 use serde_json::Value;
 
@@ -251,8 +251,17 @@ fn ml_kem_1024_matches_wycheproof_and_the_fips_203_input_checks() {
 }
 
 #[test]
+fn ml_dsa_65_matches_wycheproof() {
+    ml_dsa_matches_wycheproof::<MlDsa65>("65");
+}
+
+#[test]
 fn ml_dsa_87_matches_wycheproof() {
-    let doc = load("mldsa_87_verify_test.json");
+    ml_dsa_matches_wycheproof::<MlDsa87>("87");
+}
+
+fn ml_dsa_matches_wycheproof<P: MlDsaParams>(level: &str) {
+    let doc = load(&format!("mldsa_{level}_verify_test.json"));
     let (mut valid, mut invalid) = (0, 0);
     for (g, t) in cases(&doc) {
         let (pk, sig, msg, ctx) = (
@@ -263,8 +272,8 @@ fn ml_dsa_87_matches_wycheproof() {
         );
         let ok = ctx.len() <= 255
             && match (pk.as_slice().try_into(), sig.as_slice().try_into()) {
-                (Ok(pk), Ok(sig)) => Signature::<MlDsa87>::decode(sig).is_some_and(|s| {
-                    VerifyingKey::<MlDsa87>::decode(pk).verify_with_context(&msg, &ctx, &s)
+                (Ok(pk), Ok(sig)) => Signature::<P>::decode(sig).is_some_and(|s| {
+                    VerifyingKey::<P>::decode(pk).verify_with_context(&msg, &ctx, &s)
                 }),
                 _ => false,
             };
@@ -277,7 +286,7 @@ fn ml_dsa_87_matches_wycheproof() {
         );
         if ok { valid += 1 } else { invalid += 1 }
     }
-    let doc = load("mldsa_87_sign_seed_test.json");
+    let doc = load(&format!("mldsa_{level}_sign_seed_test.json"));
     let (mut signed, mut skipped) = (0, 0);
     for (g, t) in cases(&doc) {
         let seed = hex(&g["privateSeed"]);
@@ -294,7 +303,7 @@ fn ml_dsa_87_matches_wycheproof() {
             skipped += 1;
             continue;
         }
-        let sk = ml_dsa::ExpandedSigningKey::<MlDsa87>::from_seed(
+        let sk = ml_dsa::ExpandedSigningKey::<P>::from_seed(
             &<[u8; 32]>::try_from(seed.as_slice()).unwrap().into(),
         );
         assert_eq!(
@@ -319,6 +328,6 @@ fn ml_dsa_87_matches_wycheproof() {
         signed += 1;
     }
     eprintln!(
-        "ml-dsa-87: {valid} valid and {invalid} invalid verifications, {signed} signatures reproduced, {skipped} refusals or internal cases"
+        "ml-dsa-{level}: {valid} valid and {invalid} invalid verifications, {signed} signatures reproduced, {skipped} refusals or internal cases"
     );
 }

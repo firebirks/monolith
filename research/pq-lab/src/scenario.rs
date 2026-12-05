@@ -660,14 +660,14 @@ pub fn constructions() -> Vec<Construction> {
             card: CardKind::Hybrid(SigAlg::MlDsa65),
         },
         Construction {
-            label: "Protocol v1 hybridXK ML-KEM-1024, hybrid card ML-DSA-87",
+            label: "Protocol v1 hybridXK ML-KEM-1024, hybrid card ML-DSA-65",
             protocol: p(MONOLITH_HYBRID_XK, Some(KemAlg::MlKem1024)),
-            card: CardKind::Hybrid(SigAlg::MlDsa87),
+            card: CardKind::Hybrid(SigAlg::MlDsa65),
         },
         Construction {
-            label: "Protocol v1 alternative hybridXXpsk0 ML-KEM-1024, hybrid card ML-DSA-87",
+            label: "Protocol v1 alternative hybridXXpsk0 ML-KEM-1024, hybrid card ML-DSA-65",
             protocol: p(MONOLITH_HYBRID_XX_PSK0, Some(KemAlg::MlKem1024)),
-            card: CardKind::Hybrid(SigAlg::MlDsa87),
+            card: CardKind::Hybrid(SigAlg::MlDsa65),
         },
     ]
 }

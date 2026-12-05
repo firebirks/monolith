@@ -44,11 +44,15 @@ replaced by an oracle that gives out secrets.
 - `src/scenario.rs`: honest sessions, a passive observer that replays a
   recorded session with the oracles, active impersonation of either side,
   and card forgery; the constructions and scenarios of the study.
-- `src/hybrid.rs`: the model of Monolith Protocol v1: its labels,
-  composite signature, key event log with pre-rotation, what a contact
-  keeps, credential, compact card, bundle, fetch exchange;
-  `tests/hybrid.rs` and `tests/hybrid_transcript.rs` test its rules and
-  the handshake's negative cases.
+- `src/hybrid.rs`: the model of Monolith Protocol v1: its labels, the
+  composite signature `id-MLDSA65-Ed25519-SHA512` of RFC 10073, the key
+  event log with pre-rotation, the recovery kit, what a contact keeps,
+  log pages and how a contact follows them, the credential, the compact
+  card, the fetch exchange, the payload of message 3 and the pages the
+  initiator sends after message 4; `tests/hybrid.rs` and
+  `tests/hybrid_transcript.rs` test its rules and the handshake's
+  negative cases, `tests/composite.rs` checks the composite against the
+  RFC's test vector.
 - `src/bin/matrix.rs`: the compromise matrix.
 - `src/bin/bench.rs`: primitive costs, handshake sizes, CPU time and heap,
   card sizes and QR versions (the research).
@@ -58,11 +62,13 @@ replaced by an oracle that gives out secrets.
   private Tor network (Chutney); `dial-hybrid` runs the flows of Monolith
   Protocol v1.
 - `vectors/`: `fetch.sh` downloads Wycheproof and CCTV vectors at pinned
-  commits and checks their SHA-256; `tests/vectors.rs` runs them.
+  commits and the text of RFC 10073, and checks their SHA-256;
+  `tests/vectors.rs` and `tests/composite.rs` run them.
 - `xcheck/`: a project of its own that writes the `clatter` vectors of
   `results/vectors/` (it cannot share a dependency graph with `ml-kem` 0.3).
-- `formal/`: a ProVerif model of the handshake of Monolith Protocol v1 and
-  a script for its variants. Written, not run.
+- `formal/`: a ProVerif model of the handshake of Monolith Protocol v1, a
+  script for its variants per broken family, and `RESULTS.md`, the
+  results of ProVerif 2.05 with their assumptions and limits.
 - `results/`: the outputs the documents quote, with `results/README.md`.
 
 ## Running
@@ -97,6 +103,9 @@ names of its time, `*-v2.csv`.
 - The research cards (`src/card.rs`) use the shape of RFC 10073, not the
   RFC: no OIDs, and their Ed25519 prefixes the context length to the
   message. The composite of `src/hybrid.rs` is the RFC's construction.
+- The model has no transport for the log a recovering device needs from a
+  contact (`docs/hybrid/PROTOCOL.md` section 12): its tests hand the log
+  over directly.
 - The oracle models a complete break of a family. Partial breaks (a cost
   per key that is high but feasible) are discussed in the document, not
   simulated.
