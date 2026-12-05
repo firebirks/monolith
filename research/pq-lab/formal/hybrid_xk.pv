@@ -1,0 +1,186 @@
+(* Symbolic model of the version 2 candidate handshake:
+   Noise_hybridXK_25519+MLKEM1024_ChaChaPoly_SHA256, as docs/v2/PROTOCOL.md
+   section 9 states it.
+
+   Status: written, not run. It needs ProVerif 2.05 or later.
+
+   X25519 is a Diffie-Hellman group with the usual equation; ML-KEM is a
+   KEM whose shared secret is a function of the public key and the
+   encapsulation coins. A broken family is a destructor that gives the
+   attacker the secret behind a public key; make-variants.sh writes one
+   file per set of broken families by removing the comment markers of the
+   lines tagged BREAK-DH and BREAK-KEM.
+
+   Simplifications: the responder's unused ephemeral KEM key of message 2
+   is left out (it only enters the transcript hash); AEAD nonces are left
+   out and the associated data carries the transcript hash, which changes
+   between any two encryptions under one key; HKDF is three free
+   functions. *)
+
+free c: channel.
+
+(* ---------------------------------------------------------------- DH *)
+type exponent.
+type G.
+const g: G [data].
+fun exp(G, exponent): G.
+equation forall x: exponent, y: exponent; exp(exp(g, x), y) = exp(exp(g, y), x).
+fun g2b(G): bitstring [typeConverter].
+(*BREAK-DH reduc forall x: exponent; dlog(exp(g, x)) = x. BREAK-DH*)
+
+(* ---------------------------------------------------------------- KEM *)
+type kemsk.
+type kempk.
+type coins.
+fun kpk(kemsk): kempk.
+fun kenc(kempk, coins): bitstring.
+fun kss(kempk, coins): bitstring.
+reduc forall sk: kemsk, r: coins; kdec(sk, kenc(kpk(sk), r)) = kss(kpk(sk), r).
+fun pk2b(kempk): bitstring [typeConverter].
+(*BREAK-KEM reduc forall sk: kemsk; kbreak(kpk(sk)) = sk. BREAK-KEM*)
+
+(* ---------------------------------------------------------------- symmetric *)
+fun hsh(bitstring, bitstring): bitstring.
+fun kdf1(bitstring, bitstring): bitstring.
+fun kdf2(bitstring, bitstring): bitstring.
+fun kdf3(bitstring, bitstring): bitstring.
+fun aenc(bitstring, bitstring, bitstring): bitstring.
+reduc forall k: bitstring, ad: bitstring, m: bitstring; adec(k, ad, aenc(k, ad, m)) = m.
+
+const proto: bitstring.
+const prologue: bitstring.
+const empty: bitstring.
+const frame: bitstring.
+
+(* The initiator's card (its identity) and one transport message each way. *)
+free card: bitstring [private].
+free secretI: bitstring [private].
+free secretR: bitstring [private].
+
+event InitiatorDone(G, kempk, G, kempk).
+event ResponderAccepts(G, kempk, G, kempk).
+event InitiatorAccepts(G, kempk, G, kempk).
+event ResponderRan(G, kempk, G, kempk).
+
+query attacker(card).
+query attacker(secretI).
+query attacker(secretR).
+query si: G, ki: kempk, sr: G, kr: kempk;
+  inj-event(ResponderAccepts(si, ki, sr, kr)) ==> inj-event(InitiatorDone(si, ki, sr, kr)).
+query si: G, ki: kempk, sr: G, kr: kempk;
+  inj-event(InitiatorAccepts(si, ki, sr, kr)) ==> inj-event(ResponderRan(si, ki, sr, kr)).
+
+let initiator(si: exponent, ski: kemsk, rs: G, rk: kempk) =
+  let h0 = hsh(hsh(proto, prologue), g2b(rs)) in
+  let h0 = hsh(h0, pk2b(rk)) in
+  let ck0 = proto in
+  (* message 1: skem, e, es *)
+  new r1: coins;
+  let ct1 = kenc(rk, r1) in
+  let h1 = hsh(h0, ct1) in
+  let ck1 = kdf1(ck0, kss(rk, r1)) in
+  let k1 = kdf2(ck0, kss(rk, r1)) in
+  let h1 = hsh(h1, kdf3(ck0, kss(rk, r1))) in
+  new ei: exponent;
+  new eki: kemsk;
+  let h1 = hsh(hsh(h1, g2b(exp(g, ei))), pk2b(kpk(eki))) in
+  let ck2 = kdf1(ck1, g2b(exp(rs, ei))) in
+  let k2 = kdf2(ck1, g2b(exp(rs, ei))) in
+  let c1 = aenc(k2, h1, empty) in
+  let h1 = hsh(h1, c1) in
+  out(c, (ct1, exp(g, ei), kpk(eki), c1));
+  (* message 2: ekem, e, ee *)
+  in(c, (ct2: bitstring, er: G, c2: bitstring));
+  let h2 = hsh(h1, ct2) in
+  let ck3 = kdf1(ck2, kdec(eki, ct2)) in
+  let h2 = hsh(h2, g2b(er)) in
+  let ck4 = kdf1(ck3, g2b(exp(er, ei))) in
+  let k4 = kdf2(ck3, g2b(exp(er, ei))) in
+  let =empty = adec(k4, h2, c2) in
+  let h2 = hsh(h2, c2) in
+  (* message 3: s, se, payload: the card *)
+  let cs = aenc(k4, h2, g2b(exp(g, si))) in
+  let h3 = hsh(h2, cs) in
+  let cspq = aenc(k4, h3, pk2b(kpk(ski))) in
+  let h3 = hsh(h3, cspq) in
+  let ck5 = kdf1(ck4, g2b(exp(er, si))) in
+  let k5 = kdf2(ck4, g2b(exp(er, si))) in
+  let c3 = aenc(k5, h3, card) in
+  let h3 = hsh(h3, c3) in
+  event InitiatorDone(exp(g, si), kpk(ski), rs, rk);
+  out(c, (cs, cspq, c3));
+  (* message 4: skem *)
+  in(c, (c4ct: bitstring, c4: bitstring));
+  let ct4 = adec(k5, h3, c4ct) in
+  let h4 = hsh(h3, c4ct) in
+  let ss4 = kdec(ski, ct4) in
+  let ck6 = kdf1(ck5, ss4) in
+  let k6 = kdf2(ck5, ss4) in
+  let h4 = hsh(h4, kdf3(ck5, ss4)) in
+  let =empty = adec(k6, h4, c4) in
+  event InitiatorAccepts(exp(g, si), kpk(ski), rs, rk);
+  (* transport: the first frame confirms the initiator's KEM key *)
+  out(c, aenc(kdf1(ck6, empty), frame, secretI));
+  in(c, f: bitstring);
+  let m = adec(kdf2(ck6, empty), frame, f) in 0.
+
+let responder(sr: exponent, skr: kemsk, is: G, ik: kempk) =
+  let h0 = hsh(hsh(proto, prologue), g2b(exp(g, sr))) in
+  let h0 = hsh(h0, pk2b(kpk(skr))) in
+  let ck0 = proto in
+  in(c, (ct1: bitstring, ei: G, eki: kempk, c1: bitstring));
+  let h1 = hsh(h0, ct1) in
+  let ss1 = kdec(skr, ct1) in
+  let ck1 = kdf1(ck0, ss1) in
+  let h1 = hsh(h1, kdf3(ck0, ss1)) in
+  let h1 = hsh(hsh(h1, g2b(ei)), pk2b(eki)) in
+  let ck2 = kdf1(ck1, g2b(exp(ei, sr))) in
+  let k2 = kdf2(ck1, g2b(exp(ei, sr))) in
+  let =empty = adec(k2, h1, c1) in
+  let h1 = hsh(h1, c1) in
+  (* message 2 *)
+  new r2: coins;
+  let ct2 = kenc(eki, r2) in
+  let h2 = hsh(h1, ct2) in
+  let ck3 = kdf1(ck2, kss(eki, r2)) in
+  new er: exponent;
+  let h2 = hsh(h2, g2b(exp(g, er))) in
+  let ck4 = kdf1(ck3, g2b(exp(ei, er))) in
+  let k4 = kdf2(ck3, g2b(exp(ei, er))) in
+  let c2 = aenc(k4, h2, empty) in
+  let h2 = hsh(h2, c2) in
+  out(c, (ct2, exp(g, er), c2));
+  (* message 3 *)
+  in(c, (cs: bitstring, cspq: bitstring, c3: bitstring));
+  let g2b(si) = adec(k4, h2, cs) in
+  let h3 = hsh(h2, cs) in
+  let pk2b(ski) = adec(k4, h3, cspq) in
+  let h3 = hsh(h3, cspq) in
+  (* The responder accepts only the initiator it expects here: the model
+     has one honest initiator; its card is checked by its keys. *)
+  if si = is then if ski = ik then
+  let ck5 = kdf1(ck4, g2b(exp(si, er))) in
+  let k5 = kdf2(ck4, g2b(exp(si, er))) in
+  let x = adec(k5, h3, c3) in
+  let h3 = hsh(h3, c3) in
+  (* message 4 *)
+  new r4: coins;
+  let c4ct = aenc(k5, h3, kenc(ski, r4)) in
+  let h4 = hsh(h3, c4ct) in
+  let ck6 = kdf1(ck5, kss(ski, r4)) in
+  let k6 = kdf2(ck5, kss(ski, r4)) in
+  let h4 = hsh(h4, kdf3(ck5, kss(ski, r4))) in
+  event ResponderRan(si, ski, exp(g, sr), kpk(skr));
+  out(c, (c4ct, aenc(k6, h4, empty)));
+  (* key confirmation: only the initiator's first frame admits it *)
+  in(c, f: bitstring);
+  let m = adec(kdf1(ck6, empty), frame, f) in
+  event ResponderAccepts(si, ski, exp(g, sr), kpk(skr));
+  out(c, aenc(kdf2(ck6, empty), frame, secretR)).
+
+process
+  new si: exponent; new ski: kemsk;
+  new sr: exponent; new skr: kemsk;
+  out(c, (exp(g, si), kpk(ski), exp(g, sr), kpk(skr)));
+  ( (! initiator(si, ski, exp(g, sr), kpk(skr)))
+  | (! responder(sr, skr, exp(g, si), kpk(ski))) )

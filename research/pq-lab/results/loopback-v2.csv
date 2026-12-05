@@ -1,0 +1,61 @@
+construction,round,connect_ms,handshake_ms,confirmed_ms,handshake_bytes
+"v2 first contact: fetch, then hybridXK with the initiator's bundle",0,0.2,5.0,5.2,37334
+"v2 first contact: fetch, then hybridXK with the initiator's bundle",1,0.2,4.6,4.8,37334
+"v2 first contact: fetch, then hybridXK with the initiator's bundle",2,0.1,4.9,5.1,37334
+"v2 first contact: fetch, then hybridXK with the initiator's bundle",3,0.1,5.0,5.2,37334
+"v2 first contact: fetch, then hybridXK with the initiator's bundle",4,0.1,4.5,4.7,37334
+"v2 first contact: fetch, then hybridXK with the initiator's bundle",5,0.2,5.1,5.3,37334
+"v2 first contact: fetch, then hybridXK with the initiator's bundle",6,0.1,4.7,4.9,37334
+"v2 first contact: fetch, then hybridXK with the initiator's bundle",7,0.1,4.2,4.4,37334
+"v2 first contact: fetch, then hybridXK with the initiator's bundle",8,0.1,5.1,5.3,37334
+"v2 first contact: fetch, then hybridXK with the initiator's bundle",9,0.1,4.4,4.6,37334
+"v2 first contact: fetch, then hybridXK with the initiator's bundle",10,0.1,4.3,4.5,37334
+"v2 first contact: fetch, then hybridXK with the initiator's bundle",11,0.1,4.6,4.8,37334
+"v2 first contact: fetch, then hybridXK with the initiator's bundle",12,0.1,4.2,4.4,37334
+"v2 first contact: fetch, then hybridXK with the initiator's bundle",13,0.1,4.4,4.6,37334
+"v2 first contact: fetch, then hybridXK with the initiator's bundle",14,0.1,5.3,5.6,37334
+"v2 first contact: fetch, then hybridXK with the initiator's bundle",15,0.1,5.1,5.3,37334
+"v2 first contact: fetch, then hybridXK with the initiator's bundle",16,0.1,4.3,4.4,37334
+"v2 first contact: fetch, then hybridXK with the initiator's bundle",17,0.1,4.6,4.8,37334
+"v2 first contact: fetch, then hybridXK with the initiator's bundle",18,0.1,4.6,4.7,37334
+"v2 first contact: fetch, then hybridXK with the initiator's bundle",19,0.1,4.3,4.5,37334
+"v2 reconnection: hybridXK, keys cached, compact card",0,0.1,2.0,2.2,9761
+"v2 reconnection: hybridXK, keys cached, compact card",1,0.1,1.9,2.1,9761
+"v2 reconnection: hybridXK, keys cached, compact card",2,0.1,1.9,2.0,9761
+"v2 reconnection: hybridXK, keys cached, compact card",3,0.1,1.8,1.9,9761
+"v2 reconnection: hybridXK, keys cached, compact card",4,0.1,2.3,2.4,9761
+"v2 reconnection: hybridXK, keys cached, compact card",5,0.1,1.9,2.0,9761
+"v2 reconnection: hybridXK, keys cached, compact card",6,0.1,1.7,2.0,9761
+"v2 reconnection: hybridXK, keys cached, compact card",7,0.1,1.7,1.8,9761
+"v2 reconnection: hybridXK, keys cached, compact card",8,0.1,1.8,2.0,9761
+"v2 reconnection: hybridXK, keys cached, compact card",9,0.1,2.2,2.4,9761
+"v2 reconnection: hybridXK, keys cached, compact card",10,0.1,2.2,2.4,9761
+"v2 reconnection: hybridXK, keys cached, compact card",11,0.1,1.8,1.9,9761
+"v2 reconnection: hybridXK, keys cached, compact card",12,0.1,1.8,1.9,9761
+"v2 reconnection: hybridXK, keys cached, compact card",13,0.1,2.4,2.5,9761
+"v2 reconnection: hybridXK, keys cached, compact card",14,0.1,2.5,2.6,9761
+"v2 reconnection: hybridXK, keys cached, compact card",15,0.1,1.9,2.1,9761
+"v2 reconnection: hybridXK, keys cached, compact card",16,0.1,2.0,2.1,9761
+"v2 reconnection: hybridXK, keys cached, compact card",17,0.1,1.9,2.1,9761
+"v2 reconnection: hybridXK, keys cached, compact card",18,0.1,1.9,2.2,9761
+"v2 reconnection: hybridXK, keys cached, compact card",19,0.1,2.2,2.4,9761
+"v2 first contact without fetch: hybridXXpsk0 with both bundles",0,0.2,4.8,5.1,38902
+"v2 first contact without fetch: hybridXXpsk0 with both bundles",1,0.1,4.4,4.6,38902
+"v2 first contact without fetch: hybridXXpsk0 with both bundles",2,0.1,5.0,5.2,38902
+"v2 first contact without fetch: hybridXXpsk0 with both bundles",3,0.1,5.3,5.5,38902
+"v2 first contact without fetch: hybridXXpsk0 with both bundles",4,0.1,4.3,4.5,38902
+"v2 first contact without fetch: hybridXXpsk0 with both bundles",5,0.1,5.8,6.1,38902
+"v2 first contact without fetch: hybridXXpsk0 with both bundles",6,0.1,4.3,4.5,38902
+"v2 first contact without fetch: hybridXXpsk0 with both bundles",7,0.1,5.1,5.3,38902
+"v2 first contact without fetch: hybridXXpsk0 with both bundles",8,0.1,5.6,5.8,38902
+"v2 first contact without fetch: hybridXXpsk0 with both bundles",9,0.1,4.7,5.0,38902
+"v2 first contact without fetch: hybridXXpsk0 with both bundles",10,0.1,5.2,5.4,38902
+"v2 first contact without fetch: hybridXXpsk0 with both bundles",11,0.1,5.9,6.1,38902
+"v2 first contact without fetch: hybridXXpsk0 with both bundles",12,0.1,4.5,4.8,38902
+"v2 first contact without fetch: hybridXXpsk0 with both bundles",13,0.1,4.5,4.7,38902
+"v2 first contact without fetch: hybridXXpsk0 with both bundles",14,0.1,5.0,5.2,38902
+"v2 first contact without fetch: hybridXXpsk0 with both bundles",15,0.1,4.3,4.5,38902
+"v2 first contact without fetch: hybridXXpsk0 with both bundles",16,0.1,4.6,4.8,38902
+"v2 first contact without fetch: hybridXXpsk0 with both bundles",17,0.1,4.4,4.6,38902
+"v2 first contact without fetch: hybridXXpsk0 with both bundles",18,0.1,4.5,4.7,38902
+"v2 first contact without fetch: hybridXXpsk0 with both bundles",19,0.1,4.1,4.4,38902

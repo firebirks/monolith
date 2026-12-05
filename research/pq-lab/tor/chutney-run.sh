@@ -9,7 +9,8 @@
 #
 #     docker run --rm -v <lab>:/lab:ro -v <out>:/out <image> bash /lab/tor/chutney-run.sh
 #
-# ROUNDS (default 20) handshakes per construction. Results: /out/*.csv.
+# ROUNDS (default 20) handshakes per construction. Results: /out/*.csv,
+# with the version 2 flows in /out/*-v2.csv.
 
 set -euo pipefail
 
@@ -59,4 +60,9 @@ test "$ready" = yes || { echo "the service was never reached"; exit 1; }
 "$probe" dial "$socks" "$onion.onion" 80 2 >/dev/null
 "$probe" dial "$socks" "$onion.onion" 80 "$rounds" >"$out/tor-chutney.csv"
 "$probe" dial direct 127.0.0.1 47777 "$rounds" >"$out/loopback.csv"
+# The version 2 flows: first contact (fetch, then the hybrid XK), a
+# reconnection with the keys cached, and the first contact without a fetch.
+"$probe" dial-v2 "$socks" "$onion.onion" 80 2 >/dev/null
+"$probe" dial-v2 "$socks" "$onion.onion" 80 "$rounds" >"$out/tor-chutney-v2.csv"
+"$probe" dial-v2 direct 127.0.0.1 47777 "$rounds" >"$out/loopback-v2.csv"
 echo "done: $(wc -l <"$out/tor-chutney.csv") lines"
