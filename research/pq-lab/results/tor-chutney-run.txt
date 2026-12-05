@@ -1,0 +1,2 @@
+104:Tor version 0.4.9.13.
+430:service g57vgcxi6dzcvnsgo2i2evlqaq5kyc7gd5akwsmgjmzxwiymckqotmid.onion, SOCKS of A at 127.0.0.1:9008
