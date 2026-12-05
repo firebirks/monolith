@@ -243,6 +243,18 @@ pub enum Token {
     Spq,
     /// KEM-based Noise: encapsulation to the peer's static KEM key.
     Skem,
+    /// Version 2 semantics (PQNoise as `clatter` 2.3.0 implements it): an
+    /// ephemeral KEM public key sent in clear with MixHash, and MixKey too
+    /// when the pattern has a PSK.
+    Epq,
+    /// Version 2 semantics: encapsulation to the peer's ephemeral KEM key,
+    /// the ciphertext sent in clear with MixHash, then MixKey(secret).
+    Ekem,
+    /// Version 2 semantics: encapsulation to the peer's static KEM key,
+    /// the ciphertext sent with EncryptAndHash, then MixKeyAndHash(secret).
+    SkemH,
+    /// A pre-shared key: MixKeyAndHash(psk).
+    Psk,
 }
 
 /// What each side knows before the first message.
@@ -292,11 +304,18 @@ impl Pattern {
     /// Whether the pattern uses a KEM at all.
     pub fn uses_kem(&self) -> bool {
         self.pre.contains(&PreKey::ResponderSpq)
-            || self
-                .messages
-                .iter()
-                .flat_map(|m| m.iter())
-                .any(|t| matches!(t, Token::E1 | Token::Ekem1 | Token::Spq | Token::Skem))
+            || self.messages.iter().flat_map(|m| m.iter()).any(|t| {
+                matches!(
+                    t,
+                    Token::E1
+                        | Token::Ekem1
+                        | Token::Spq
+                        | Token::Skem
+                        | Token::Epq
+                        | Token::Ekem
+                        | Token::SkemH
+                )
+            })
     }
 }
 
@@ -345,6 +364,8 @@ pub struct Keys {
     pub rs: Option<[u8; DH_LEN]>,
     /// Remote static KEM key, if known in advance.
     pub rspq: Option<Vec<u8>>,
+    /// A pre-shared key, for patterns with a `psk` token.
+    pub psk: Option<[u8; 32]>,
 }
 
 /// A handshake in progress.
@@ -360,6 +381,10 @@ pub struct Handshake {
     next: usize,
     /// Fixed ephemeral DH keys to use, in order (only for engine tests).
     pub fixed_e: Vec<DhKeypair>,
+    /// Fixed ephemeral KEM keys to use, in order (only for engine tests).
+    pub fixed_e1: Vec<KemKeypair>,
+    /// Fixed encapsulation randomness, in order (only for engine tests).
+    pub fixed_m: Vec<[u8; 32]>,
 }
 
 /// The two transport directions after a completed handshake.
@@ -413,6 +438,29 @@ impl Handshake {
             re1: None,
             next: 0,
             fixed_e: Vec::new(),
+            fixed_e1: Vec::new(),
+            fixed_m: Vec::new(),
+        })
+    }
+
+    fn has_psk(&self) -> bool {
+        self.protocol
+            .pattern
+            .messages
+            .iter()
+            .any(|m| m.contains(&Token::Psk))
+    }
+
+    fn encapsulate(
+        &mut self,
+        kem: KemAlg,
+        public: &[u8],
+    ) -> Result<(Vec<u8>, [u8; 32]), NoiseError> {
+        Ok(if self.fixed_m.is_empty() {
+            prims::encapsulate(kem, public)?
+        } else {
+            let m = self.fixed_m.remove(0);
+            prims::encapsulate_with(kem, public, &m)?
         })
     }
 
@@ -484,6 +532,9 @@ impl Handshake {
                     };
                     out.extend_from_slice(&e.public);
                     self.ss.mix_hash(&e.public);
+                    if self.has_psk() {
+                        self.ss.mix_key(&e.public);
+                    }
                     self.e = Some(e);
                 }
                 Token::S => {
@@ -503,7 +554,8 @@ impl Handshake {
                 Token::Ekem1 => {
                     let kem = self.protocol.kem.ok_or(NoiseError::Missing)?;
                     let re1 = self.re1.as_ref().ok_or(NoiseError::Missing)?;
-                    let (ct, shared) = prims::encapsulate(kem, re1)?;
+                    let re1 = re1.clone();
+                    let (ct, shared) = self.encapsulate(kem, &re1)?;
                     out.extend(self.ss.encrypt_and_hash(&ct));
                     self.ss.mix_key(&shared);
                 }
@@ -520,9 +572,43 @@ impl Handshake {
                 Token::Skem => {
                     let kem = self.protocol.kem.ok_or(NoiseError::Missing)?;
                     let rspq = self.keys.rspq.as_ref().ok_or(NoiseError::Missing)?;
-                    let (ct, shared) = prims::encapsulate(kem, rspq)?;
+                    let rspq = rspq.clone();
+                    let (ct, shared) = self.encapsulate(kem, &rspq)?;
                     out.extend(self.ss.encrypt_and_hash(&ct));
                     self.ss.mix_key(&shared);
+                }
+                Token::Epq => {
+                    let kem = self.protocol.kem.ok_or(NoiseError::Missing)?;
+                    let e1 = if self.fixed_e1.is_empty() {
+                        KemKeypair::generate(kem)
+                    } else {
+                        self.fixed_e1.remove(0)
+                    };
+                    out.extend_from_slice(&e1.public);
+                    self.ss.mix_hash(&e1.public);
+                    if self.has_psk() {
+                        self.ss.mix_key(&e1.public);
+                    }
+                    self.e1 = Some(e1);
+                }
+                Token::Ekem => {
+                    let kem = self.protocol.kem.ok_or(NoiseError::Missing)?;
+                    let re1 = self.re1.clone().ok_or(NoiseError::Missing)?;
+                    let (ct, shared) = self.encapsulate(kem, &re1)?;
+                    out.extend_from_slice(&ct);
+                    self.ss.mix_hash(&ct);
+                    self.ss.mix_key(&shared);
+                }
+                Token::SkemH => {
+                    let kem = self.protocol.kem.ok_or(NoiseError::Missing)?;
+                    let rspq = self.keys.rspq.clone().ok_or(NoiseError::Missing)?;
+                    let (ct, shared) = self.encapsulate(kem, &rspq)?;
+                    out.extend(self.ss.encrypt_and_hash(&ct));
+                    self.ss.mix_key_and_hash(&shared);
+                }
+                Token::Psk => {
+                    let psk = self.keys.psk.ok_or(NoiseError::Missing)?;
+                    self.ss.mix_key_and_hash(&psk);
                 }
             }
         }
@@ -553,6 +639,9 @@ impl Handshake {
                     let re: [u8; DH_LEN] =
                         self.take(&mut rest, DH_LEN)?.try_into().expect("length");
                     self.ss.mix_hash(&re);
+                    if self.has_psk() {
+                        self.ss.mix_key(&re);
+                    }
                     self.re = Some(re);
                 }
                 Token::S => {
@@ -601,6 +690,43 @@ impl Handshake {
                         .ok_or(NoiseError::Missing)?
                         .decapsulate(&ct)?;
                     self.ss.mix_key(&shared);
+                }
+                Token::Epq => {
+                    let kem = self.protocol.kem.ok_or(NoiseError::Missing)?;
+                    let re1 = self.take(&mut rest, kem.pk_len())?.to_vec();
+                    self.ss.mix_hash(&re1);
+                    if self.has_psk() {
+                        self.ss.mix_key(&re1);
+                    }
+                    self.re1 = Some(re1);
+                }
+                Token::Ekem => {
+                    let kem = self.protocol.kem.ok_or(NoiseError::Missing)?;
+                    let ct = self.take(&mut rest, kem.ct_len())?.to_vec();
+                    self.ss.mix_hash(&ct);
+                    let shared = self
+                        .e1
+                        .as_ref()
+                        .ok_or(NoiseError::Missing)?
+                        .decapsulate(&ct)?;
+                    self.ss.mix_key(&shared);
+                }
+                Token::SkemH => {
+                    let kem = self.protocol.kem.ok_or(NoiseError::Missing)?;
+                    let len = self.ss.sealed_len(kem.ct_len());
+                    let sealed = self.take(&mut rest, len)?;
+                    let ct = self.ss.decrypt_and_hash(sealed)?;
+                    let shared = self
+                        .keys
+                        .spq
+                        .as_ref()
+                        .ok_or(NoiseError::Missing)?
+                        .decapsulate(&ct)?;
+                    self.ss.mix_key_and_hash(&shared);
+                }
+                Token::Psk => {
+                    let psk = self.keys.psk.ok_or(NoiseError::Missing)?;
+                    self.ss.mix_key_and_hash(&psk);
                 }
             }
         }

@@ -164,12 +164,14 @@ fn handshake(c: &Construction, alice: &Party, bob: &Party) -> Run {
         spq: alice.transport.kem.clone(),
         rs: Some(bob.card.dh_pk),
         rspq: bob.card.kem_pk.clone(),
+        psk: Some(pq_lab::scenario::card_psk(&bob.card)),
     };
     let keys_r = Keys {
         s: Some(bob.transport.dh.clone()),
         spq: bob.transport.kem.clone(),
         rs: None,
         rspq: None,
+        psk: Some(pq_lab::scenario::card_psk(&bob.card)),
     };
     let (mut ti, mut tr) = (0.0, 0.0);
     let t = Instant::now();

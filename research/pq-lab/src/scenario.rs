@@ -81,21 +81,36 @@ fn prologue(responder: &LabCard) -> Vec<u8> {
     p
 }
 
+/// The pre-shared key of the patterns that have one: derived from the
+/// responder's card, so that only a holder of the card can make a first
+/// message the responder answers. Not a secret from anyone who holds the
+/// card.
+pub fn card_psk(responder: &LabCard) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::new()
+        .chain_update(b"LAB-CARD-PSK-V2")
+        .chain_update(responder.fingerprint())
+        .finalize()
+        .into()
+}
+
 fn initiator_keys(own: &TransportKeys, peer: &LabCard) -> Keys {
     Keys {
         s: Some(own.dh.clone()),
         spq: own.kem.clone(),
         rs: Some(peer.dh_pk),
         rspq: peer.kem_pk.clone(),
+        psk: Some(card_psk(peer)),
     }
 }
 
-fn responder_keys(own: &TransportKeys) -> Keys {
+fn responder_keys(own: &TransportKeys, card: &LabCard) -> Keys {
     Keys {
         s: Some(own.dh.clone()),
         spq: own.kem.clone(),
         rs: None,
         rspq: None,
+        psk: Some(card_psk(card)),
     }
 }
 
@@ -107,6 +122,16 @@ fn payload(pattern: &Pattern, index: usize, initiator: &LabCard) -> Vec<u8> {
     } else {
         Vec::new()
     }
+}
+
+/// What the initiator checks about the responder: in a pattern where the
+/// responder's static keys arrive in the handshake (no pre-message), they
+/// must be the keys its card states, before anything else is sent.
+pub fn initiator_checks_responder(protocol: &Protocol, hs: &Handshake, card: &LabCard) -> bool {
+    if !protocol.pattern.pre.is_empty() {
+        return true;
+    }
+    hs.remote_static() == Some(card.dh_pk) && hs.remote_static_pq() == card.kem_pk.as_deref()
 }
 
 /// What the responder checks about the initiator once the card arrives:
@@ -159,7 +184,7 @@ pub fn honest_session(
         Role::Responder,
         c.protocol.clone(),
         &pro,
-        responder_keys(&responder.transport),
+        responder_keys(&responder.transport, &responder.card),
     )?;
     let mut messages = Vec::new();
     let mut payloads = Vec::new();
@@ -173,6 +198,9 @@ pub fn honest_session(
         let m = from.write(&p)?;
         let got = to.read(&m)?;
         assert_eq!(got, p);
+        if index == 1 {
+            assert!(initiator_checks_responder(&c.protocol, &i, &responder.card));
+        }
         messages.push(m);
         payloads.push(p);
     }
@@ -265,6 +293,7 @@ pub fn observe(c: &Construction, responder: &LabCard, t: &Transcript) -> Passive
             }
         }
     }
+    let psk_pattern = pattern.messages.iter().any(|m| m.contains(&Token::Psk));
     let mut payloads = vec![false; pattern.messages.len()];
     let mut followed = true;
     'messages: for (index, message) in t.messages.iter().enumerate() {
@@ -277,8 +306,33 @@ pub fn observe(c: &Construction, responder: &LabCard, t: &Transcript) -> Passive
                     Token::E => {
                         let e: [u8; DH_LEN] = take(&mut rest, DH_LEN)?.try_into().ok()?;
                         ss.mix_hash(&e);
+                        if psk_pattern {
+                            ss.mix_key(&e);
+                        }
                         seen.e[sender] = Some(e);
                     }
+                    Token::Epq => {
+                        let kem = c.protocol.kem?;
+                        let pk = take(&mut rest, kem.pk_len())?.to_vec();
+                        ss.mix_hash(&pk);
+                        if psk_pattern {
+                            ss.mix_key(&pk);
+                        }
+                        seen.e1[sender] = Some(pk);
+                    }
+                    Token::Ekem => {
+                        let kem = c.protocol.kem?;
+                        let ct = take(&mut rest, kem.ct_len())?.to_vec();
+                        ss.mix_hash(&ct);
+                        ss.mix_key(&decap_by_oracle(kem, seen.e1[other].as_ref(), &ct)?);
+                    }
+                    Token::SkemH => {
+                        let kem = c.protocol.kem?;
+                        let sealed = take(&mut rest, ss.sealed_len(kem.ct_len()))?;
+                        let ct = ss.decrypt_and_hash(sealed).ok()?;
+                        ss.mix_key_and_hash(&decap_by_oracle(kem, seen.spq[other].as_ref(), &ct)?);
+                    }
+                    Token::Psk => ss.mix_key_and_hash(&card_psk(responder)),
                     Token::S => {
                         let sealed = take(&mut rest, ss.sealed_len(DH_LEN))?;
                         let s = ss.decrypt_and_hash(sealed).ok()?;
@@ -342,17 +396,29 @@ pub fn observe(c: &Construction, responder: &LabCard, t: &Transcript) -> Passive
 
 // -------------------------------------------------------------- active
 
+/// The victim's transport keys as an attacker holds them: the secrets the
+/// oracles give, and for the others the victim's genuine public key over a
+/// secret of the attacker's own. The attacker presents the right public
+/// keys everywhere; it fails only where a secret is used.
 fn recovered_transport(card: &LabCard, kem: Option<KemAlg>) -> TransportKeys {
     let dh = oracle::recover(Family::X25519, &card.dh_pk)
         .and_then(|s| <[u8; DH_LEN]>::try_from(s).ok())
         .map(DhKeypair::from_secret)
-        .unwrap_or_else(DhKeypair::generate);
+        .unwrap_or_else(|| {
+            let mut kp = DhKeypair::generate();
+            kp.public = card.dh_pk;
+            kp
+        });
     let kem = match (kem, &card.kem_pk) {
         (Some(alg), Some(pk)) => Some(
             oracle::recover(Family::MlKem, pk)
                 .and_then(|s| <[u8; 64]>::try_from(s).ok())
                 .map(|seed| KemKeypair::from_seed(alg, seed))
-                .unwrap_or_else(|| KemKeypair::generate(alg)),
+                .unwrap_or_else(|| {
+                    let mut kp = KemKeypair::generate(alg);
+                    kp.public.clone_from(pk);
+                    kp
+                }),
         ),
         _ => None,
     };
@@ -363,10 +429,11 @@ fn recovered_transport(card: &LabCard, kem: Option<KemAlg>) -> TransportKeys {
 /// with whatever the oracles give for the victim's transport keys.
 /// Success: the initiator completes the handshake and reads a frame of
 /// the attacker.
-pub fn impersonate_responder(c: &Construction, initiator: &Party, victim: &Party) -> bool {
+pub fn impersonate_responder(c: &Construction, initiator: &Party, victim: &Party) -> (bool, bool) {
     let fake = recovered_transport(&victim.card, c.static_kem());
     let pro = prologue(&victim.card);
-    let run = || -> Result<bool, NoiseError> {
+    let mut leaked = false;
+    let mut run = || -> Result<bool, NoiseError> {
         let mut i = Handshake::new(
             Role::Initiator,
             c.protocol.clone(),
@@ -377,14 +444,22 @@ pub fn impersonate_responder(c: &Construction, initiator: &Party, victim: &Party
             Role::Responder,
             c.protocol.clone(),
             &pro,
-            responder_keys(&fake),
+            responder_keys(&fake, &victim.card),
         )?;
         for index in 0..c.protocol.pattern.messages.len() {
             let p = payload(&c.protocol.pattern, index, &initiator.card);
             if index % 2 == 0 {
-                a.read(&i.write(&p)?)?;
+                let got = a.read(&i.write(&p)?)?;
+                if index == c.protocol.pattern.card_message()
+                    && got == initiator.card.signed_bytes()
+                {
+                    leaked = true;
+                }
             } else {
                 i.read(&a.write(&p)?)?;
+                if index == 1 && !initiator_checks_responder(&c.protocol, &i, &victim.card) {
+                    return Ok(false);
+                }
             }
         }
         let mut ti = i.into_transport()?;
@@ -392,7 +467,8 @@ pub fn impersonate_responder(c: &Construction, initiator: &Party, victim: &Party
         let frame = ta.send.encrypt_with_ad(&[], b"attacker");
         Ok(ti.recv.decrypt_with_ad(&[], &frame).is_ok())
     };
-    run().unwrap_or(false)
+    let accepted = run().unwrap_or(false);
+    (accepted, leaked)
 }
 
 /// An attacker dials an honest responder in the name of the victim, with
@@ -413,7 +489,7 @@ pub fn impersonate_initiator(c: &Construction, victim: &Party, responder: &Party
             Role::Responder,
             c.protocol.clone(),
             &pro,
-            responder_keys(&responder.transport),
+            responder_keys(&responder.transport, &responder.card),
         )?;
         for index in 0..c.protocol.pattern.messages.len() {
             let p = payload(&c.protocol.pattern, index, &victim.card);
@@ -480,6 +556,10 @@ pub struct Outcome {
     pub passive: Passive,
     /// Whether an active attacker passes as the responder.
     pub as_responder: bool,
+    /// Whether an active attacker posing as the responder read the
+    /// initiator's card (its identity), whether or not the handshake then
+    /// completed.
+    pub card_to_active: bool,
     /// Whether an active attacker passes as the initiator.
     pub as_initiator: bool,
     /// Whether an attacker forges a card in the victim's identity.
@@ -510,17 +590,23 @@ pub fn run(c: &Construction, s: &Scenario) -> Outcome {
             oracle::steal(pk);
         }
     }
-    oracle::with_broken(&s.broken, || Outcome {
-        passive: observe(c, &bob.card, &t),
-        as_responder: impersonate_responder(c, &alice, &bob),
-        as_initiator: impersonate_initiator(c, &alice, &bob),
-        forge: forge_card(c, &alice),
+    oracle::with_broken(&s.broken, || {
+        let (as_responder, card_to_active) = impersonate_responder(c, &alice, &bob);
+        Outcome {
+            passive: observe(c, &bob.card, &t),
+            as_responder,
+            card_to_active,
+            as_initiator: impersonate_initiator(c, &alice, &bob),
+            forge: forge_card(c, &alice),
+        }
     })
 }
 
 /// The constructions of the study.
 pub fn constructions() -> Vec<Construction> {
-    use crate::patterns::{HYBRID_IK, HYBRID_XK, PQ_XK, XK, XK_HFS};
+    use crate::patterns::{
+        HYBRID_IK, HYBRID_XK, PQ_XK, V2_HYBRID_XK, V2_HYBRID_XX_PSK0, XK, XK_HFS,
+    };
     let p = |pattern: Pattern, kem: Option<KemAlg>| Protocol { pattern, kem };
     vec![
         Construction {
@@ -572,6 +658,16 @@ pub fn constructions() -> Vec<Construction> {
             label: "hybridIK ML-KEM-768, hybrid card ML-DSA-65",
             protocol: p(HYBRID_IK, Some(KemAlg::MlKem768)),
             card: CardKind::Hybrid(SigAlg::MlDsa65),
+        },
+        Construction {
+            label: "v2 hybridXK ML-KEM-1024, hybrid card ML-DSA-87",
+            protocol: p(V2_HYBRID_XK, Some(KemAlg::MlKem1024)),
+            card: CardKind::Hybrid(SigAlg::MlDsa87),
+        },
+        Construction {
+            label: "v2 hybridXXpsk0 ML-KEM-1024, hybrid card ML-DSA-87",
+            protocol: p(V2_HYBRID_XX_PSK0, Some(KemAlg::MlKem1024)),
+            card: CardKind::Hybrid(SigAlg::MlDsa87),
         },
     ]
 }

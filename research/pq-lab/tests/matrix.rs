@@ -29,7 +29,11 @@ fn broken(set: &[Family], family: Family) -> bool {
 fn every_construction_holds_when_nothing_is_broken_and_falls_when_everything_is() {
     for c in scenario::constructions() {
         let o = scenario::run(&c, &only(&[]));
-        assert!(o.passive.payloads.iter().all(|read| !read), "{}", c.label);
+        // An observer that holds the responder's card knows the PSK of a
+        // PSK pattern and reads its first message, which carries nothing.
+        let psk = c.protocol.pattern.messages[0].contains(&pq_lab::noise::Token::Psk);
+        assert_eq!(o.passive.payloads[0], psk, "{}", c.label);
+        assert!(o.passive.payloads[1..].iter().all(|read| !read), "{}", c.label);
         assert!(
             !o.passive.frames && !o.as_responder && !o.as_initiator && !o.forge,
             "{}",

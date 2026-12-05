@@ -7,6 +7,8 @@
 //!            message 1 for hybridIK
 //!   T        transport frames read by a passive recorder
 //!   R        an active attacker passes as the responder
+//!   L        an active attacker posing as the responder reads the
+//!            initiator's card, even if the handshake then fails
 //!   I        an active attacker passes as the initiator
 //!   F        an attacker forges a card in the victim's identity
 
@@ -24,6 +26,7 @@ fn cell(o: &Outcome) -> String {
     s.push(if o.passive.frames { 'T' } else { '.' });
     s.push(' ');
     s.push(if o.as_responder { 'R' } else { '.' });
+    s.push(if o.card_to_active { 'L' } else { '.' });
     s.push(if o.as_initiator { 'I' } else { '.' });
     s.push(if o.forge { 'F' } else { '.' });
     s

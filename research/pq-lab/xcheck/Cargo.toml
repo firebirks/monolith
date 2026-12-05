@@ -1,0 +1,15 @@
+[package]
+name = "pq-lab-xcheck"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "MIT"
+description = "Writes handshake vectors with clatter, an independent implementation, for the lab to check against."
+
+# A project of its own: clatter 2.3.0 pins kem =0.3.0-pre.0 through ml-kem
+# 0.2.3, which cannot share a dependency graph with ml-kem 0.3.
+[workspace]
+
+[dependencies]
+clatter = { version = "=2.3.0", default-features = false, features = ["std", "use-chacha20poly1305", "use-sha", "use-25519", "use-rust-crypto-ml-kem"] }
+sha2 = "0.10"

@@ -5,7 +5,7 @@
 
 use crate::noise::Pattern;
 use crate::noise::PreKey::{ResponderS, ResponderSpq};
-use crate::noise::Token::{E, E1, Ee, Ekem1, Es, S, Se, Skem, Spq, Ss};
+use crate::noise::Token::{E, E1, Ee, Ekem, Ekem1, Epq, Es, Psk, S, Se, Skem, SkemH, Spq, Ss};
 
 /// Noise XK: the product today.
 ///
@@ -83,4 +83,44 @@ pub const HYBRID_IK: Pattern = Pattern {
     name: "hybridIK",
     pre: &[ResponderS, ResponderSpq],
     messages: &[&[Skem, E, E1, Es, S, Spq, Ss], &[Ekem1, Skem, E, Ee, Se]],
+};
+
+/// Version 2 candidate: the hybrid XK of `clatter` 2.3.0 (`noise_hybrid_xk`),
+/// token for token and with its token semantics (`Epq`, `Ekem`, `SkemH`):
+/// `e` sends the X25519 key and then the ML-KEM key, both in clear.
+///
+///     <- s
+///     ...
+///     -> skem, e, es
+///     <- ekem, e, ee
+///     -> s, se
+///     <- skem
+pub const V2_HYBRID_XK: Pattern = Pattern {
+    name: "hybridXK",
+    pre: &[ResponderS, ResponderSpq],
+    messages: &[
+        &[SkemH, E, Epq, Es],
+        &[Ekem, E, Epq, Ee],
+        &[S, Spq, Se],
+        &[SkemH],
+    ],
+};
+
+/// The first-contact alternative that needs no key fetch: the hybrid XX of
+/// `clatter` with a PSK at position 0, the PSK derived from the
+/// responder's card so that only a holder of the card gets an answer.
+///
+///     -> psk, e
+///     <- ekem, e, ee, s, es
+///     -> skem, s, se
+///     <- skem
+pub const V2_HYBRID_XX_PSK0: Pattern = Pattern {
+    name: "hybridXXpsk0",
+    pre: &[],
+    messages: &[
+        &[Psk, E, Epq],
+        &[Ekem, E, Epq, Ee, S, Spq, Es],
+        &[SkemH, S, Spq, Se],
+        &[SkemH],
+    ],
 };

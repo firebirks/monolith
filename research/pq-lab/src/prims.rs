@@ -173,6 +173,18 @@ impl KemKeypair {
     }
 }
 
+/// Encapsulates to `public` with the randomness `m` (FIPS 203 ML-KEM.Encaps_internal).
+pub fn encapsulate_with(
+    alg: KemAlg,
+    public: &[u8],
+    m: &[u8; 32],
+) -> Result<(Vec<u8>, [u8; KEM_SS_LEN]), PrimError> {
+    match alg {
+        KemAlg::MlKem768 => kem768_encap(public, m),
+        KemAlg::MlKem1024 => kem1024_encap(public, m),
+    }
+}
+
 /// Encapsulates to `public`: the ciphertext and the shared secret.
 pub fn encapsulate(alg: KemAlg, public: &[u8]) -> Result<(Vec<u8>, [u8; KEM_SS_LEN]), PrimError> {
     let m: [u8; 32] = random();
@@ -330,6 +342,27 @@ impl SigKeypair {
             SigSecret::D87(sk) => mldsa_sign(sk, ctx, msg),
         }
     }
+}
+
+impl SigKeypair {
+    /// Ed25519 over `msg` as it is, with no context prefix: the traditional
+    /// component of a composite signature (RFC 10073 signs M' directly).
+    /// Panics for any other algorithm.
+    pub fn sign_ed25519_raw(&self, msg: &[u8]) -> Vec<u8> {
+        match &self.sk {
+            SigSecret::Ed(sk) => sk.sign(msg).to_bytes().to_vec(),
+            _ => panic!("not an Ed25519 key"),
+        }
+    }
+}
+
+/// Strict Ed25519 verification of `msg` as it is.
+pub fn verify_ed25519_raw(public: &[u8], msg: &[u8], sig: &[u8]) -> bool {
+    let (Ok(pk), Ok(sig)) = (<[u8; 32]>::try_from(public), <[u8; 64]>::try_from(sig)) else {
+        return false;
+    };
+    ed25519_dalek::VerifyingKey::from_bytes(&pk)
+        .is_ok_and(|vk| vk.verify_strict(msg, &ed25519_dalek::Signature::from_bytes(&sig)).is_ok())
 }
 
 fn ed_message(ctx: &[u8], msg: &[u8]) -> Vec<u8> {

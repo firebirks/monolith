@@ -105,6 +105,7 @@ fn serve(addr: &str) {
             spq: bob.transport.kem.clone(),
             rs: None,
             rspq: None,
+            psk: Some(pq_lab::scenario::card_psk(&bob.card)),
         };
         let mut r = Handshake::new(
             Role::Responder,
@@ -177,6 +178,7 @@ fn dial(socks: &str, host: &str, port: u16, rounds: usize) {
                 spq: alice.transport.kem.clone(),
                 rs: Some(bob.card.dh_pk),
                 rspq: bob.card.kem_pk.clone(),
+                psk: Some(pq_lab::scenario::card_psk(&bob.card)),
             };
             let mut i = Handshake::new(
                 Role::Initiator,
