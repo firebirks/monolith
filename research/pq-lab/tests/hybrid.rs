@@ -1,9 +1,9 @@
-//! The rules of the version 2 model (`src/v2.rs`): key event logs and
+//! The rules of the model of Monolith Protocol v1 (`src/hybrid.rs`): key event logs and
 //! pre-rotation, what a contact keeps, the composite signature, the card,
 //! the bundle and the fetch exchange. Each test states a rule of
-//! `docs/v2/PROTOCOL.md` and tries to break it.
+//! `docs/hybrid/PROTOCOL.md` and tries to break it.
 
-use pq_lab::v2::*;
+use pq_lab::hybrid::*;
 
 fn endpoint() -> [u8; 32] {
     pq_lab::prims::random()
@@ -45,14 +45,14 @@ fn a_thief_of_the_current_keys_cannot_rotate() {
     kel.push(forged);
     assert_eq!(
         verify_kel(&kel),
-        Err(V2Error::Chain),
+        Err(HybridError::Chain),
         "the current keys are not the committed next keys"
     );
     // Nor to fresh keys that sign for themselves.
     let fresh = Authority::generate();
     let mut kel = ctl.kel.clone();
     kel.push(ctl.rotation_event(&fresh, Some(&theirs)));
-    assert_eq!(verify_kel(&kel), Err(V2Error::Chain));
+    assert_eq!(verify_kel(&kel), Err(HybridError::Chain));
 }
 
 #[test]
@@ -68,7 +68,7 @@ fn only_the_pre_rotated_keys_rotate_and_their_signature_is_required() {
     wrong.sig = ctl.current().sign(b"key-event", &good.signed_bytes());
     kel.pop();
     kel.push(wrong);
-    assert_eq!(verify_kel(&kel), Err(V2Error::Signature));
+    assert_eq!(verify_kel(&kel), Err(HybridError::Signature));
 }
 
 #[test]
@@ -84,7 +84,7 @@ fn nothing_follows_an_abandonment_and_its_bundle_is_refused() {
         kel: ctl.kel.clone(),
         credential: c,
     };
-    assert_eq!(bundle.verify_against(&card), Err(V2Error::Abandoned));
+    assert_eq!(bundle.verify_against(&card), Err(HybridError::Abandoned));
 }
 
 #[test]
@@ -94,15 +94,15 @@ fn a_gap_a_reordering_or_another_identity_breaks_the_chain() {
     a.rotate();
     let mut gap = a.kel.clone();
     gap.remove(1);
-    assert_eq!(verify_kel(&gap), Err(V2Error::Chain));
+    assert_eq!(verify_kel(&gap), Err(HybridError::Chain));
     let mut swapped = a.kel.clone();
     swapped.swap(1, 2);
-    assert_eq!(verify_kel(&swapped), Err(V2Error::Chain));
+    assert_eq!(verify_kel(&swapped), Err(HybridError::Chain));
     let mut b = Controller::incept();
     b.rotate();
     let mut mixed = a.kel[..1].to_vec();
     mixed.push(b.kel[1].clone());
-    assert_eq!(verify_kel(&mixed), Err(V2Error::Chain));
+    assert_eq!(verify_kel(&mixed), Err(HybridError::Chain));
     assert!(verify_kel(&vec![a.kel[0].clone(); MAX_KEL_EVENTS + 1]).is_err());
 }
 
@@ -253,6 +253,47 @@ fn the_card_is_compact_canonical_and_catches_typing_errors() {
     }
 }
 
+#[test]
+fn the_card_is_version_1_and_a_card_of_the_classical_baseline_is_refused() {
+    let (_, _, c) = identity_with_credential();
+    let bytes = Card::of(&c, None).encode();
+    assert_eq!(bytes[0], 1);
+    assert!(pq_lab::card::text_form(&bytes).starts_with("MONOLITH1:"));
+    // The classical baseline's card has the same version byte and text
+    // prefix, and 171 or 187 bytes (`docs/PROTOCOL.md` section 11.3).
+    for len in [171, 187] {
+        let mut classical = vec![0u8; len];
+        classical[0] = 1;
+        assert_eq!(Card::decode(&classical), Err(HybridError::Encoding));
+    }
+}
+
+#[test]
+fn every_label_is_distinct_and_none_is_a_label_of_the_classical_baseline() {
+    // Every label the product crates of the classical baseline use.
+    const CLASSICAL: &[&[u8]] = &[
+        b"MONOLITH-SESSION-V1",
+        b"MONOLITH-FINGERPRINT-V1",
+        b"MONOLITH-CONTACT-CARD-V1",
+        b"MONOLITH-VAULT-PAYLOAD-V1",
+        b"MONOLITH-MESSAGE-STORE-V1",
+        b"MONOLITH-TRANSFER-STORE-V1",
+        b"MONOLITH-TRANSFER-STAGING-V1",
+        b"MONOLITH-TRANSFER-BLOB-V1",
+    ];
+    for (i, a) in LABELS.iter().enumerate() {
+        assert!(!CLASSICAL.contains(a), "{}", String::from_utf8_lossy(a));
+        assert!(
+            !LABELS[i + 1..].contains(a),
+            "{}",
+            String::from_utf8_lossy(a)
+        );
+    }
+    for a in &LABELS[..LABELS.len() - 1] {
+        assert!(a.starts_with(b"MONOLITH-V1-"));
+    }
+}
+
 // ------------------------------------------------------------ bundle
 
 #[test]
@@ -289,7 +330,7 @@ fn substituted_keys_or_another_identity_are_refused() {
             credential: swapped
         }
         .verify_against(&card),
-        Err(V2Error::Signature)
+        Err(HybridError::Signature)
     );
     let mut swapped = c.clone();
     swapped.dh = TransportPair::generate().dh.public;
@@ -299,7 +340,7 @@ fn substituted_keys_or_another_identity_are_refused() {
             credential: swapped
         }
         .verify_against(&card),
-        Err(V2Error::Signature)
+        Err(HybridError::Signature)
     );
     // Another identity's valid bundle for this card.
     let (other, _, oc) = identity_with_credential();
@@ -309,7 +350,7 @@ fn substituted_keys_or_another_identity_are_refused() {
             credential: oc.clone()
         }
         .verify_against(&card),
-        Err(V2Error::Mismatch)
+        Err(HybridError::Mismatch)
     );
     // This identity's log with a credential signed by another identity.
     assert_eq!(
@@ -318,7 +359,7 @@ fn substituted_keys_or_another_identity_are_refused() {
             credential: oc
         }
         .verify_against(&card),
-        Err(V2Error::Mismatch)
+        Err(HybridError::Mismatch)
     );
     // A card whose transport commitment was changed (an attacker's keys):
     // the genuine bundle does not match it.
@@ -330,7 +371,7 @@ fn substituted_keys_or_another_identity_are_refused() {
             credential: c
         }
         .verify_against(&card2),
-        Err(V2Error::Mismatch)
+        Err(HybridError::Mismatch)
     );
 }
 
@@ -346,7 +387,7 @@ fn a_credential_must_be_signed_under_the_head_of_the_log() {
             credential: old.clone()
         }
         .verify_against(&card),
-        Err(V2Error::Mismatch)
+        Err(HybridError::Mismatch)
     );
     // A new credential under the new state: the old card still anchors it.
     let new = Credential::issue(&ctl, &t, 1, old.endpoint);
@@ -374,7 +415,7 @@ fn an_older_epoch_than_the_card_is_a_rollback_and_a_newer_one_a_successor() {
             credential: c1.clone()
         }
         .verify_against(&card2),
-        Err(V2Error::Mismatch)
+        Err(HybridError::Mismatch)
     );
     let card1 = Card::of(&c1, None);
     let (_, used) = Bundle {
@@ -399,14 +440,14 @@ fn bundles_of_wrong_length_or_too_many_events_are_refused_before_any_signature()
     .encode();
     assert_eq!(
         Bundle::decode(&bytes[..bytes.len() - 1]),
-        Err(V2Error::Encoding)
+        Err(HybridError::Encoding)
     );
     let mut longer = bytes.clone();
     longer.push(0);
-    assert_eq!(Bundle::decode(&longer), Err(V2Error::Encoding));
+    assert_eq!(Bundle::decode(&longer), Err(HybridError::Encoding));
     let mut count = bytes.clone();
     count[1] = (MAX_KEL_EVENTS + 1) as u8;
-    assert_eq!(Bundle::decode(&count), Err(V2Error::Encoding));
+    assert_eq!(Bundle::decode(&count), Err(HybridError::Encoding));
     assert!(Bundle::decode(&vec![0u8; Bundle::MAX_LEN + 1]).is_err());
 }
 
@@ -477,7 +518,7 @@ fn an_endpoint_that_is_not_the_identity_cannot_answer_for_it() {
         answer_fetch(&request, &[(&victim, &forged)]).expect("sealed with the card's keys");
     assert_eq!(
         open_fetch(&card, &request, &answer).err(),
-        Some(V2Error::Mismatch)
+        Some(HybridError::Mismatch)
     );
 }
 

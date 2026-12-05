@@ -1,9 +1,9 @@
-//! Measurements of the version 2 candidate: sizes of the card, the bundle
+//! Measurements of Monolith Protocol v1 (the hybrid protocol): sizes of the card, the bundle
 //! and the handshake; the cost of a first contact and of a reconnection;
 //! what an unauthenticated peer can make the responder spend; and the
 //! memory a pending handshake holds.
 //!
-//! Run with `cargo run --release --bin bench_v2`. Output is Markdown.
+//! Run with `cargo run --release --bin bench_hybrid`. Output is Markdown.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::hint::black_box;
@@ -11,10 +11,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use pq_lab::card::{qr_version, text_form};
+use pq_lab::hybrid::*;
 use pq_lab::noise::{Handshake, Keys, Protocol, Role};
-use pq_lab::patterns::V2_HYBRID_XK;
+use pq_lab::patterns::MONOLITH_HYBRID_XK;
 use pq_lab::prims::{KemAlg, random};
-use pq_lab::v2::*;
 
 struct Counting;
 static CURRENT: AtomicUsize = AtomicUsize::new(0);
@@ -75,13 +75,13 @@ fn peer(rotations: usize) -> Peer {
 
 fn protocol() -> Protocol {
     Protocol {
-        pattern: V2_HYBRID_XK,
+        pattern: MONOLITH_HYBRID_XK,
         kem: Some(KemAlg::MlKem1024),
     }
 }
 
 fn prologue(r: &Peer) -> Vec<u8> {
-    let mut p = b"MONOLITH-SESSION-V2".to_vec();
+    let mut p = LABEL_SESSION.to_vec();
     p.push(SUITE);
     p.extend_from_slice(&r.credential.identity);
     p
@@ -130,7 +130,7 @@ fn handshake(i: &Peer, r: &Peer, payload: &[u8], verify: Option<&Bundle>) -> Vec
 }
 
 fn main() {
-    println!("# pq-lab measurements of the version 2 candidate\n");
+    println!("# pq-lab measurements of Monolith Protocol v1 (hybrid)\n");
     println!(
         "Target: {} {}; processor: {}.\n",
         std::env::consts::OS,

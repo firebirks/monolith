@@ -1,10 +1,10 @@
-//! Negative tests of the version 2 handshake (hybrid XK, X25519 +
+//! Negative tests of the handshake of Monolith Protocol v1 (hybrid XK, X25519 +
 //! ML-KEM-1024): no change to any byte, no truncation or extension, no
 //! other prologue, replay, reflection or interleaving lets a message
 //! through. Each failure must happen at the message that was changed.
 
 use pq_lab::noise::{Handshake, Keys, Protocol, Role};
-use pq_lab::patterns::V2_HYBRID_XK;
+use pq_lab::patterns::MONOLITH_HYBRID_XK;
 use pq_lab::prims::{DhKeypair, KemAlg, KemKeypair};
 
 struct Side {
@@ -21,12 +21,12 @@ fn side() -> Side {
 
 fn protocol() -> Protocol {
     Protocol {
-        pattern: V2_HYBRID_XK,
+        pattern: MONOLITH_HYBRID_XK,
         kem: Some(KemAlg::MlKem1024),
     }
 }
 
-const PROLOGUE: &[u8] = b"MONOLITH-SESSION-V2 and a responder identity";
+const PROLOGUE: &[u8] = b"MONOLITH-V1-SESSION and a responder identity";
 
 fn initiator(i: &Side, r: &Side, prologue: &[u8]) -> Handshake {
     let keys = Keys {
@@ -117,7 +117,10 @@ fn another_prologue_or_other_responder_keys_fail_at_the_first_message() {
     let (i, r, other) = (side(), side(), side());
     let mut a = initiator(&i, &r, b"MONOLITH-SESSION-V1");
     let mut b = responder(&r, PROLOGUE);
-    assert!(b.read(&a.write(b"").unwrap()).is_err(), "a version 1 label");
+    assert!(
+        b.read(&a.write(b"").unwrap()).is_err(),
+        "the label of the classical baseline"
+    );
     // Each of the responder's two static keys alone changed.
     for keys in [
         Side {

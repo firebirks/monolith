@@ -1,4 +1,4 @@
-//! The primitives of the version 2 candidate against independent test
+//! The primitives of Monolith Protocol v1 against independent test
 //! vectors: Wycheproof (C2SP) for X25519, Ed25519, ChaCha20-Poly1305,
 //! ML-KEM-1024 and ML-DSA-87, and the CCTV list of ML-KEM-1024
 //! encapsulation keys that fail the FIPS 203 modulus check. Run

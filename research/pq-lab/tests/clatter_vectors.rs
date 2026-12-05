@@ -1,14 +1,14 @@
-//! The lab's version 2 patterns against the vectors `clatter` 2.3.0 wrote
+//! The lab's patterns of Monolith Protocol v1 against the vectors `clatter` 2.3.0 wrote
 //! (`results/vectors/clatter-hybrid.txt`, made by `xcheck/`): the same keys
 //! and randomness must give the same bytes on the wire and the same first
 //! transport frame. `clatter` is an independent implementation of the same
 //! patterns and token rules; agreement checks the lab engine and the token
-//! semantics the version 2 specification states, not their security.
+//! semantics the specification states, not their security.
 
 use std::collections::HashMap;
 
 use pq_lab::noise::{Handshake, Keys, Pattern, Protocol, Role};
-use pq_lab::patterns::{V2_HYBRID_XK, V2_HYBRID_XX_PSK0};
+use pq_lab::patterns::{MONOLITH_HYBRID_XK, MONOLITH_HYBRID_XX_PSK0};
 use pq_lab::prims::{DhKeypair, KemAlg, KemKeypair};
 use sha2::{Digest, Sha256};
 
@@ -144,11 +144,11 @@ fn replay(pattern: Pattern, prekeys: bool) {
 }
 
 #[test]
-fn the_v2_hybrid_xk_gives_the_bytes_of_clatter() {
-    replay(V2_HYBRID_XK, true);
+fn the_hybrid_xk_gives_the_bytes_of_clatter() {
+    replay(MONOLITH_HYBRID_XK, true);
 }
 
 #[test]
-fn the_v2_hybrid_xx_psk0_gives_the_bytes_of_clatter() {
-    replay(V2_HYBRID_XX_PSK0, false);
+fn the_hybrid_xx_psk0_gives_the_bytes_of_clatter() {
+    replay(MONOLITH_HYBRID_XX_PSK0, false);
 }

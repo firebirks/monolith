@@ -62,8 +62,8 @@ fn every_construction_holds_when_nothing_is_broken_and_falls_when_everything_is(
 }
 
 #[test]
-fn today_falls_entirely_to_x25519_and_its_cards_to_ed25519() {
-    let c = find("XK, Ed25519 card (today)");
+fn the_classical_baseline_falls_entirely_to_x25519_and_its_cards_to_ed25519() {
+    let c = find("XK, Ed25519 card (classical baseline)");
     for s in scenario::scenarios()
         .into_iter()
         .filter(|s| !s.steal_responder)

@@ -263,7 +263,7 @@ fn cards() {
         "| Layout | Card bytes | Text chars | QR (text) L / M / Q | QR (binary) M | Fetched before first contact |"
     );
     println!("| --- | ---: | ---: | --- | --- | ---: |");
-    let mut layouts: Vec<CardLayout> = vec![card::layout_v1()];
+    let mut layouts: Vec<CardLayout> = vec![card::layout_classical()];
     for sig in [SigAlg::MlDsa44, SigAlg::MlDsa65, SigAlg::MlDsa87] {
         for kem in [KemAlg::MlKem768, KemAlg::MlKem1024] {
             layouts.push(card::layout_full(sig, kem));

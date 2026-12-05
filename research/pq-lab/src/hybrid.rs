@@ -1,4 +1,4 @@
-//! A model of the version 2 candidate of `docs/v2/PROTOCOL.md`: hybrid
+//! A model of Monolith Protocol v1, the hybrid protocol of `docs/hybrid/PROTOCOL.md`: hybrid
 //! authority keys and the key event log of an identity, the signed
 //! credential, the compact card, the bundle, and the fetch exchange that
 //! delivers a bundle to a holder of the card.
@@ -12,17 +12,62 @@ use sha2::{Digest, Sha256, Sha512};
 
 use crate::prims::{self, DhKeypair, KemAlg, KemKeypair, SigAlg, SigKeypair};
 
-/// The suite identifier of version 2: X25519 + ML-KEM-1024 in the hybrid
+/// The suite identifier of Monolith Protocol v1: X25519 + ML-KEM-1024 in the hybrid
 /// XK, Ed25519 + ML-DSA-87 composite signatures, ChaCha20-Poly1305,
 /// SHA-256.
 pub const SUITE: u8 = 1;
 /// The most key events a bundle may carry.
 pub const MAX_KEL_EVENTS: usize = 16;
 
+/// The version byte of the card: Monolith Protocol v1.
+pub const CARD_VERSION: u8 = 1;
+
+// The labels of `docs/hybrid/PROTOCOL.md` section 2.1. Every one has the
+// form `MONOLITH-V1-<NAME>`; the classical baseline's have the form
+// `MONOLITH-<NAME>-V1`, so no label of one is a label of the other.
+/// The handshake prologue starts with it.
+pub const LABEL_SESSION: &[u8] = b"MONOLITH-V1-SESSION";
+/// Signed bytes of a key event start with it.
+pub const LABEL_KEY_EVENT: &[u8] = b"MONOLITH-V1-KEY-EVENT";
+/// The digest of a key event.
+pub const LABEL_EVENT_DIGEST: &[u8] = b"MONOLITH-V1-EVENT-DIGEST";
+/// The commitment to the next authority keys.
+pub const LABEL_NEXT_KEYS: &[u8] = b"MONOLITH-V1-NEXT-KEYS";
+/// Signed bytes of a credential start with it.
+pub const LABEL_CREDENTIAL: &[u8] = b"MONOLITH-V1-CREDENTIAL";
+/// The transport commitment.
+pub const LABEL_TRANSPORT: &[u8] = b"MONOLITH-V1-TRANSPORT";
+/// The check bytes of the card.
+pub const LABEL_CARD_CHECK: &[u8] = b"MONOLITH-V1-CARD-CHECK";
+/// The key of the fetch request's MAC.
+pub const LABEL_FETCH_MAC: &[u8] = b"MONOLITH-V1-FETCH-MAC";
+/// The base key of fetch answers.
+pub const LABEL_FETCH_SEAL: &[u8] = b"MONOLITH-V1-FETCH-SEAL";
+/// The key of one fetch answer.
+pub const LABEL_FETCH_RESPONSE: &[u8] = b"MONOLITH-V1-FETCH-RESPONSE";
+/// The PSK of the XXpsk0 alternative (not adopted; `SECURITY.md` section 6).
+pub const LABEL_CARD_PSK: &[u8] = b"MONOLITH-V1-CARD-PSK";
+
+/// Every label, with the composite's.
+pub const LABELS: &[&[u8]] = &[
+    LABEL_SESSION,
+    LABEL_KEY_EVENT,
+    LABEL_EVENT_DIGEST,
+    LABEL_NEXT_KEYS,
+    LABEL_CREDENTIAL,
+    LABEL_TRANSPORT,
+    LABEL_CARD_CHECK,
+    LABEL_FETCH_MAC,
+    LABEL_FETCH_SEAL,
+    LABEL_FETCH_RESPONSE,
+    LABEL_CARD_PSK,
+    COMPOSITE_LABEL,
+];
+
 const COMPOSITE_PREFIX: &[u8] = b"CompositeAlgorithmSignatures2025";
 /// The composite label. RFC 10073 defines no ML-DSA-87 + Ed25519 pair, so
 /// the label is Monolith's own; the construction is the RFC's.
-pub const COMPOSITE_LABEL: &[u8] = b"COMPSIG-MLDSA87-Ed25519-SHA512-MONOLITH-V2";
+pub const COMPOSITE_LABEL: &[u8] = b"COMPSIG-MLDSA87-Ed25519-SHA512-MONOLITH-V1";
 const CTX_EVENT: &[u8] = b"key-event";
 const CTX_CREDENTIAL: &[u8] = b"credential";
 
@@ -47,7 +92,7 @@ fn h(label: &[u8], parts: &[&[u8]]) -> [u8; 32] {
 
 /// Errors of the model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum V2Error {
+pub enum HybridError {
     /// Bytes of the wrong length or layout.
     Encoding,
     /// A signature that does not verify.
@@ -76,7 +121,7 @@ pub struct AuthorityPublic {
 impl AuthorityPublic {
     /// The commitment a previous state makes to these keys.
     pub fn commitment(&self) -> [u8; 32] {
-        h(b"MONOLITH-V2-NEXT-KEYS", &[&[SUITE], &self.ed, &self.pq])
+        h(LABEL_NEXT_KEYS, &[&[SUITE], &self.ed, &self.pq])
     }
 }
 
@@ -183,7 +228,7 @@ impl KeyEvent {
 
     /// What the keys sign: a label, the suite and the fixed-length body.
     pub fn signed_bytes(&self) -> Vec<u8> {
-        let mut s = b"MONOLITH-V2-KEY-EVENT".to_vec();
+        let mut s = LABEL_KEY_EVENT.to_vec();
         s.push(SUITE);
         s.extend(self.body());
         s
@@ -193,7 +238,7 @@ impl KeyEvent {
     /// signature: the composite signature is not strongly unforgeable, so
     /// nothing may be identified by signature bytes.
     pub fn digest(&self) -> [u8; 32] {
-        h(b"MONOLITH-V2-EVENT-DIGEST", &[&self.signed_bytes()])
+        h(LABEL_EVENT_DIGEST, &[&self.signed_bytes()])
     }
 
     /// The canonical encoding: body then signature, fixed length.
@@ -204,14 +249,14 @@ impl KeyEvent {
     }
 
     /// Decodes exactly one event.
-    pub fn decode(b: &[u8]) -> Result<Self, V2Error> {
+    pub fn decode(b: &[u8]) -> Result<Self, HybridError> {
         if b.len() != EVENT_LEN {
-            return Err(V2Error::Encoding);
+            return Err(HybridError::Encoding);
         }
         let kind = match b[0] {
             0 => EventKind::Inception,
             1 => EventKind::Rotation,
-            _ => return Err(V2Error::Encoding),
+            _ => return Err(HybridError::Encoding),
         };
         let mut at = 1;
         let mut take = |n: usize| {
@@ -269,9 +314,9 @@ impl KeyState {
 ///   made, and is signed by those new keys. The old keys play no part, so
 ///   a thief of the current keys cannot rotate.
 /// - Nothing follows an abandonment.
-pub fn verify_kel(events: &[KeyEvent]) -> Result<KeyState, V2Error> {
+pub fn verify_kel(events: &[KeyEvent]) -> Result<KeyState, HybridError> {
     if events.is_empty() || events.len() > MAX_KEL_EVENTS {
-        return Err(V2Error::Chain);
+        return Err(HybridError::Chain);
     }
     let icp = &events[0];
     if icp.kind != EventKind::Inception
@@ -279,10 +324,10 @@ pub fn verify_kel(events: &[KeyEvent]) -> Result<KeyState, V2Error> {
         || icp.identity != [0; 32]
         || icp.prev != [0; 32]
     {
-        return Err(V2Error::Chain);
+        return Err(HybridError::Chain);
     }
     if !composite_verify(&icp.keys, CTX_EVENT, &icp.signed_bytes(), &icp.sig) {
-        return Err(V2Error::Signature);
+        return Err(HybridError::Signature);
     }
     let identity = icp.digest();
     let mut state = KeyState {
@@ -294,7 +339,7 @@ pub fn verify_kel(events: &[KeyEvent]) -> Result<KeyState, V2Error> {
     };
     for ev in &events[1..] {
         if state.abandoned() {
-            return Err(V2Error::Abandoned);
+            return Err(HybridError::Abandoned);
         }
         if ev.kind != EventKind::Rotation
             || ev.identity != identity
@@ -302,10 +347,10 @@ pub fn verify_kel(events: &[KeyEvent]) -> Result<KeyState, V2Error> {
             || ev.prev != state.head()
             || ev.keys.commitment() != state.next
         {
-            return Err(V2Error::Chain);
+            return Err(HybridError::Chain);
         }
         if !composite_verify(&ev.keys, CTX_EVENT, &ev.signed_bytes(), &ev.sig) {
-            return Err(V2Error::Signature);
+            return Err(HybridError::Signature);
         }
         state.sn = ev.sn;
         state.digests.push(ev.digest());
@@ -434,7 +479,7 @@ pub struct Known {
 
 impl Known {
     /// Starts from a first verified log.
-    pub fn first(events: &[KeyEvent]) -> Result<Self, V2Error> {
+    pub fn first(events: &[KeyEvent]) -> Result<Self, HybridError> {
         Ok(Self {
             state: verify_kel(events)?,
             conflict: false,
@@ -491,7 +536,7 @@ impl TransportPair {
 
 /// The commitment to a pair of transport public keys.
 pub fn transport_commitment(dh: &[u8], kem: &[u8]) -> [u8; 32] {
-    h(b"MONOLITH-V2-TRANSPORT", &[&[SUITE], dh, kem])
+    h(LABEL_TRANSPORT, &[&[SUITE], dh, kem])
 }
 
 /// A credential: the identity, under its key state, states its transport
@@ -502,7 +547,7 @@ pub struct Credential {
     pub identity: [u8; 32],
     /// The key state it is signed under (digest of the head event).
     pub state: [u8; 32],
-    /// Epoch, as in version 1.
+    /// Epoch, as in the classical baseline.
     pub epoch: u64,
     /// X25519 transport key.
     pub dh: [u8; 32],
@@ -521,7 +566,7 @@ impl Credential {
     /// What the authority signs. The transport keys go in as their
     /// commitment, so the compact card can be checked against it.
     pub fn signed_bytes(&self) -> Vec<u8> {
-        let mut s = b"MONOLITH-V2-CREDENTIAL".to_vec();
+        let mut s = LABEL_CREDENTIAL.to_vec();
         s.push(SUITE);
         s.extend_from_slice(&self.identity);
         s.extend_from_slice(&self.state);
@@ -565,9 +610,9 @@ impl Credential {
         e
     }
 
-    fn decode(b: &[u8]) -> Result<Self, V2Error> {
+    fn decode(b: &[u8]) -> Result<Self, HybridError> {
         if b.len() != CREDENTIAL_LEN || b[32 + 32 + 8 + DH_PK + KEM_PK..][..2] != [3, 32] {
-            return Err(V2Error::Encoding);
+            return Err(HybridError::Encoding);
         }
         let mut at = 0;
         let mut take = |n: usize| {
@@ -610,7 +655,7 @@ pub struct Card {
     pub epoch: u64,
     /// Onion service key.
     pub endpoint: [u8; 32],
-    /// Invitation capability, if any (a request token, as in version 1).
+    /// Invitation capability, if any (a request token, as in the classical baseline).
     pub capability: Option<[u8; 16]>,
 }
 
@@ -636,7 +681,7 @@ impl Card {
     /// Binary form, with 4 check bytes at the end that catch typing errors
     /// (not attacks).
     pub fn encode(&self) -> Vec<u8> {
-        let mut b = vec![2, SUITE];
+        let mut b = vec![CARD_VERSION, SUITE];
         b.extend_from_slice(&self.identity);
         b.extend_from_slice(&self.state);
         b.extend_from_slice(&self.transport);
@@ -647,25 +692,29 @@ impl Card {
         if let Some(cap) = self.capability {
             b.extend_from_slice(&cap);
         }
-        let check = h(b"MONOLITH-V2-CARD-CHECK", &[&b]);
+        let check = h(LABEL_CARD_CHECK, &[&b]);
         b.extend_from_slice(&check[..4]);
         b
     }
 
     /// Decodes exactly one card.
-    pub fn decode(b: &[u8]) -> Result<Self, V2Error> {
-        if !CARD_LEN.contains(&b.len()) || b[0] != 2 || b[1] != SUITE || b[106..108] != [3, 32] {
-            return Err(V2Error::Encoding);
+    pub fn decode(b: &[u8]) -> Result<Self, HybridError> {
+        if !CARD_LEN.contains(&b.len())
+            || b[0] != CARD_VERSION
+            || b[1] != SUITE
+            || b[106..108] != [3, 32]
+        {
+            return Err(HybridError::Encoding);
         }
         let (body, check) = b.split_at(b.len() - 4);
-        if h(b"MONOLITH-V2-CARD-CHECK", &[body])[..4] != *check {
-            return Err(V2Error::Check);
+        if h(LABEL_CARD_CHECK, &[body])[..4] != *check {
+            return Err(HybridError::Check);
         }
         let flags = body[140];
         let capability = match (flags, body.len()) {
             (0, 141) => None,
             (1, 157) => Some(body[141..157].try_into().unwrap()),
-            _ => return Err(V2Error::Encoding),
+            _ => return Err(HybridError::Encoding),
         };
         Ok(Self {
             identity: body[2..34].try_into().unwrap(),
@@ -702,13 +751,13 @@ impl Bundle {
     pub const MAX_LEN: usize = 2 + MAX_KEL_EVENTS * EVENT_LEN + CREDENTIAL_LEN;
 
     /// Decodes exactly one bundle.
-    pub fn decode(b: &[u8]) -> Result<Self, V2Error> {
+    pub fn decode(b: &[u8]) -> Result<Self, HybridError> {
         if b.len() < 2 || b.len() > Self::MAX_LEN || b[0] != SUITE {
-            return Err(V2Error::Encoding);
+            return Err(HybridError::Encoding);
         }
         let n = usize::from(b[1]);
         if n == 0 || n > MAX_KEL_EVENTS || b.len() != 2 + n * EVENT_LEN + CREDENTIAL_LEN {
-            return Err(V2Error::Encoding);
+            return Err(HybridError::Encoding);
         }
         let kel = (0..n)
             .map(|i| KeyEvent::decode(&b[2 + i * EVENT_LEN..2 + (i + 1) * EVENT_LEN]))
@@ -725,30 +774,30 @@ impl Bundle {
     /// The card is the anchor: the log must be of the card's identity and
     /// contain the card's state; the credential must be signed by the keys
     /// of the log's head and be the card's credential or a newer one.
-    pub fn verify_against(&self, card: &Card) -> Result<(KeyState, Credential), V2Error> {
+    pub fn verify_against(&self, card: &Card) -> Result<(KeyState, Credential), HybridError> {
         let state = verify_kel(&self.kel)?;
         if state.identity != card.identity || !state.digests.contains(&card.state) {
-            return Err(V2Error::Mismatch);
+            return Err(HybridError::Mismatch);
         }
         if state.abandoned() {
-            return Err(V2Error::Abandoned);
+            return Err(HybridError::Abandoned);
         }
         let c = &self.credential;
         if c.identity != state.identity || c.state != state.head() {
-            return Err(V2Error::Mismatch);
+            return Err(HybridError::Mismatch);
         }
         if !composite_verify(&state.keys, CTX_CREDENTIAL, &c.signed_bytes(), &c.sig) {
-            return Err(V2Error::Signature);
+            return Err(HybridError::Signature);
         }
         let same = c.state == card.state && c.epoch == card.epoch;
         if same
             && (transport_commitment(&c.dh, &c.kem) != card.transport
                 || c.endpoint != card.endpoint)
         {
-            return Err(V2Error::Mismatch);
+            return Err(HybridError::Mismatch);
         }
         if c.state == card.state && c.epoch < card.epoch {
-            return Err(V2Error::Mismatch);
+            return Err(HybridError::Mismatch);
         }
         Ok((state, c.clone()))
     }
@@ -760,8 +809,8 @@ impl Bundle {
 /// knows together: the identity and the transport commitment.
 fn fetch_keys(identity: &[u8; 32], transport: &[u8; 32]) -> ([u8; 32], [u8; 32]) {
     (
-        h(b"MONOLITH-V2-FETCH-MAC", &[identity, transport]),
-        h(b"MONOLITH-V2-FETCH-SEAL", &[identity, transport]),
+        h(LABEL_FETCH_MAC, &[identity, transport]),
+        h(LABEL_FETCH_SEAL, &[identity, transport]),
     )
 }
 
@@ -810,7 +859,7 @@ pub fn answer_fetch(request: &[u8], served: &[(&Credential, &Bundle)]) -> Option
 /// request (with its nonce) and 16 random bytes of the responder, so that
 /// no key and nonce pair ever seals two plaintexts.
 fn response_key(seal_key: &[u8; 32], request: &[u8], salt: &[u8; 16]) -> [u8; 32] {
-    h(b"MONOLITH-V2-FETCH-RESPONSE", &[seal_key, request, salt])
+    h(LABEL_FETCH_RESPONSE, &[seal_key, request, salt])
 }
 
 fn seal(key: &[u8; 32], request: &[u8], data: &[u8]) -> Vec<u8> {
@@ -834,11 +883,11 @@ pub fn open_fetch(
     card: &Card,
     request: &[u8],
     answer: &[u8],
-) -> Result<(KeyState, Credential), V2Error> {
+) -> Result<(KeyState, Credential), HybridError> {
     use chacha20poly1305::aead::{Aead, Payload};
     use chacha20poly1305::{ChaCha20Poly1305, KeyInit};
     if answer.len() < 16 || answer.len() > 16 + Bundle::MAX_LEN + 16 {
-        return Err(V2Error::Encoding);
+        return Err(HybridError::Encoding);
     }
     let (salt, sealed) = answer.split_at(16);
     let (_, seal_key) = fetch_keys(&card.identity, &card.transport);
@@ -852,6 +901,6 @@ pub fn open_fetch(
                 aad: request,
             },
         )
-        .map_err(|_| V2Error::Encoding)?;
+        .map_err(|_| HybridError::Encoding)?;
     Bundle::decode(&plain)?.verify_against(card)
 }

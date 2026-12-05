@@ -605,12 +605,12 @@ pub fn run(c: &Construction, s: &Scenario) -> Outcome {
 /// The constructions of the study.
 pub fn constructions() -> Vec<Construction> {
     use crate::patterns::{
-        HYBRID_IK, HYBRID_XK, PQ_XK, V2_HYBRID_XK, V2_HYBRID_XX_PSK0, XK, XK_HFS,
+        HYBRID_IK, HYBRID_XK, MONOLITH_HYBRID_XK, MONOLITH_HYBRID_XX_PSK0, PQ_XK, XK, XK_HFS,
     };
     let p = |pattern: Pattern, kem: Option<KemAlg>| Protocol { pattern, kem };
     vec![
         Construction {
-            label: "XK, Ed25519 card (today)",
+            label: "XK, Ed25519 card (classical baseline)",
             protocol: p(XK, None),
             card: CardKind::Classic,
         },
@@ -660,13 +660,13 @@ pub fn constructions() -> Vec<Construction> {
             card: CardKind::Hybrid(SigAlg::MlDsa65),
         },
         Construction {
-            label: "v2 hybridXK ML-KEM-1024, hybrid card ML-DSA-87",
-            protocol: p(V2_HYBRID_XK, Some(KemAlg::MlKem1024)),
+            label: "Protocol v1 hybridXK ML-KEM-1024, hybrid card ML-DSA-87",
+            protocol: p(MONOLITH_HYBRID_XK, Some(KemAlg::MlKem1024)),
             card: CardKind::Hybrid(SigAlg::MlDsa87),
         },
         Construction {
-            label: "v2 hybridXXpsk0 ML-KEM-1024, hybrid card ML-DSA-87",
-            protocol: p(V2_HYBRID_XX_PSK0, Some(KemAlg::MlKem1024)),
+            label: "Protocol v1 alternative hybridXXpsk0 ML-KEM-1024, hybrid card ML-DSA-87",
+            protocol: p(MONOLITH_HYBRID_XX_PSK0, Some(KemAlg::MlKem1024)),
             card: CardKind::Hybrid(SigAlg::MlDsa87),
         },
     ]

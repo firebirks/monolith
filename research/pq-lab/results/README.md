@@ -1,0 +1,31 @@
+# Results
+
+The outputs the research document and the design of Monolith Protocol v1
+quote. Measurements are kept as they were recorded; nothing in a recorded
+file is edited afterwards.
+
+## Names at the time of recording
+
+Until 2026-12-05 the hybrid protocol was called "version 2" and the
+classical design "version 1" (ADR 0016 records the change). Files
+recorded before the change keep those names in their file names and
+contents:
+
+| File | Recorded as | Now called |
+| --- | --- | --- |
+| `bench-v2-windows.md` | the version 2 candidate | Monolith Protocol v1 (hybrid) |
+| `tor-chutney-v2.csv`, `loopback-v2.csv` | rows `v2 first contact ...`, `v2 reconnection ...` | the hybrid protocol's first contact and reconnection; `v2 first contact without fetch` is the XXpsk0 alternative |
+| `bench-windows.md`, `matrix.txt`, `tor-chutney.csv`, `tor-chutney-run2.csv`, `loopback.csv`, `loopback-run2.csv` | `v1 today`, `XK, Ed25519 card (today)` | the classical baseline |
+
+The renaming changed only names. The labels of the protocol were renamed
+with the same length (`MONOLITH-V2-*` to `MONOLITH-V1-*`, the prologue
+`MONOLITH-SESSION-V2` to `MONOLITH-V1-SESSION`, the text form
+`MONOLITH2:` to `MONOLITH1:`), so every size recorded stays exact.
+
+`matrix-hybrid.txt` was `matrix-v2.txt`. It was run again after the
+renaming (2026-12-05): apart from the three construction names, the
+output is byte for byte the one recorded before.
+
+`vectors/clatter-hybrid.txt` was written by `clatter` with a test
+prologue that still reads `MONOLITH-SESSION-V2`; it is test data, not a
+label of the protocol, and is kept so that the vectors reproduce.

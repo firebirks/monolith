@@ -1,5 +1,5 @@
-(* Symbolic model of the version 2 candidate handshake:
-   Noise_hybridXK_25519+MLKEM1024_ChaChaPoly_SHA256, as docs/v2/PROTOCOL.md
+(* Symbolic model of the handshake of Monolith Protocol v1 (hybrid):
+   Noise_hybridXK_25519+MLKEM1024_ChaChaPoly_SHA256, as docs/hybrid/PROTOCOL.md
    section 9 states it.
 
    Status: written, not run. It needs ProVerif 2.05 or later.

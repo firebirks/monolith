@@ -7,7 +7,7 @@ use crate::noise::Pattern;
 use crate::noise::PreKey::{ResponderS, ResponderSpq};
 use crate::noise::Token::{E, E1, Ee, Ekem, Ekem1, Epq, Es, Psk, S, Se, Skem, SkemH, Spq, Ss};
 
-/// Noise XK: the product today.
+/// Noise XK: the classical baseline.
 ///
 ///     <- s
 ///     ...
@@ -95,7 +95,7 @@ pub const HYBRID_IK: Pattern = Pattern {
 ///     <- ekem, e, ee
 ///     -> s, se
 ///     <- skem
-pub const V2_HYBRID_XK: Pattern = Pattern {
+pub const MONOLITH_HYBRID_XK: Pattern = Pattern {
     name: "hybridXK",
     pre: &[ResponderS, ResponderSpq],
     messages: &[
@@ -114,7 +114,7 @@ pub const V2_HYBRID_XK: Pattern = Pattern {
 ///     <- ekem, e, ee, s, es
 ///     -> skem, s, se
 ///     <- skem
-pub const V2_HYBRID_XX_PSK0: Pattern = Pattern {
+pub const MONOLITH_HYBRID_XX_PSK0: Pattern = Pattern {
     name: "hybridXXpsk0",
     pre: &[],
     messages: &[

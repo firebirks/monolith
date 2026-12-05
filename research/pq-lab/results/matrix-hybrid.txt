@@ -1,6 +1,6 @@
 Compromise matrix (pq-lab). Legend in src/bin/matrix.rs.
 
-XK, Ed25519 card (today)  [Noise_XK_25519_ChaChaPoly_SHA256]
+XK, Ed25519 card (classical baseline)  [Noise_XK_25519_ChaChaPoly_SHA256]
     none broken                ... . ....
     A: X25519                  123 T RLI.
     B: Ed25519                 ... . ...F
@@ -130,7 +130,7 @@ hybridIK ML-KEM-768, hybrid card ML-DSA-65  [Noise_hybridIK_25519+MLKEM768_ChaCh
     all four                   12  T RLIF
     K: responder keys stolen   1.  . RL..
 
-v2 hybridXK ML-KEM-1024, hybrid card ML-DSA-87  [Noise_hybridXK_25519+MLKEM1024_ChaChaPoly_SHA256]
+Protocol v1 hybridXK ML-KEM-1024, hybrid card ML-DSA-87  [Noise_hybridXK_25519+MLKEM1024_ChaChaPoly_SHA256]
     none broken                ..... ....
     A: X25519                  ..... ....
     B: Ed25519                 ..... ....
@@ -143,7 +143,7 @@ v2 hybridXK ML-KEM-1024, hybrid card ML-DSA-87  [Noise_hybridXK_25519+MLKEM1024_
     all four                   1234T RLIF
     K: responder keys stolen   1.... RL..
 
-v2 hybridXXpsk0 ML-KEM-1024, hybrid card ML-DSA-87  [Noise_hybridXXpsk0_25519+MLKEM1024_ChaChaPoly_SHA256]
+Protocol v1 alternative hybridXXpsk0 ML-KEM-1024, hybrid card ML-DSA-87  [Noise_hybridXXpsk0_25519+MLKEM1024_ChaChaPoly_SHA256]
     none broken                1.... ....
     A: X25519                  1.... ....
     B: Ed25519                 1.... ....

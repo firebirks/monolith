@@ -6,9 +6,9 @@
 //! security of a construction: that needs published analysis and review.
 
 pub mod card;
+pub mod hybrid;
 pub mod noise;
 pub mod oracle;
 pub mod patterns;
 pub mod prims;
 pub mod scenario;
-pub mod v2;

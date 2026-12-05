@@ -21,7 +21,7 @@ const COMPOSITE_PREFIX: &[u8] = b"CompositeAlgorithmSignatures2025";
 /// How a card is signed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CardKind {
-    /// Ed25519 alone, as the product's card version 1.
+    /// Ed25519 alone, as the card of the classical baseline.
     Classic,
     /// Ed25519 and an ML-DSA parameter set, both required.
     Hybrid(SigAlg),
@@ -224,10 +224,10 @@ impl Layout {
     }
 }
 
-/// The product's card version 1, with an invitation capability.
-pub fn layout_v1() -> Layout {
+/// The card of the classical baseline, with an invitation capability.
+pub fn layout_classical() -> Layout {
     Layout {
-        name: "v1 today (Ed25519, X25519)".into(),
+        name: "classical baseline (Ed25519, X25519)".into(),
         fields: vec![
             ("version", 1),
             ("identity Ed25519", 32),
@@ -335,7 +335,7 @@ pub fn base32(bytes: &[u8]) -> String {
 
 /// The text form of a card: a prefix and base32.
 pub fn text_form(card: &[u8]) -> String {
-    format!("MONOLITH2:{}", base32(card))
+    format!("MONOLITH1:{}", base32(card))
 }
 
 /// The smallest QR version that holds `data` at `level`, if any.
