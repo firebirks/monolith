@@ -22,7 +22,11 @@ struct Stream {
 
 impl Stream {
     fn new(label: &[u8]) -> Self {
-        Self { label: label.to_vec(), counter: 0, buf: Vec::new() }
+        Self {
+            label: label.to_vec(),
+            counter: 0,
+            buf: Vec::new(),
+        }
     }
     fn take<const N: usize>(&mut self) -> [u8; N] {
         while self.buf.len() < N {
@@ -38,7 +42,10 @@ impl Stream {
 }
 
 fn unhex(s: &str) -> Vec<u8> {
-    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+        .collect()
 }
 
 fn section(name: &str) -> HashMap<String, Vec<u8>> {
@@ -63,9 +70,14 @@ fn kem(label: &[u8]) -> KemKeypair {
 }
 
 fn replay(pattern: Pattern, prekeys: bool) {
-    let protocol = Protocol { pattern, kem: Some(KemAlg::MlKem1024) };
+    let protocol = Protocol {
+        pattern,
+        kem: Some(KemAlg::MlKem1024),
+    };
     let v = section(&protocol.name());
-    let psk = v.get("psk").map(|p| <[u8; 32]>::try_from(p.as_slice()).unwrap());
+    let psk = v
+        .get("psk")
+        .map(|p| <[u8; 32]>::try_from(p.as_slice()).unwrap());
     let (rs, rsk) = (dh(b"responder static dh"), kem(b"responder static kem"));
     let mut i = Handshake::new(
         Role::Initiator,
@@ -86,7 +98,13 @@ fn replay(pattern: Pattern, prekeys: bool) {
         Role::Responder,
         protocol.clone(),
         &v["prologue"],
-        Keys { s: Some(rs), spq: Some(rsk), rs: None, rspq: None, psk },
+        Keys {
+            s: Some(rs),
+            spq: Some(rsk),
+            rs: None,
+            rspq: None,
+            psk,
+        },
     )
     .unwrap();
     r.fixed_e = vec![dh(b"responder ephemeral dh")];
@@ -99,7 +117,11 @@ fn replay(pattern: Pattern, prekeys: bool) {
     r.fixed_m = m;
 
     for index in 0..protocol.pattern.messages.len() {
-        let payload = if index == 2 { v["card"].clone() } else { Vec::new() };
+        let payload = if index == 2 {
+            v["card"].clone()
+        } else {
+            Vec::new()
+        };
         let expected = &v[&format!("message{}", index + 1)];
         let ours = if index % 2 == 0 {
             let ours = i.write(&payload).unwrap();
@@ -113,7 +135,12 @@ fn replay(pattern: Pattern, prekeys: bool) {
         assert_eq!(&ours, expected, "{} message {}", protocol.name(), index + 1);
     }
     let mut t = i.into_transport().unwrap();
-    assert_eq!(t.send.encrypt_with_ad(&[], b"first frame"), v["frame1"], "{} frame", protocol.name());
+    assert_eq!(
+        t.send.encrypt_with_ad(&[], b"first frame"),
+        v["frame1"],
+        "{} frame",
+        protocol.name()
+    );
 }
 
 #[test]

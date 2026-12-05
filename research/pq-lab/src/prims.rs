@@ -361,8 +361,10 @@ pub fn verify_ed25519_raw(public: &[u8], msg: &[u8], sig: &[u8]) -> bool {
     let (Ok(pk), Ok(sig)) = (<[u8; 32]>::try_from(public), <[u8; 64]>::try_from(sig)) else {
         return false;
     };
-    ed25519_dalek::VerifyingKey::from_bytes(&pk)
-        .is_ok_and(|vk| vk.verify_strict(msg, &ed25519_dalek::Signature::from_bytes(&sig)).is_ok())
+    ed25519_dalek::VerifyingKey::from_bytes(&pk).is_ok_and(|vk| {
+        vk.verify_strict(msg, &ed25519_dalek::Signature::from_bytes(&sig))
+            .is_ok()
+    })
 }
 
 fn ed_message(ctx: &[u8], msg: &[u8]) -> Vec<u8> {
