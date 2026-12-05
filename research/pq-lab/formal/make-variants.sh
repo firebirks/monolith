@@ -1,8 +1,11 @@
 #!/bin/sh
 # Writes the four variants of hybrid_xk.pv (nothing broken, X25519 broken,
 # ML-KEM broken, both broken) and runs ProVerif on each, if it is there.
-# Expected, if the model is right: every query true in the first three,
-# and the secrecy and authentication queries false in the last.
+# Expected, if the model is right: every secrecy and authentication query
+# true in the first three and false in the last; the two sanity queries
+# (both sides can finish) false in all four. The whole output of each run
+# is kept in out/<variant>.txt. The runs need hours and gigabytes, and on
+# 2026-12-05 only the X25519 variant finished: see RESULTS.md.
 set -eu
 cd "$(dirname "$0")"
 mkdir -p out
@@ -13,7 +16,10 @@ sed -e 's/(\*BREAK-DH //; s/ BREAK-DH\*)//; s/(\*BREAK-KEM //; s/ BREAK-KEM\*)//
 if command -v proverif >/dev/null 2>&1; then
     for v in none dh kem both; do
         echo "== $v"
-        proverif out/$v.pv | grep -E '^RESULT'
+        start=$(date +%s)
+        proverif out/$v.pv >out/$v.txt
+        grep -E '^RESULT' out/$v.txt
+        echo "($(($(date +%s) - start)) s)"
     done
 else
     echo "proverif not found: the variants are in out/"
