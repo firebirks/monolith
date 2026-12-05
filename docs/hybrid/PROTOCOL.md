@@ -1,41 +1,55 @@
-# Monolith protocol, version 2 (candidate)
+# Monolith Protocol v1: specification (hybrid design)
 
-Status: design candidate on the branch `design/protocol-v2`, 2026-12-05.
-Nothing here is implemented in the product or adopted. The production
-protocol is version 1 (`docs/PROTOCOL.md`) and stays as it is. The
-decisions this document depends on are in `DESIGN_QUESTIONS.md` section
-17; the security analysis is in `SECURITY.md` beside this file, the
-identity lifecycle in `IDENTITY_LIFECYCLE.md`, the choice of libraries and
-of the minimum Rust version in `docs/adr/0015-protocol-v2-cryptography.md`,
-and the way from here to a release in `MIGRATION_PLAN.md`.
+Status: design on the branch `design/hybrid-protocol`, 2026-12-05. Not
+implemented yet. Monolith Protocol v1 is the protocol of Monolith's first
+public release (ADR 0016); it replaces the classical baseline, the
+unreleased design of `docs/PROTOCOL.md`, which the product crates still
+implement. Where this text says "carried over", the rule of the classical
+baseline applies unchanged, and the section of `docs/PROTOCOL.md` named
+is its specification until the two documents are merged (Stage 1 of
+`IMPLEMENTATION_PLAN.md`).
+
+The decisions this document depends on are in `DESIGN_QUESTIONS.md`
+section 17 and ADR 0016; the security analysis is in `SECURITY.md` beside
+this file, the identity lifecycle in `IDENTITY_LIFECYCLE.md`, the choice
+of libraries and of the minimum Rust version in
+`docs/adr/0015-hybrid-cryptography.md`, and the way to the first release
+in `IMPLEMENTATION_PLAN.md`.
 
 The words MUST, MUST NOT and SHOULD are used as in RFC 2119.
 
-The goal of version 2: the confidentiality and the authenticity of
-Monolith's own sessions, cards and identities hold if either family of
-primitives, the classical (X25519, Ed25519) or the post-quantum (ML-KEM,
-ML-DSA), holds. It does not claim post-quantum anonymity: that is Tor's
-(`SECURITY.md` section 8).
+The goal: the confidentiality and the authenticity of Monolith's own
+sessions, cards and identities hold if either family of primitives, the
+classical (X25519, Ed25519) or the post-quantum (ML-KEM, ML-DSA), holds.
+The design does not assume that either family is broken; it is built so
+that it does not depend on one of them holding. It does not claim
+post-quantum anonymity: that is Tor's (`SECURITY.md` section 8).
 
-The model of this specification in `research/pq-lab` (`src/v2.rs`,
+The model of this specification in `research/pq-lab` (`src/hybrid.rs`,
 `src/patterns.rs`) is what its tests and measurements run; where this text
-and the model disagree, this text is the candidate and the model has a
-bug.
+and the model disagree, this text is the design and the model has a bug.
 
-## 1. Separation from version 1
+## 1. Relation to the classical baseline
 
-- Version 2 is a separate protocol. A version 2 client MUST NOT accept a
-  version 1 card, a version 1 handshake or a version 1 identity, and MUST
-  NOT offer any of them. There is no negotiation and no fallback.
-- Every label of version 2 differs from every label of version 1, so no
-  signature, key or digest of one can be taken for one of the other.
-- Identities made with version 1, including those of the current beta
-  candidate, are not carried over. A user makes a new identity.
+- Monolith Protocol v1 replaces the classical baseline; the two never
+  coexist in a release. A client MUST NOT accept or offer a card, a
+  handshake or an identity of the classical baseline. There is no
+  negotiation, no legacy mode and no fallback.
+- Nothing of the classical baseline is migrated: no identity, card,
+  contact, vault record or session. The classical baseline was never
+  released.
+- Every label of this protocol differs from every label of the classical
+  baseline (section 2.1), so no signature, key or digest of one can be
+  taken for one of the other.
+- What does not depend on the primitives is carried over: frames,
+  padding, message types, session states, the credential rules F1 to F5,
+  the security invariants, persistence and the Tor integration
+  (`SECURITY.md` section 9).
 
 ## 2. The suite
 
-Version 2 has exactly one suite, identifier `0x01`, and nothing chooses a
-primitive separately.
+The protocol has exactly one suite, identifier `0x01`, and nothing
+chooses a primitive separately.
 
 | Role | Primitive | Standard |
 | --- | --- | --- |
@@ -43,7 +57,7 @@ primitive separately.
 | Post-quantum key exchange | ML-KEM-1024 | FIPS 203 |
 | Classical signature | Ed25519, strict verification | RFC 8032 |
 | Post-quantum signature | ML-DSA-87, pure, hedged | FIPS 204 |
-| Composite signature | the construction of RFC 10073 over the pair ML-DSA-87 + Ed25519, label `COMPSIG-MLDSA87-Ed25519-SHA512-MONOLITH-V2` | RFC 10073 (construction only; see 2.2) |
+| Composite signature | the construction of RFC 10073 over the pair ML-DSA-87 + Ed25519, label `COMPSIG-MLDSA87-Ed25519-SHA512-MONOLITH-V1` | RFC 10073 (construction only; see 2.2) |
 | Handshake | `Noise_hybridXK_25519+MLKEM1024_ChaChaPoly_SHA256` | Noise revision 34; KEM tokens of PQNoise as `clatter` 2.3.0 implements them (section 9) |
 | AEAD | ChaCha20-Poly1305 | RFC 8439 |
 | Hash | SHA-256; SHA-512 inside the composite | FIPS 180-4 |
@@ -57,17 +71,26 @@ in the place it is used, so concatenation is unambiguous. The labels:
 
 | Label | Input | Output |
 | --- | --- | --- |
-| `MONOLITH-V2-EVENT-DIGEST` | the signed bytes of a key event | the event's digest; the inception's is the identity |
-| `MONOLITH-V2-NEXT-KEYS` | suite, Ed25519 key, ML-DSA-87 key | the commitment to the next authority keys |
-| `MONOLITH-V2-TRANSPORT` | suite, X25519 key, ML-KEM-1024 key | the transport commitment |
-| `MONOLITH-V2-CARD-CHECK` | the card before its check bytes | 4 check bytes |
-| `MONOLITH-V2-FETCH-MAC` | identity, transport commitment | the key of the fetch request's MAC |
-| `MONOLITH-V2-FETCH-SEAL` | identity, transport commitment | the base key of fetch answers |
-| `MONOLITH-V2-FETCH-RESPONSE` | base key, request, responder salt | the key of one answer |
+| `MONOLITH-V1-EVENT-DIGEST` | the signed bytes of a key event | the event's digest; the inception's is the identity |
+| `MONOLITH-V1-NEXT-KEYS` | suite, Ed25519 key, ML-DSA-87 key | the commitment to the next authority keys |
+| `MONOLITH-V1-TRANSPORT` | suite, X25519 key, ML-KEM-1024 key | the transport commitment |
+| `MONOLITH-V1-CARD-CHECK` | the card before its check bytes | 4 check bytes |
+| `MONOLITH-V1-FETCH-MAC` | identity, transport commitment | the key of the fetch request's MAC |
+| `MONOLITH-V1-FETCH-SEAL` | identity, transport commitment | the base key of fetch answers |
+| `MONOLITH-V1-FETCH-RESPONSE` | base key, request, responder salt | the key of one answer |
 
-Signed bytes start with their own labels: `MONOLITH-V2-KEY-EVENT` and
-`MONOLITH-V2-CREDENTIAL`, followed by the suite byte. The handshake
-prologue starts with `MONOLITH-SESSION-V2`.
+Signed bytes start with their own labels: `MONOLITH-V1-KEY-EVENT` and
+`MONOLITH-V1-CREDENTIAL`, followed by the suite byte. The handshake
+prologue starts with `MONOLITH-V1-SESSION`.
+
+Every label has the form `MONOLITH-V1-<NAME>`. The labels of the
+classical baseline have the form `MONOLITH-<NAME>-V1`
+(`MONOLITH-SESSION-V1`, `MONOLITH-CONTACT-CARD-V1`,
+`MONOLITH-FINGERPRINT-V1`), so none is a label of this protocol. The
+storage labels (`MONOLITH-VAULT-PAYLOAD-V1` and the message and transfer
+store labels) belong to the storage layer, which is carried over with
+them. Measured: `tests/hybrid.rs`,
+`every_label_is_distinct_and_none_is_a_label_of_the_classical_baseline`.
 
 ### 2.2 The composite signature
 
@@ -88,13 +111,14 @@ Taken from RFC 10073 without change except the pair:
   used for anything else (RFC 10073 forbids reuse).
 - ML-DSA-87 signing is hedged (FIPS 204 section 3.4).
 - RFC 10073 claims EUF-CMA if either component is EUF-CMA and does not
-  claim SUF-CMA. Version 2 therefore never identifies anything by the
+  claim SUF-CMA. The protocol therefore never identifies anything by the
   bytes of a signature: digests cover signed bytes only.
 
 ### 2.3 Input checks
 
-- Every received X25519 key is checked as in version 1 (`PROTOCOL.md`
-  section 10.2); an all-zero DH result ends the handshake.
+- Every received X25519 key is checked as the classical baseline checks
+  it (`docs/PROTOCOL.md` section 10.2, carried over); an all-zero DH
+  result ends the handshake.
 - Every received ML-KEM-1024 encapsulation key passes the FIPS 203
   section 7.2 checks (length, modulus) before it is used or stored.
   Measured: `ml-kem` 0.3.3 refuses all 1040 keys of the CCTV modulus list
@@ -113,8 +137,8 @@ operating system's random source, each pair for one role only:
 | --- | --- | --- | --- |
 | Authority keys | Ed25519 + ML-DSA-87 | sign key events and credentials | one key state; replaced by pre-rotation (section 4) |
 | Next authority keys | Ed25519 + ML-DSA-87 | committed to by the current state; become the authority keys at the next rotation | until that rotation |
-| Transport keys | X25519 + ML-KEM-1024 | the Noise static keys | one credential epoch; replaced as in version 1 (F4) |
-| Onion service key | Ed25519 (Tor's) | reachability | as in version 1 |
+| Transport keys | X25519 + ML-KEM-1024 | the Noise static keys | one credential epoch; replaced by rule F4, carried over |
+| Onion service key | Ed25519 (Tor's) | reachability | as in the classical baseline |
 
 What is stored is seeds: 32 bytes per Ed25519 key, the 32-byte ML-DSA
 seed (FIPS 204 xi), 32 bytes per X25519 key, the 64-byte ML-KEM seed
@@ -123,7 +147,8 @@ to be protected like the private key.
 
 Key separation (S33): no key, and no component of a hybrid key, serves
 two roles or two identities. A credential whose transport keys equal an
-authority key, or whose endpoint equals one, is invalid, as in version 1.
+authority key, or whose endpoint equals one, is invalid, as S33 requires
+of the classical baseline's card.
 
 ## 4. The key event log
 
@@ -140,9 +165,9 @@ authority key, or whose endpoint equals one, is invalid, as in version 1.
 | next keys commitment (all zero: abandoned) | 32 |
 | composite signature by this event's authority keys, ctx `key-event` | 4691 |
 
-7420 bytes, one encoding. The signed bytes are `MONOLITH-V2-KEY-EVENT`,
+7420 bytes, one encoding. The signed bytes are `MONOLITH-V1-KEY-EVENT`,
 the suite byte and the first seven fields. The event's digest is
-`H(MONOLITH-V2-EVENT-DIGEST, signed bytes)`; the identity is the digest of
+`H(MONOLITH-V1-EVENT-DIGEST, signed bytes)`; the identity is the digest of
 the inception.
 
 ### 4.2 Validity
@@ -159,7 +184,7 @@ A log is valid if and only if:
 4. nothing follows an event whose next commitment is zero.
 
 The keys of the previous state play no part in a rotation: a thief of the
-current authority keys cannot rotate (`tests/v2.rs`,
+current authority keys cannot rotate (`tests/hybrid.rs`,
 `a_thief_of_the_current_keys_cannot_rotate`).
 
 ### 4.3 What a contact holds
@@ -190,13 +215,13 @@ keys, the epoch and the endpoint:
 | endpoint | 32 |
 | composite signature, ctx `credential` | 4691 |
 
-6397 bytes. The signed bytes are `MONOLITH-V2-CREDENTIAL`, the suite, the
+6397 bytes. The signed bytes are `MONOLITH-V1-CREDENTIAL`, the suite, the
 identity, the key state, the epoch, the transport commitment
-`H(MONOLITH-V2-TRANSPORT, suite, X25519 key, ML-KEM key)`, and the typed
+`H(MONOLITH-V1-TRANSPORT, suite, X25519 key, ML-KEM key)`, and the typed
 endpoint. A credential is valid only if signed by the authority keys of
 the state it names, and only that state is the head of the log it is
-checked with. Epochs and successors follow version 1 rule F4
-(`PROTOCOL.md` section 11.4), with "card" read as "credential".
+checked with. Epochs and successors follow rule F4 (`docs/PROTOCOL.md`
+section 11.4, carried over), with "card" read as "credential".
 
 Endpoints are typed so that a future onion address version needs a new
 type, not a new layout.
@@ -207,7 +232,7 @@ type, not a new layout.
 
 | Field | Bytes |
 | --- | --- |
-| version (2) | 1 |
+| version (1) | 1 |
 | suite (1) | 1 |
 | identity | 32 |
 | key state | 32 |
@@ -219,9 +244,16 @@ type, not a new layout.
 | invitation capability | 0 or 16 |
 | check bytes | 4 |
 
-145 bytes, 161 with a capability. Text form: `MONOLITH2:` and RFC 4648
+145 bytes, 161 with a capability. Text form: `MONOLITH1:` and RFC 4648
 base32 in upper case without padding: 242 or 268 characters, QR version 9
-or 10 at error correction M (Measured; version 1 needs 10 at M).
+or 10 at error correction M (Measured; the classical baseline's card
+needs 10 at M). The version byte and the "1" of the prefix are the
+version of the protocol.
+
+The card of the classical baseline has the same version byte and prefix,
+and 171 or 187 bytes (284 or 310 characters). It is refused as a
+malformed card by its length; nothing else handles it (T:
+`the_card_is_version_1_and_a_card_of_the_classical_baseline_is_refused`).
 
 ### 6.2 What the card is
 
@@ -235,19 +267,19 @@ not signed:
 - An Ed25519 signature that could be checked at once would be a check of
   one family. It would catch nothing the check bytes and the bundle do
   not, add 96 bytes (key and signature), and offer a path that accepts a
-  card on one family. Version 2 has none (PQ-5).
+  card on one family. The protocol has none (PQ-5).
 - The check bytes catch typing and copying errors, so that a mistyped
   card fails locally instead of sending the user to an endpoint that
   cannot answer. They are not a security check.
-- The capability is a request token, as in version 1 (S38). It is not in
-  the credential: cards that differ only in their capability are one
-  statement. Changing it in transit makes a request fail; it cannot
-  authenticate anything.
+- The capability is a request token, as in the classical baseline (S38).
+  It is not in the credential: cards that differ only in their capability
+  are one statement. Changing it in transit makes a request fail; it
+  cannot authenticate anything.
 
-The fingerprint is the identity, shown as in version 1: 52 base32
-characters in full, a 120-bit compact form (`PROTOCOL.md` section 10). A
-fingerprint covers every key of the identity's history through the
-inception digest and the log's commitments.
+The fingerprint is the identity, shown in the classical baseline's form:
+52 base32 characters in full, a 120-bit compact form (`docs/PROTOCOL.md`
+section 10). A fingerprint covers every key of the identity's history
+through the inception digest and the log's commitments.
 
 ## 7. The bundle
 
@@ -275,7 +307,7 @@ this order, before anything of it is used or stored:
 
 A bundle of another identity, a credential signed by other keys, keys
 substituted under a valid signature, and a credential of a superseded
-state are each refused (`tests/v2.rs`).
+state are each refused (`tests/hybrid.rs`).
 
 ## 8. First contact
 
@@ -285,7 +317,7 @@ handshake, on the same stream:
 ### 8.1 Fetch request
 
     request = nonce (16 random bytes) || HMAC-SHA256(K_mac, nonce)
-    K_mac   = H(MONOLITH-V2-FETCH-MAC, identity, transport commitment)
+    K_mac   = H(MONOLITH-V1-FETCH-MAC, identity, transport commitment)
 
 48 bytes. Only a holder of the card (or of its identity and transport
 commitment together) can make it. The fingerprint alone is not enough.
@@ -293,12 +325,12 @@ commitment together) can make it. The fingerprint alone is not enough.
 ### 8.2 Answer
 
 The responder checks the MAC against the credentials it serves: the
-current one and the one it retired last, as version 1 lets a card of the
-retired key fail only after the next retirement. If one matches:
+current one and the one it retired last, as F4 lets a card of the retired
+key fail only after the next retirement. If one matches:
 
     salt    = 16 random bytes
-    K       = H(MONOLITH-V2-FETCH-RESPONSE,
-                H(MONOLITH-V2-FETCH-SEAL, identity, transport commitment),
+    K       = H(MONOLITH-V1-FETCH-RESPONSE,
+                H(MONOLITH-V1-FETCH-SEAL, identity, transport commitment),
                 request, salt)
     answer  = length (4 bytes) || salt || ChaCha20-Poly1305(K, nonce 0, ad = request, bundle)
 
@@ -306,7 +338,7 @@ Every answer has its own key, so no key and nonce pair seals two
 plaintexts. If no credential matches, the responder answers nothing and
 closes the stream, as on a failed handshake: a request without the card
 is not told apart from a broken one, and probing the endpoint without the
-card shows nothing more than version 1 shows (S35).
+card shows nothing more than the classical baseline shows (S35).
 
 ### 8.3 Telling a request from a handshake
 
@@ -327,11 +359,11 @@ user is told that the card and the keys at its endpoint do not match.
 ### 8.5 Rate limits
 
 The responder counts fetch answers with the budget of unknown sessions
-(`RESOURCE_LIMITS.md`): one answer per stream, the streams of strangers
-bounded as in version 1. An answer costs about 30 microseconds to make,
-an invalid request about 4 (Measured, `bench_v2`). The amplification is
-the bundle size over the request size, inside Tor, towards card holders
-only.
+(`RESOURCE_LIMITS.md`, carried over): one answer per stream, the streams
+of strangers bounded as in the classical baseline. An answer costs about
+30 microseconds to make, an invalid request about 4 (Measured,
+`results/bench-v2-windows.md`). The amplification is the bundle size over
+the request size, inside Tor, towards card holders only.
 
 ## 9. The handshake
 
@@ -363,7 +395,7 @@ PQNoise:
 Measured: the lab's engine gives the same bytes on the wire and the same
 transport keys as `clatter` 2.3.0 for this pattern
 (`tests/clatter_vectors.rs`), and the same bytes as `snow` 0.10.0 for
-classical XK (`tests/engine.rs`).
+the classical XK (`tests/engine.rs`).
 
 The responder's message 2 sends an ephemeral ML-KEM key that no one uses
 (1568 bytes): `clatter` couples the two halves of `e`. The pattern is
@@ -371,7 +403,7 @@ taken as published rather than changed for those bytes.
 
 ### 9.2 Parameters
 
-- Prologue, 52 bytes: `MONOLITH-SESSION-V2` (19), the suite (1), the
+- Prologue, 52 bytes: `MONOLITH-V1-SESSION` (19), the suite (1), the
   responder's identity (32).
 - The initiator's pre-known keys are the responder's transport keys from
   the verified bundle, never from the card alone.
@@ -419,15 +451,15 @@ commitment of the static keys the handshake carried in message 3.
 
 ### 9.6 What is not claimed
 
-Deniability, as in version 1: none. Identity hiding of the responder: as
-in XK, its static keys are never sent; a passive observer can check a
-candidate key only by holding it. Measured with the oracles of the lab,
-per scenario: `SECURITY.md` section 3.
+Deniability, as in the classical baseline: none. Identity hiding of the
+responder: as in XK, its static keys are never sent; a passive observer
+can check a candidate key only by holding it. Measured with the oracles
+of the lab, per scenario: `SECURITY.md` section 3.
 
 ## 10. Sessions
 
-Frames, padding, limits and message types are version 1's
-(`PROTOCOL.md` sections 5 to 8), with these changes:
+Frames, padding, limits and message types are carried over
+(`docs/PROTOCOL.md` sections 5 to 8), with these changes:
 
 - EndpointUpdate (0x0031) carries, instead of a card, the events of the
   sender's log after the receiver's known head (at most 7) and the

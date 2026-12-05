@@ -1,8 +1,15 @@
-# Version 2 (candidate): security analysis
+# Monolith Protocol v1: security analysis (hybrid design)
 
-Status: design candidate, 2026-12-05, branch `design/protocol-v2`. It
-analyzes `PROTOCOL.md` beside this file. Nothing here is adopted, and
-nothing here is a proof.
+Status: design, 2026-12-05, branch `design/hybrid-protocol`. It analyzes
+`PROTOCOL.md` beside this file. Nothing here is implemented yet, and
+nothing here is a proof. "The classical baseline" is the unreleased
+design of `docs/PROTOCOL.md` that this protocol replaces (ADR 0016).
+
+Why: the statements of NSA and NCSC of 2026-12-02 and 2026-12-03 leave
+open whether 256-bit elliptic curves are weaker than assumed. They are
+the reason for a precautionary revision, not evidence that X25519 or
+Ed25519 is broken (`docs/POST_QUANTUM_RESEARCH.md` section 1). The design
+assumes neither family broken and depends on neither holding.
 
 Every statement carries one of these labels:
 
@@ -12,7 +19,7 @@ Every statement carries one of these labels:
   named. A passing test shows that the model behaves as the design says;
   it shows nothing about the cryptography.
 - **Argued**: a reasoned claim with its assumptions stated, not proved.
-- **Design**: a decision of this candidate.
+- **Design**: a decision of this design.
 - **Open**: not settled here.
 
 ## 1. Adversaries
@@ -52,7 +59,7 @@ Every statement carries one of these labels:
   and SHA-512 is collision resistant; SUF-CMA is not claimed.
 - **Fact.** FIPS 203 implicit rejection: a wrong ciphertext gives a
   pseudorandom secret, not an error; the lab's engines fail at the next
-  AEAD check (Measured, `tests/v2_transcript.rs`).
+  AEAD check (Measured, `tests/hybrid_transcript.rs`).
 - **Design.** SHA-256 for commitments and digests: collision resistance
   of 128 bits, second preimage 256 (Grover halves both against a quantum
   adversary to 85 and 128 bits respectively).
@@ -61,9 +68,9 @@ Every statement carries one of these labels:
 
 Rows are scenarios, columns properties. "holds" means as the design
 claims it; "lost" means the adversary of the row defeats it. Evidence:
-L = the lab's compromise matrix (`results/matrix-v2.txt`, construction
-"v2 hybridXK ML-KEM-1024, hybrid card ML-DSA-87", properties checked by
-`tests/matrix.rs`), T = a named test, A = argued.
+L = the lab's compromise matrix (`results/matrix-hybrid.txt`, construction
+"Protocol v1 hybridXK ML-KEM-1024, hybrid card ML-DSA-87", properties
+checked by `tests/matrix.rs`), T = a named test, A = argued.
 
 Properties:
 
@@ -107,15 +114,16 @@ Notes:
   at once. Sessions with contacts that already hold the identity's keys
   stay authenticated by the transport keys until a forged rotation or
   credential reaches them; F4 keeps a credential with new transport keys
-  pending until the user confirms, as in version 1, but a forged rotation
-  of the authority keys is taken like a genuine one. That scenario is the
-  version 2 analogue of a stolen identity key in version 1.
+  pending until the user confirms, as in the classical baseline, but a
+  forged rotation of the authority keys is taken like a genuine one. That
+  scenario is the analogue of a stolen identity key in the classical
+  baseline.
 - The thief of a responder's transport keys can answer in its name and
-  read the initiator's card (L, row K of the matrix); as in version 1 the
-  remedy is rotation, and stealing them gives no way to pass as the
+  read the initiator's card (L, row K of the matrix); as in the classical
+  baseline the remedy is rotation, and stealing them gives no way to pass as the
   initiator (no key compromise impersonation, L).
 - The first contact without a fetch (hybrid XXpsk0) gives the same row
-  values in the lab (`results/matrix-v2.txt`), except that an observer
+  values in the lab (`results/matrix-hybrid.txt`), except that an observer
   who holds the card reads message 1, which is empty.
 
 ## 4. The combiner, the composite and the transcript
@@ -144,17 +152,20 @@ Notes:
   `the_digest_of_an_event_does_not_depend_on_its_signature`).
 - **Domain separation.** Every hash, signature context and signed
   structure has its own label (`PROTOCOL.md` section 2.1); no label of
-  version 2 is a label of version 1.
+  this protocol is a label of the classical baseline (T:
+  `every_label_is_distinct_and_none_is_a_label_of_the_classical_baseline`).
 - **Key confirmation.** The responder admits the initiator only after the
   initiator's first transport frame decrypts, because the initiator's KEM
   key is proven only by message 4.
 - **Downgrade.** There is one suite and no negotiation; the version and
   suite are in the prologue, the protocol name and every signed
-  structure; a version 2 client accepts nothing of version 1.
+  structure; a client accepts nothing of the classical baseline, whose
+  cards are refused by their length (T:
+  `the_card_is_version_1_and_a_card_of_the_classical_baseline_is_refused`).
 - **Ephemeral keys.** Generated per handshake from the operating system
   source, never stored or reused; the ML-KEM ephemeral of the responder is
   generated and sent although unused (the `clatter` pattern).
-- **Transcript negatives** (T, `tests/v2_transcript.rs`): a bit changed at
+- **Transcript negatives** (T, `tests/hybrid_transcript.rs`): a bit changed at
   any sampled position of any message, a truncated or extended message,
   another prologue, another responder key of either family, a replayed
   message 1, a reflected message, and messages of two interleaved
@@ -180,11 +191,11 @@ Notes:
 
 ## 6. The first contact
 
-Measured across the private Tor network and the loopback (`bench_v2`,
-`torprobe dial-v2`, `results/`): see `MIGRATION_PLAN.md` appendix for the
-numbers this analysis quotes.
+Measured across the private Tor network and the loopback (`bench_hybrid`,
+`torprobe dial-hybrid`, recorded as `results/*-v2.*`): see the appendix of
+`IMPLEMENTATION_PLAN.md` for the numbers this analysis quotes.
 
-- **Fetch, then hybrid XK** (the candidate): one round trip more at the
+- **Fetch, then hybrid XK** (the design): one round trip more at the
   first contact; the fetch is answered only to a holder of the card, the
   answer is sealed under a key of the card and of the request, and the
   bundle is checked against the card before anything is stored.
@@ -213,9 +224,10 @@ numbers this analysis quotes.
   message 1 needs both static keys of the responder). The fingerprint
   with the endpoint is not enough: the request needs the transport
   commitment.
-- Every refusal ends the stream without an answer, as in version 1
-  (S35). A responder's cost per refused request: about 4 microseconds for
-  a fetch, 250 for a random message 1 (Measured, `bench_v2`).
+- Every refusal ends the stream without an answer, as in the classical
+  baseline (S35). A responder's cost per refused request: about 4
+  microseconds for a fetch, 250 for a random message 1 (Measured,
+  `results/bench-v2-windows.md`).
 
 ## 8. Tor
 
@@ -227,12 +239,17 @@ numbers this analysis quotes.
   redirected or hijacked endpoint fails the bundle check or the handshake,
   so it costs availability and shows that someone tries to connect; it
   does not authenticate anyone.
-- Version 2 does not claim post-quantum anonymity and must not be
-  described as giving it.
+- Monolith Protocol v1 does not claim post-quantum anonymity and must
+  not be described as giving it.
 
-## 9. Version 1 invariants and their version 2 counterparts
+## 9. The invariants of the classical baseline in Monolith Protocol v1
 
-| v1 | Invariant (short) | Version 2 |
+The invariants S1 to S72 of `SECURITY_INVARIANTS.md` were written for the
+classical baseline. They are carried over with their numbers; the table
+says which hold unchanged and which the hybrid design extends. Their
+tests are the regression baseline (`IMPLEMENTATION_PLAN.md` section 3).
+
+| Invariant | Short | In Monolith Protocol v1 |
 | --- | --- | --- |
 | S1 to S6 | no clearnet, Tor only, no OS name resolution, no second Tor on Tails and Whonix, Tor configuration untouched, least-privilege control port | unchanged; the fetch uses the same stream to the same onion service |
 | S8 | no connection to a third party on unauthenticated input | unchanged; the fetch goes only to the card's endpoint, and endpoints change only through a verified credential and the user (F4) |
@@ -252,7 +269,7 @@ numbers this analysis quotes.
 | S11 | explicit maxima | the new maxima are in `PROTOCOL.md` section 11 |
 | S19 | application data only when authenticated | unchanged; for the responder "authenticated" now means after the initiator's first frame |
 | S26, S27 | no unbounded buffering; bounded failure | unchanged; the largest unit is a 125 KB bundle |
-| S30 | one encoding per signed structure | every version 2 structure has a fixed layout (T: card, event, credential and bundle round trips and refusals) |
+| S30 | one encoding per signed structure | every structure of the protocol has a fixed layout (T: card, event, credential and bundle round trips and refusals) |
 | S17 | randomness from the CSPRNG only | unchanged; also the fetch nonces and salts |
 | S18 | no secrets in logs | unchanged; the new types are secret or identifying and get redacted `Debug` |
 | S34 | session keys never leave the session | unchanged |
@@ -266,8 +283,8 @@ Points the brief names:
 
 - **Initiator identity:** S51 strengthened; Hp and Ha hold unless both
   key exchange families fall (L).
-- **Deniability:** as in version 1, none claimed; no signature is made
-  during a session.
+- **Deniability:** as in the classical baseline, none claimed; no
+  signature is made during a session.
 - **Separation of local identities and key isolation:** S39 to S46 and
   S33 extended.
 - **Credential continuity, successors, withdrawal, simultaneous
@@ -281,18 +298,19 @@ Points the brief names:
 - **Atomic persistence, limits, no clearnet, no identifying logs:** S31,
   S10 to S12, S1 to S3, S18.
 
-New invariants proposed:
+New invariants proposed (numbered H1 to H6 here; they take S numbers when
+`SECURITY_INVARIANTS.md` adopts them):
 
-- **V2-1.** No path accepts a key, a card, a credential, a key event or a
+- **H1.** No path accepts a key, a card, a credential, a key event or a
   session on one family alone.
-- **V2-2.** No identifier or digest covers signature bytes.
-- **V2-3.** The fetch answers only a holder of the card, and its answer is
+- **H2.** No identifier or digest covers signature bytes.
+- **H3.** The fetch answers only a holder of the card, and its answer is
   sealed under a key that no other answer uses.
-- **V2-4.** A contact in conflict trusts nothing of the identity until the
+- **H4.** A contact in conflict trusts nothing of the identity until the
   user decides; no later log clears it.
-- **V2-5.** A device never signs a key event at a sequence number it has
+- **H5.** A device never signs a key event at a sequence number it has
   seen signed (`IDENTITY_LIFECYCLE.md` section 5).
-- **V2-6.** Every received ML-KEM key passes the FIPS 203 checks before it
+- **H6.** Every received ML-KEM key passes the FIPS 203 checks before it
   is used or stored.
 
 ## 10. Formal verification
@@ -325,8 +343,8 @@ Residual risks:
 - KERI-style logs without witnesses: first seen decides, contacts can
   disagree, and a thief of current and next keys wins where it is seen
   first (`IDENTITY_LIFECYCLE.md`).
-- More code than version 1 in front of authentication: the fetch, the
-  bundle parser, the log verifier.
+- More code than in the classical baseline in front of authentication:
+  the fetch, the bundle parser, the log verifier.
 - Tor's anonymity stays on Tor's curves.
 
 An independent review must cover:
@@ -334,11 +352,12 @@ An independent review must cover:
 1. the hybrid XK token semantics and the Noise engine, against the
    specification and `clatter`;
 2. the composite signature with its label, and every verification path
-   (V2-1);
+   (H1);
 3. the key event log rules, duplicity handling and the backup rule;
 4. the bundle checks and the fetch exchange, including probing and
    amplification;
-5. the version 1 rules F1 to F5 as carried into version 2 (still F-R2);
+5. the rules F1 to F5 of the classical baseline as carried over (still
+   F-R2);
 6. the dependency set and its constant-time properties;
 7. the ProVerif model, once run.
 

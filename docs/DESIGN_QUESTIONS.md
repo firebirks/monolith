@@ -3581,6 +3581,11 @@ the measurements and the prototypes are in `POST_QUANTUM_RESEARCH.md` and
 candidate and the product crates are unchanged, and the candidates below
 are candidates only.
 
+Names. Since 17.3 (2026-12-05) the hybrid protocol is Monolith Protocol
+v1 and the earlier design is the classical baseline (ADR 0016). 17.1 keeps
+the words of the research, in which "version 1" is the classical baseline
+and "version 2" the hybrid protocol.
+
 ### 17.1 Open questions
 
 PQ-1 The path. Ship the beta now with the limits declared; add hybrid
@@ -3645,23 +3650,25 @@ PQ-12 Tor (section 8). When to move the recommended Tor version and what
     circuit handshakes; how the documents state that anonymity,
     unlinkability, availability and presence stay on Tor's curves.
 
-### 17.2 Orientations of 2026-12-05 and the design of version 2
+### 17.2 Orientations of 2026-12-05 and the hybrid design
 
-On 2026-12-05 the owner chose a fully hybrid version 2, without an
+On 2026-12-05 the owner chose a fully hybrid protocol, without an
 intermediate step that protects only recorded traffic, and gave an
 orientation for each question. The design that followed is on the branch
-`design/protocol-v2` (`docs/v2/`, ADR 0015, `research/pq-lab`). Below,
-for each question: the owner's orientation, what the design found, and
-the status. "Decided" is the owner's; "proposed" is the design's and
-waits for the owner; "open" is unsettled.
+`design/hybrid-protocol` (`docs/hybrid/`, ADRs 0015 and 0016,
+`research/pq-lab`). It was written as "version 2" and renamed the same day
+(17.3). Below, for each question: the owner's orientation, what the
+design found, and the status. "Decided" is the owner's; "proposed" is the
+design's and waits for the owner; "open" is unsettled.
 
 PQ-1 Decided by the owner: a fully hybrid protocol, no intermediate
-    migration. The version 1 beta candidate is not touched by it.
+    migration. Since 17.3 it is Monolith Protocol v1, and the classical
+    beta candidate is not distributed.
 
 PQ-2 Decided by the owner: an independent cryptographic review before
-    version 2 is called fit for sensitive communication. Its scope is
-    `docs/v2/SECURITY.md` section 11; the migration plan puts it on the
-    critical path (phases V2-1 and V2-5). Open: who reviews.
+    Monolith is called fit for sensitive communication. Its scope is
+    `docs/hybrid/SECURITY.md` section 11; the implementation plan puts it
+    on the critical path (Stages 1 and 5). Open: who reviews.
 
 PQ-3 Oriented to ML-KEM-1024; proposed. Objection recorded: no standard
     pairs X25519 with ML-KEM-1024 (the IETF composite KEM pairs it with
@@ -3678,10 +3685,11 @@ PQ-4 Oriented to ML-DSA-87; proposed with an objection. RFC 10073 has no
     pre-releases). Open: which of the three.
 
 PQ-5 Oriented to a compact card on commitments; proposed: 145 bytes (161
-    with an invitation), QR version 9 or 10 at M, no signature. A
-    classical signature on the card was examined and not kept: it would
-    check one family, add 96 bytes and catch nothing that the check bytes
-    and the bundle do not (`docs/v2/PROTOCOL.md` section 6.2).
+    with an invitation), QR version 9 or 10 at M, no signature, version
+    byte 1 and the prefix `MONOLITH1:` (17.3). A classical signature on
+    the card was examined and not kept: it would check one family, add 96
+    bytes and catch nothing that the check bytes and the bundle do not
+    (`docs/hybrid/PROTOCOL.md` section 6.2).
 
 PQ-6 Oriented to fetching the full keys on the same onion stream; proposed:
     a 48-byte request that only a holder of the card can make, answered
@@ -3694,36 +3702,41 @@ PQ-6 Oriented to fetching the full keys on the same onion stream; proposed:
 
 PQ-7 Oriented to the four-message hybrid XK; proposed, with the token
     semantics of PQNoise as `clatter` 2.3.0 implements them (byte for
-    byte, measured). The responder now admits the initiator only after the
+    byte, measured). The responder admits the initiator only after the
     initiator's first transport frame (key confirmation of its ML-KEM
     key).
 
 PQ-8 Decided by the owner: one suite, no negotiation, no fallback to the
-    classical protocol, version 1 and version 2 separate, no compatibility
-    with the identities of the beta candidate. Applied throughout.
+    classical protocol, no compatibility with the identities of the beta
+    candidate. Revised by the owner the same day (17.3): there is no
+    second version beside a first; the hybrid protocol is version 1 and
+    replaces the classical baseline.
 
 PQ-9 Oriented to studying rotation, revocation and recovery without
     authorities; proposed: a key event log with pre-rotation in the manner
-    of KERI, without witnesses (`docs/v2/IDENTITY_LIFECYCLE.md`). Open:
-    whether the optional offline recovery kit is offered, and how an
+    of KERI, without witnesses (`docs/hybrid/IDENTITY_LIFECYCLE.md`).
+    Open: whether the optional offline recovery kit is offered, and how an
     identity continues after the bound of 16 events.
 
 PQ-10 Oriented to mature, verifiable libraries with the least proprietary
     surface; proposed with an objection (ADR 0015): a dedicated engine for
-    the one pattern, checked against `clatter` and `snow` vectors, because
-    no option is mature and `clatter` 2.3.0 cannot share a dependency graph
-    with the `ml-kem` that has the constant-time fixes. Reopen if a
-    `clatter` 3 release, or a `snow` with ML-KEM, gets an audit.
+    the one pattern, checked against recorded `clatter` and `snow`
+    vectors, because no option is mature and `clatter` 2.3.0 cannot share
+    a dependency graph with the `ml-kem` that has the constant-time fixes.
+    Reopen if a `clatter` 3 release, or a `snow` with ML-KEM, gets an
+    audit.
 
-PQ-11 Oriented to Rust 1.87 as a candidate; proposed: 1.87 for version 2,
-    the lowest that takes the `ctutils` constant-time fixes of the
-    primitives. The shipped archives are unaffected (pinned toolchain);
-    building from source on Debian 13 needs trixie-backports, `rustc-web`
-    or rustup (ADR 0015).
+PQ-11 Oriented to Rust 1.87 as a candidate; proposed: 1.87 for the
+    workspace from the stage that brings in the hybrid layer, the lowest
+    that takes the `ctutils` constant-time fixes of the primitives; `snow`
+    leaves the product (ADR 0015). The shipped archives are unaffected
+    (pinned toolchain); building from source on Debian 13 needs
+    trixie-backports, `rustc-web` or rustup.
 
-PQ-12 Oriented to treating Tor as a separate layer; applied: version 2
-    claims nothing about anonymity, unlinkability, availability or
-    presence, which stay on Tor's curves (`docs/v2/SECURITY.md` section 8).
+PQ-12 Oriented to treating Tor as a separate layer; applied: Monolith
+    Protocol v1 claims nothing about anonymity, unlinkability,
+    availability or presence, which stay on Tor's curves
+    (`docs/hybrid/SECURITY.md` section 8).
 
 New questions raised by the design:
 
@@ -3731,3 +3744,53 @@ PQ-13 The bound of 16 events in a log, and what follows it.
 
 PQ-14 Installing ProVerif on the development machine to run the model of
     the handshake (`research/pq-lab/formal/`); it was written and not run.
+
+### 17.3 The hybrid protocol is Monolith Protocol v1 (2026-12-05)
+
+Decided by the owner, recorded in ADR 0016. Monolith has never been
+released; the hybrid design is not a second generation but the revision
+of the first version before its release. The first public release adopts
+it. No compatibility with the earlier design, no migration of
+identities, cards or sessions, no negotiation, legacy mode or fallback.
+The earlier design is the classical baseline: its beta candidate is kept
+as a historical reference and as the regression baseline, not as a
+version to distribute. The hybrid design replaces it in the
+implementation. The card carries the numbering (version byte 1,
+`MONOLITH1:`). The news of 2026-12-02 and 2026-12-03 is the reason for a
+precautionary revision, not evidence that Curve25519 is broken.
+
+What it changed in the design (the table of ADR 0016 lists the earlier
+decisions it revises):
+
+- `docs/v2/` became `docs/hybrid/`, `MIGRATION_PLAN.md` became
+  `IMPLEMENTATION_PLAN.md` (replacement instead of coexistence, the
+  classical baseline as regression baseline), ADR 0015 became
+  `0015-hybrid-cryptography.md` (`snow` leaves the product, Rust 1.87 for
+  the workspace), the phases V2-0 to V2-6 became Stages 0 to 6 and the
+  invariants V2-1 to V2-6 became H1 to H6.
+- Labels `MONOLITH-V2-*` became `MONOLITH-V1-*`, distinct by form from
+  the classical baseline's `MONOLITH-<NAME>-V1` (measured in the lab).
+- ADRs 0001 and 0002 are marked superseded in the parts the hybrid
+  design replaces; `PROTOCOL.md`, `CRYPTOGRAPHY.md` and `THREAT_MODEL.md`
+  carry a note that they describe the classical baseline.
+
+New questions:
+
+PQ-15 The baseline commit: `beta-preparation` at 4d3fcbf, or
+    `tails-adapter` (c9071fc, twelve commits of Tails work on it) if that
+    work joins the line before the implementation starts; and whether it
+    gets a tag, which needs the owner's authorization. Proposed: decide
+    the Tails work first, then fix the commit with a tag.
+
+PQ-16 The product version of the first public beta. The classical
+    baseline used the versions 0.1.0-beta.1 and 0.1.0-beta.2, and archives
+    were built from it; a hybrid build with one of those versions could be
+    taken for one of them. Proposed: a version string no classical build has
+    used, for example 0.2.0-beta.1.
+
+PQ-17 Profiles left by classical builds. A build of Monolith Protocol v1
+    must never open a vault or contacts of a classical build as its own.
+    Proposed: the vault format of the hybrid build is told apart from the
+    classical one at the first read, the user is told that the profile was
+    made by an unreleased build and cannot be used, and nothing in it is
+    changed or deleted.

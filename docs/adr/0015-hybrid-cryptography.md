@@ -1,15 +1,18 @@
-# ADR 0015: Cryptographic libraries and minimum Rust version of version 2
+# ADR 0015: Cryptographic libraries and minimum Rust version of Monolith Protocol v1
 
-Status: proposed, for the version 2 candidate (`docs/v2/`). Not decided
-for the product: version 1 keeps its libraries and Rust 1.85.1 until a
-version 2 is built.
-Date: 2026-12-05.
+Status: proposed, for the hybrid design (`docs/hybrid/`). Not decided.
+Date: 2026-12-05. Revised the same day by ADR 0016: written for a
+"version 2" beside version 1, it now concerns the hybrid protocol that
+replaces the classical baseline. Decisions 4 and 5 changed with it; the
+earlier text is in the history of this file (commit f3d1ffc).
 
 ## Context
 
-Version 2 needs, beside what version 1 uses: ML-KEM-1024, ML-DSA-87, the
-composite signature of RFC 10073 over ML-DSA-87 + Ed25519, and the hybrid
-XK Noise pattern with the KEM tokens of PQNoise (`docs/v2/PROTOCOL.md`).
+Monolith Protocol v1 needs ML-KEM-1024, ML-DSA-87, the composite
+signature of RFC 10073 over ML-DSA-87 + Ed25519, and the hybrid XK Noise
+pattern with the KEM tokens of PQNoise (`docs/hybrid/PROTOCOL.md`),
+beside the X25519, Ed25519 and ChaCha20-Poly1305 the classical baseline
+already uses.
 
 What was verified on 2026-12-05 (sources in the research notes; crates.io,
 RustSec advisory-db, Debian ftp-master and Launchpad were read directly):
@@ -21,11 +24,11 @@ RustSec advisory-db, Debian ftp-master and Launchpad were read directly):
   rust-version, and `libcrux-ml-dsa` had five advisories in 2026, two of
   which let out-of-spec or crafted invalid signatures verify
   (RUSTSEC-2026-0077, RUSTSEC-2026-0125).
-- **`snow`** (the Noise library of version 1, one Trail of Bits audit in
-  2024 of an older version) knows only `Kyber1024` for its HFS tokens and
-  has no static-KEM tokens. Every release that fixes RUSTSEC-2026-0626 and
-  the two low-severity issues of 0.10.3 needs Rust 1.87, except 0.9.7,
-  which fixes RUSTSEC-2026-0626 only.
+- **`snow`** (the Noise library of the classical baseline, one Trail of
+  Bits audit in 2024 of an older version) knows only `Kyber1024` for its
+  HFS tokens and has no static-KEM tokens. Every release that fixes
+  RUSTSEC-2026-0626 and the two low-severity issues of 0.10.3 needs Rust
+  1.87, except 0.9.7, which fixes RUSTSEC-2026-0626 only.
 - **`clatter`** 2.3.0 (one maintainer, MSRV 1.81) implements exactly the
   hybrid XK of the specification, with ML-KEM names. It depends on
   `ml-kem` 0.2.x, which pins the pre-release `kem =0.3.0-pre.0` and
@@ -54,29 +57,34 @@ RustSec advisory-db, Debian ftp-master and Launchpad were read directly):
 
 ## Decision
 
-1. **Noise engine: a dedicated engine for the one pattern of version 2,
-   in Monolith's session crate.** It implements the Noise processing rules
-   (CipherState, SymmetricState, the tokens of `PROTOCOL.md` section 9.1)
-   for `Noise_hybridXK_25519+MLKEM1024_ChaChaPoly_SHA256` and nothing
-   else: no pattern parser, no other primitive, no negotiation. It defines
-   no primitive and no combiner. It is checked in CI against vectors
-   written by `clatter` (the hybrid XK) and by `snow` (the classical XK
-   with the same symmetric state), as the lab already does
-   (`tests/clatter_vectors.rs`, `tests/engine.rs`).
+1. **Noise engine: a dedicated engine for the one pattern of the
+   protocol, in Monolith's session crate.** It implements the Noise
+   processing rules (CipherState, SymmetricState, the tokens of
+   `PROTOCOL.md` section 9.1) for
+   `Noise_hybridXK_25519+MLKEM1024_ChaChaPoly_SHA256` and nothing else:
+   no pattern parser, no other primitive, no negotiation. It defines no
+   primitive and no combiner. It is checked in CI against recorded
+   vectors written by `clatter` (the hybrid XK) and by `snow` (the
+   classical XK with the same symmetric state), as the lab already does
+   (`tests/clatter_vectors.rs`, `tests/engine.rs`). A separate tool writes
+   the vectors, as the lab's `xcheck` does, so that neither library is a
+   dependency of the product.
 2. **Primitives: RustCrypto**, at releases with the `ctutils` hardening:
    `ml-kem` 0.3.4 or later, `ml-dsa` 0.1.2 or later; `x25519-dalek` and
    `ed25519-dalek` 3.0, `curve25519-dalek` 5.1 or later; `chacha20poly1305`,
-   `sha2`, `hmac` as in version 1.
+   `sha2`, `hmac` as in the classical baseline.
 3. **Composite signature: in Monolith's identity crate,** a direct
    transcription of RFC 10073's Sign and Verify with the label of
    `PROTOCOL.md` section 2.2, with self-made known-answer vectors, since no
    external vectors exist for the pair.
-4. **Minimum Rust version: 1.87** for version 2: the lowest that takes the
-   constant-time fixes of the primitives. Not higher without a dependency
-   that needs it.
-5. **`snow` stays for version 1 only.** Version 1 keeps 1.85.1 and its
-   documented exception for RUSTSEC-2026-0626 for as long as it is
-   maintained.
+4. **Minimum Rust version of the workspace: 1.87**, from the stage that
+   brings in the hybrid layer (`docs/hybrid/IMPLEMENTATION_PLAN.md`,
+   Stage 2): the lowest that takes the constant-time fixes of the
+   primitives. Not higher without a dependency that needs it.
+5. **`snow` leaves the product** with the classical session layer, and
+   with it the exception for RUSTSEC-2026-0626 in `deny.toml` and
+   `.cargo/audit.toml`. The classical baseline keeps them at its commit;
+   it is not maintained (ADR 0016).
 
 ## Consequences
 
@@ -98,16 +106,16 @@ RustSec advisory-db, Debian ftp-master and Launchpad were read directly):
   under its audit, using it instead of the engine is the better choice.
 - **Distribution.** The minimum version does not affect the archives
   Monolith ships: they are built with the pinned toolchain
-  (`rust-toolchain.toml`) on Debian 12 for the glibc baseline. Users of
-  Tails and Whonix run those archives. Building from source on Debian 13
-  needs trixie-backports, `rustc-web` or rustup; on Debian 12, rustup or
-  `rustc-web` 1.96.0 from its security updates; on Ubuntu 24.04,
-  `rustc-1.91` or later. The documentation of building from source says
-  so.
+  (`rust-toolchain.toml`, 1.95.0) on Debian 12 for the glibc baseline.
+  Users of Tails and Whonix run those archives. Building from source on
+  Debian 13 needs trixie-backports, `rustc-web` or rustup; on Debian 12,
+  rustup or `rustc-web` 1.96.0 from its security updates; on Ubuntu
+  24.04, `rustc-1.91` or later. The documentation of building from source
+  says so.
 - **Dependencies.** `ml-dsa` brings `ctutils`, `module-lattice`,
   `hybrid-array`, `sha3` 0.12 and `shake`; `ml-kem` brings `kem`. They go
   through `cargo deny` and `cargo audit` like every crate, and
-  `DEPENDENCIES.md` records them.
+  `DEPENDENCIES.md` records them. `snow` and its own dependencies leave.
 - **Ed448 is not used** while no stable, reviewed implementation exists.
 
 ## Alternatives considered
@@ -126,3 +134,6 @@ RustSec advisory-db, Debian ftp-master and Launchpad were read directly):
   keys on every handshake.
 - `fips204` 0.5 (1.85): unaudited, one maintainer, little use; no
   advantage over RustCrypto that would justify a second lineage.
+- Keeping `snow` for a classical version beside the hybrid one (the
+  earlier decision 5): void since ADR 0016, because no classical version
+  is released.

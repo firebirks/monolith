@@ -1,8 +1,14 @@
 # ADR 0002: Session protocol
 
-Status: decided. The session layer is Noise XK with a transport key that
-the identity certifies in the contact card, run through `snow` with a
-crypto resolver of Monolith's own over the current RustCrypto and dalek
+Status: superseded by ADR 0016 (2026-12-05) for Monolith Protocol v1,
+whose handshake is the hybrid XK of `docs/hybrid/PROTOCOL.md`; the rules
+F1 to F5 are carried over. This record stays as the decision of the
+classical baseline, which the product crates implement until the hybrid
+protocol lands.
+
+Before that: decided. The session layer is Noise XK with a transport key
+that the identity certifies in the contact card, run through `snow` with
+a crypto resolver of Monolith's own over the current RustCrypto and dalek
 crates.
 Date: 2026-10-01. Amended 2026-10-02 by the credential binding review:
 rules F2 and F4 and the change of transport key (`DESIGN_QUESTIONS.md`

@@ -1,12 +1,13 @@
-# Version 2 (candidate): the lifecycle of an identity
+# Monolith Protocol v1: the lifecycle of an identity (hybrid design)
 
-Status: design candidate, 2026-12-05. Semantics only: nothing of it is to
-be implemented before these rules are reviewed (`MIGRATION_PLAN.md`).
+Status: design, 2026-12-05. Semantics only: nothing of it is to be
+implemented before these rules are reviewed (`IMPLEMENTATION_PLAN.md`).
 Labels as in `SECURITY.md`.
 
-In version 1 the identity is a key that cannot be rotated, revoked or
-recovered (`CRYPTOGRAPHY.md` section 5.5). Version 2 separates the
-identity from the keys that speak for it, following the pre-rotation of
+In the classical baseline, the unreleased design this protocol replaces
+(ADR 0016), the identity is a key that cannot be rotated, revoked or
+recovered (`docs/CRYPTOGRAPHY.md` section 5.5). Monolith Protocol v1
+separates the identity from the keys that speak for it, following the pre-rotation of
 KERI (Key Event Receipt Infrastructure), without its witnesses: Monolith
 has no servers, and contacts learn an identity's state only from the
 identity itself, in their sessions.
@@ -39,11 +40,12 @@ For each remote identity, a contact holds (durably, S31, in the vault):
 
 - the digests of every event it has accepted, and the current keys and
   next commitment;
-- the credential in force and the F4 state of version 1 (active,
-  authorized successor, pending successor, retired);
+- the credential in force and its F4 state, carried over from the
+  classical baseline (active, authorized successor, pending successor,
+  retired);
 - a conflict mark.
 
-Rules (`PROTOCOL.md` section 4.3; tested in `tests/v2.rs`):
+Rules (`PROTOCOL.md` section 4.3; tested in `tests/hybrid.rs`):
 
 - **First seen.** The first valid log seen is kept.
 - **Extension.** A valid log that agrees with every held event and is
@@ -81,17 +83,19 @@ events limits how many rotations an identity has (section 7).
   exposed on the device.
 - After a family weakens: while one family holds, the composite keeps
   every signature valid, and a rotation moves the identity to fresh keys
-  of both families. Moving to another suite needs a later version (an
-  event layout per suite); the commitment already covers the suite byte.
+  of both families. Moving to another suite needs a later protocol
+  version (an event layout per suite); the commitment already covers the
+  suite byte.
 
 ## 4. Revocation
 
 - **Of the identity.** Abandonment: a rotation, signed by the next keys,
   that commits to nothing. Contacts end the relationship. A thief of the
   current keys cannot do it (fraudulent revocation needs the next keys).
-- **Of a transport credential.** As in version 1: a newer credential
-  retires the old key at each contact that promotes the successor (F4); a
-  rotation of the key state withdraws every session under the old state.
+- **Of a transport credential.** As in the classical baseline: a newer
+  credential retires the old key at each contact that promotes the
+  successor (F4); a rotation of the key state withdraws every session
+  under the old state.
 - **Voluntary revocation and recovery after compromise are different
   acts.** Revocation ends an identity whose owner holds its next keys.
   Recovery (section 5) keeps the identity, and is possible only when the
@@ -101,7 +105,7 @@ events limits how many rotations an identity has (section 7).
 
 | What the adversary holds | What it can do | What the owner can do |
 | --- | --- | --- |
-| the transport keys | answer in the identity's name to contacts that dial it (as in version 1) | issue a new credential (rotation of transport keys, F4) |
+| the transport keys | answer in the identity's name to contacts that dial it (as in the classical baseline) | issue a new credential (rotation of transport keys, F4) |
 | the current authority keys | issue credentials, with keys of its own, until contacts see a rotation; the F4 rule keeps a new transport key pending at contacts that hold the active one, until their user confirms it | rotate with the next keys; afterwards credentials of the superseded state are refused |
 | the current and the next keys (the whole device, if the next keys live there) | rotate first; contacts that see its rotation first follow it | nothing within the identity: duplicity at contacts that saw the owner's rotation first, and a new identity, verified out of band |
 | one cryptographic family (algorithmic) | nothing alone: every signature is composite | rotate to fresh keys at leisure |
@@ -123,7 +127,7 @@ Where the next keys are kept decides recovery:
 
 A recovery key that can rotate besides the next keys (1 of 2) does not
 help: a thief who holds the device's next keys rotates first, and KERI's
-rule that a rotation never supersedes a rotation, which version 2 keeps,
+rule that a rotation never supersedes a rotation, which this protocol keeps,
 leaves the recovery key nothing to undo. A threshold of 2 of 2 is the kit
 under another name.
 
@@ -136,7 +140,7 @@ the owner rotated, it is behind:
   event and no credential until it has learned the head of its own log
   from at least one contact (in an EndpointUpdate), or the user has stated
   that no rotation happened since the backup. It never signs an event at a
-  sequence number it has seen signed (V2-5; T:
+  sequence number it has seen signed (H5; T:
   `a_device_restored_from_a_backup_cannot_rotate_without_conflict`, which
   shows the conflict this rule avoids).
 - **One rotation behind:** the backup's next keys are the current keys of

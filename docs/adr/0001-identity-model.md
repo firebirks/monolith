@@ -1,6 +1,10 @@
 # ADR 0001: Identity model
 
-Status: accepted for Phase 1
+Status: accepted for Phase 1. Superseded in decisions 1 to 4 and 6 by ADR
+0016 (2026-12-05): in Monolith Protocol v1 the identity is the digest of
+a key event log with composite authority keys. This record stays as the
+decision of the classical baseline, which the product crates implement
+until the hybrid protocol lands.
 Date: 2026-10-01
 
 ## Context

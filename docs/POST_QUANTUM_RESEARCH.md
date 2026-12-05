@@ -5,6 +5,13 @@ in this document is adopted. The production protocol, the beta candidate
 and every crate of the product are unchanged. The decisions this research
 leaves open are listed in `DESIGN_QUESTIONS.md` section 17.
 
+Note (2026-12-05): this document is kept as written. In it, "version 1"
+is the classical baseline and "version 2" a hybrid successor. Since ADR
+0016 the hybrid protocol designed from this research is Monolith Protocol
+v1 (`docs/hybrid/`), and the classical baseline is not released. Files of
+`research/pq-lab` named here may since have been renamed
+(`research/pq-lab/README.md`).
+
 The goal is not to drop elliptic curves. It is that the security of
 Monolith should not rest on elliptic curves alone. Monolith is not
 post-quantum secure today, and nothing here makes it so; this document
