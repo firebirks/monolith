@@ -3644,3 +3644,90 @@ PQ-12 Tor (section 8). When to move the recommended Tor version and what
     `monolith doctor` says once Tor ships transitional or post-quantum
     circuit handshakes; how the documents state that anonymity,
     unlinkability, availability and presence stay on Tor's curves.
+
+### 17.2 Orientations of 2026-12-05 and the design of version 2
+
+On 2026-12-05 the owner chose a fully hybrid version 2, without an
+intermediate step that protects only recorded traffic, and gave an
+orientation for each question. The design that followed is on the branch
+`design/protocol-v2` (`docs/v2/`, ADR 0015, `research/pq-lab`). Below,
+for each question: the owner's orientation, what the design found, and
+the status. "Decided" is the owner's; "proposed" is the design's and
+waits for the owner; "open" is unsettled.
+
+PQ-1 Decided by the owner: a fully hybrid protocol, no intermediate
+    migration. The version 1 beta candidate is not touched by it.
+
+PQ-2 Decided by the owner: an independent cryptographic review before
+    version 2 is called fit for sensitive communication. Its scope is
+    `docs/v2/SECURITY.md` section 11; the migration plan puts it on the
+    critical path (phases V2-1 and V2-5). Open: who reviews.
+
+PQ-3 Oriented to ML-KEM-1024; proposed. Objection recorded: no standard
+    pairs X25519 with ML-KEM-1024 (the IETF composite KEM pairs it with
+    P-384, P-521 and X448; X-Wing is ML-KEM-768 only), so the pairing
+    rests on the Noise chaining key alone, as any Noise hybrid does. Cost
+    measured: about 1.6 KB per message that carries a key or ciphertext.
+
+PQ-4 Oriented to ML-DSA-87; proposed with an objection. RFC 10073 has no
+    ML-DSA-87 + Ed25519 composite (ML-DSA-87 is paired with Ed448, P-384,
+    brainpoolP384r1, P-521 and RSA). The design uses the RFC's
+    construction with a label of Monolith's own for the pair. Alternatives:
+    ML-DSA-65 + Ed25519 (registered, smaller, category 3), or ML-DSA-87 +
+    Ed448 (registered, but Ed448 exists in Rust only as unaudited
+    pre-releases). Open: which of the three.
+
+PQ-5 Oriented to a compact card on commitments; proposed: 145 bytes (161
+    with an invitation), QR version 9 or 10 at M, no signature. A
+    classical signature on the card was examined and not kept: it would
+    check one family, add 96 bytes and catch nothing that the check bytes
+    and the bundle do not (`docs/v2/PROTOCOL.md` section 6.2).
+
+PQ-6 Oriented to fetching the full keys on the same onion stream; proposed:
+    a 48-byte request that only a holder of the card can make, answered
+    with the bundle sealed under a key of the card, the request and a
+    fresh salt, checked against the card before anything is stored. The
+    alternative that saves the round trip, a hybrid XXpsk0 first contact,
+    measured the same in the compromise matrix; it is a second pattern.
+    Open: which, and whether message 3 carries the initiator's bundle
+    always or only when needed.
+
+PQ-7 Oriented to the four-message hybrid XK; proposed, with the token
+    semantics of PQNoise as `clatter` 2.3.0 implements them (byte for
+    byte, measured). The responder now admits the initiator only after the
+    initiator's first transport frame (key confirmation of its ML-KEM
+    key).
+
+PQ-8 Decided by the owner: one suite, no negotiation, no fallback to the
+    classical protocol, version 1 and version 2 separate, no compatibility
+    with the identities of the beta candidate. Applied throughout.
+
+PQ-9 Oriented to studying rotation, revocation and recovery without
+    authorities; proposed: a key event log with pre-rotation in the manner
+    of KERI, without witnesses (`docs/v2/IDENTITY_LIFECYCLE.md`). Open:
+    whether the optional offline recovery kit is offered, and how an
+    identity continues after the bound of 16 events.
+
+PQ-10 Oriented to mature, verifiable libraries with the least proprietary
+    surface; proposed with an objection (ADR 0015): a dedicated engine for
+    the one pattern, checked against `clatter` and `snow` vectors, because
+    no option is mature and `clatter` 2.3.0 cannot share a dependency graph
+    with the `ml-kem` that has the constant-time fixes. Reopen if a
+    `clatter` 3 release, or a `snow` with ML-KEM, gets an audit.
+
+PQ-11 Oriented to Rust 1.87 as a candidate; proposed: 1.87 for version 2,
+    the lowest that takes the `ctutils` constant-time fixes of the
+    primitives. The shipped archives are unaffected (pinned toolchain);
+    building from source on Debian 13 needs trixie-backports, `rustc-web`
+    or rustup (ADR 0015).
+
+PQ-12 Oriented to treating Tor as a separate layer; applied: version 2
+    claims nothing about anonymity, unlinkability, availability or
+    presence, which stay on Tor's curves (`docs/v2/SECURITY.md` section 8).
+
+New questions raised by the design:
+
+PQ-13 The bound of 16 events in a log, and what follows it.
+
+PQ-14 Installing ProVerif on the development machine to run the model of
+    the handshake (`research/pq-lab/formal/`); it was written and not run.

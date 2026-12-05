@@ -71,8 +71,8 @@ Properties:
 - **Hp**: the initiator's identity hidden from a passive recorder.
 - **Ha**: the initiator's identity hidden from an active adversary posing
   as the responder.
-- **Ar**: the responder authenticated to the initiator.
-- **Ai**: the initiator authenticated to the responder.
+- **AuR**: the responder authenticated to the initiator.
+- **AuI**: the initiator authenticated to the responder.
 - **F**: no forgery of credentials or key events.
 - **Ro**: only the pre-rotated keys can rotate the identity.
 - **Fs**: sessions recorded before a later theft of long-term keys stay
@@ -80,7 +80,7 @@ Properties:
 - **An**: anonymity and unlinkability (who talks to whom, when).
 - **Av**: availability.
 
-| Scenario | C | Hp | Ha | Ar | Ai | F | Ro | Fs | An | Av |
+| Scenario | C | Hp | Ha | AuR | AuI | F | Ro | Fs | An | Av |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | nothing broken | holds L | holds L | holds L | holds L | holds L | holds L | holds T | holds L | Tor | Tor |
 | X25519 | holds L | holds L | holds L | holds L | holds L | holds L | holds T | holds L | lost A | Tor |
@@ -219,7 +219,7 @@ numbers this analysis quotes.
 
 ## 8. Tor
 
-- Monolith's guarantees in the table of section 3 (C, Hp, Ha, Ar, Ai, F,
+- Monolith's guarantees in the table of section 3 (C, Hp, Ha, AuR, AuI, F,
   Ro, Fs) do not depend on Tor's cryptography.
 - An and Av are Tor's. With Tor's curves broken, an adversary links
   circuits, onion addresses and timing; with Ed25519 broken it can

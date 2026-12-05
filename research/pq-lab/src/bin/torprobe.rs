@@ -24,15 +24,15 @@ use std::net::{TcpListener, TcpStream};
 use std::time::Instant;
 
 use pq_lab::card::{CardKind, Identity, LabCard, TransportCard, TransportKeys};
-use pq_lab::noise::{Handshake, Keys, Role};
-use pq_lab::prims::{DhKeypair, KemKeypair, SigAlg, SigKeypair};
-use pq_lab::scenario::{self, Construction, Party};
 use pq_lab::noise::Protocol;
+use pq_lab::noise::{Handshake, Keys, Role};
 use pq_lab::patterns::{V2_HYBRID_XK, V2_HYBRID_XX_PSK0};
 use pq_lab::prims::KemAlg;
+use pq_lab::prims::{DhKeypair, KemKeypair, SigAlg, SigKeypair};
+use pq_lab::scenario::{self, Construction, Party};
 use pq_lab::v2::{
-    answer_fetch, fetch_request, open_fetch, transport_commitment, Bundle, Card, Controller, Credential, TransportPair,
-    FETCH_REQUEST_LEN, SUITE,
+    Bundle, Card, Controller, Credential, FETCH_REQUEST_LEN, SUITE, TransportPair, answer_fetch,
+    fetch_request, open_fetch, transport_commitment,
 };
 use sha2::{Digest, Sha256};
 
@@ -269,13 +269,23 @@ impl V2Responder {
         let ctl = Controller::incept();
         let transport = TransportPair::generate();
         let credential = Credential::issue(&ctl, &transport, 1, pq_lab::prims::random());
-        let bundle = Bundle { kel: ctl.kel.clone(), credential: credential.clone() };
-        Self { transport, credential, bundle }
+        let bundle = Bundle {
+            kel: ctl.kel.clone(),
+            credential: credential.clone(),
+        };
+        Self {
+            transport,
+            credential,
+            bundle,
+        }
     }
 }
 
 fn v2_protocol(pattern: pq_lab::noise::Pattern) -> Protocol {
-    Protocol { pattern, kem: Some(KemAlg::MlKem1024) }
+    Protocol {
+        pattern,
+        kem: Some(KemAlg::MlKem1024),
+    }
 }
 
 fn v2_prologue(card: &Card) -> Vec<u8> {
@@ -286,7 +296,12 @@ fn v2_prologue(card: &Card) -> Vec<u8> {
 }
 
 fn v2_psk(card: &Card) -> [u8; 32] {
-    Sha256::new().chain_update(b"MONOLITH-V2-CARD-PSK").chain_update(card.identity).chain_update(card.transport).finalize().into()
+    Sha256::new()
+        .chain_update(b"MONOLITH-V2-CARD-PSK")
+        .chain_update(card.identity)
+        .chain_update(card.transport)
+        .finalize()
+        .into()
 }
 
 /// The responder of the version 2 flows. A request that does not verify
@@ -298,10 +313,16 @@ fn v2_serve(s: &mut TcpStream, mode: u8, v2: &V2Responder) {
         if request.len() != FETCH_REQUEST_LEN {
             return;
         }
-        let Some(answer) = answer_fetch(&request, &[(&v2.credential, &v2.bundle)]) else { return };
+        let Some(answer) = answer_fetch(&request, &[(&v2.credential, &v2.bundle)]) else {
+            return;
+        };
         send(s, &answer);
     }
-    let pattern = if mode == V2_XX_FIRST { V2_HYBRID_XX_PSK0 } else { V2_HYBRID_XK };
+    let pattern = if mode == V2_XX_FIRST {
+        V2_HYBRID_XX_PSK0
+    } else {
+        V2_HYBRID_XK
+    };
     let keys = Keys {
         s: Some(v2.transport.dh.clone()),
         spq: Some(v2.transport.kem.clone()),
@@ -309,7 +330,13 @@ fn v2_serve(s: &mut TcpStream, mode: u8, v2: &V2Responder) {
         rspq: None,
         psk: Some(v2_psk(&card)),
     };
-    let mut r = Handshake::new(Role::Responder, v2_protocol(pattern), &v2_prologue(&card), keys).unwrap();
+    let mut r = Handshake::new(
+        Role::Responder,
+        v2_protocol(pattern),
+        &v2_prologue(&card),
+        keys,
+    )
+    .unwrap();
     for i in 0..4 {
         if i % 2 == 0 {
             let Some(m) = try_recv(s) else { return };
@@ -319,16 +346,28 @@ fn v2_serve(s: &mut TcpStream, mode: u8, v2: &V2Responder) {
                 // its own credential and the keys the handshake proved.
                 let b = Bundle::decode(&payload).unwrap();
                 let (_, c) = b.verify_against(&Card::of(&b.credential, None)).unwrap();
-                assert_eq!(transport_commitment(&c.dh, &c.kem), transport_commitment(&r.remote_static().unwrap(), r.remote_static_pq().unwrap()));
+                assert_eq!(
+                    transport_commitment(&c.dh, &c.kem),
+                    transport_commitment(
+                        &r.remote_static().unwrap(),
+                        r.remote_static_pq().unwrap()
+                    )
+                );
             }
         } else {
-            let payload = if i == 1 && mode == V2_XX_FIRST { v2.bundle.encode() } else { Vec::new() };
+            let payload = if i == 1 && mode == V2_XX_FIRST {
+                v2.bundle.encode()
+            } else {
+                Vec::new()
+            };
             send(s, &r.write(&payload).unwrap());
         }
     }
     let mut t = r.into_transport().unwrap();
     let Some(frame) = try_recv(s) else { return };
-    let Ok(ping) = t.recv.decrypt_with_ad(&[], &frame) else { return };
+    let Ok(ping) = t.recv.decrypt_with_ad(&[], &frame) else {
+        return;
+    };
     send(s, &t.send.encrypt_with_ad(&[], &ping));
 }
 
@@ -338,7 +377,11 @@ fn dial_v2(socks: &str, host: &str, port: u16, rounds: usize) {
     let ctl = Controller::incept();
     let own = TransportPair::generate();
     let own_cred = Credential::issue(&ctl, &own, 1, pq_lab::prims::random());
-    let own_bundle = Bundle { kel: ctl.kel.clone(), credential: own_cred.clone() }.encode();
+    let own_bundle = Bundle {
+        kel: ctl.kel.clone(),
+        credential: own_cred.clone(),
+    }
+    .encode();
     let own_card = Card::of(&own_cred, None).encode();
     // One untimed fetch, so that the reconnection has the keys cached.
     let cached = {
@@ -350,9 +393,18 @@ fn dial_v2(socks: &str, host: &str, port: u16, rounds: usize) {
     };
     println!("construction,round,connect_ms,handshake_ms,confirmed_ms,handshake_bytes");
     for (mode, label) in [
-        (V2_FIRST, "v2 first contact: fetch, then hybridXK with the initiator's bundle"),
-        (V2_RECONNECT, "v2 reconnection: hybridXK, keys cached, compact card"),
-        (V2_XX_FIRST, "v2 first contact without fetch: hybridXXpsk0 with both bundles"),
+        (
+            V2_FIRST,
+            "v2 first contact: fetch, then hybridXK with the initiator's bundle",
+        ),
+        (
+            V2_RECONNECT,
+            "v2 reconnection: hybridXK, keys cached, compact card",
+        ),
+        (
+            V2_XX_FIRST,
+            "v2 first contact without fetch: hybridXXpsk0 with both bundles",
+        ),
     ] {
         for round in 0..rounds {
             let t0 = Instant::now();
@@ -372,13 +424,37 @@ fn dial_v2(socks: &str, host: &str, port: u16, rounds: usize) {
             let (pattern, rs, rspq) = if mode == V2_XX_FIRST {
                 (V2_HYBRID_XX_PSK0, None, None)
             } else {
-                (V2_HYBRID_XK, Some(responder.dh), Some(responder.kem.clone()))
+                (
+                    V2_HYBRID_XK,
+                    Some(responder.dh),
+                    Some(responder.kem.clone()),
+                )
             };
-            let keys = Keys { s: Some(own.dh.clone()), spq: Some(own.kem.clone()), rs, rspq, psk: Some(v2_psk(&card)) };
-            let mut i = Handshake::new(Role::Initiator, v2_protocol(pattern), &v2_prologue(&card), keys).unwrap();
+            let keys = Keys {
+                s: Some(own.dh.clone()),
+                spq: Some(own.kem.clone()),
+                rs,
+                rspq,
+                psk: Some(v2_psk(&card)),
+            };
+            let mut i = Handshake::new(
+                Role::Initiator,
+                v2_protocol(pattern),
+                &v2_prologue(&card),
+                keys,
+            )
+            .unwrap();
             for m in 0..4 {
                 if m % 2 == 0 {
-                    let payload = if m == 2 { if mode == V2_RECONNECT { own_card.clone() } else { own_bundle.clone() } } else { Vec::new() };
+                    let payload = if m == 2 {
+                        if mode == V2_RECONNECT {
+                            own_card.clone()
+                        } else {
+                            own_bundle.clone()
+                        }
+                    } else {
+                        Vec::new()
+                    };
                     let msg = i.write(&payload).unwrap();
                     bytes += msg.len();
                     send(&mut s, &msg);
@@ -389,10 +465,16 @@ fn dial_v2(socks: &str, host: &str, port: u16, rounds: usize) {
                     if m == 1 && mode == V2_XX_FIRST {
                         // The responder's bundle, checked against the card and
                         // against the static keys the handshake carried.
-                        let (_, c) = Bundle::decode(&payload).unwrap().verify_against(&card).unwrap();
+                        let (_, c) = Bundle::decode(&payload)
+                            .unwrap()
+                            .verify_against(&card)
+                            .unwrap();
                         assert_eq!(
                             transport_commitment(&c.dh, &c.kem),
-                            transport_commitment(&i.remote_static().unwrap(), i.remote_static_pq().unwrap())
+                            transport_commitment(
+                                &i.remote_static().unwrap(),
+                                i.remote_static_pq().unwrap()
+                            )
                         );
                     }
                 }
@@ -422,7 +504,14 @@ fn main() {
             args[4].parse().unwrap(),
             args[5].parse().unwrap(),
         ),
-        Some("dial-v2") => dial_v2(&args[2], &args[3], args[4].parse().unwrap(), args[5].parse().unwrap()),
-        _ => eprintln!("usage: torprobe serve <addr> | dial | dial-v2 <socks|direct> <host> <port> <rounds>"),
+        Some("dial-v2") => dial_v2(
+            &args[2],
+            &args[3],
+            args[4].parse().unwrap(),
+            args[5].parse().unwrap(),
+        ),
+        _ => eprintln!(
+            "usage: torprobe serve <addr> | dial | dial-v2 <socks|direct> <host> <port> <rounds>"
+        ),
     }
 }

@@ -66,11 +66,18 @@ fn peer(rotations: usize) -> Peer {
     }
     let transport = TransportPair::generate();
     let credential = Credential::issue(&ctl, &transport, 1, random());
-    Peer { ctl, transport, credential }
+    Peer {
+        ctl,
+        transport,
+        credential,
+    }
 }
 
 fn protocol() -> Protocol {
-    Protocol { pattern: V2_HYBRID_XK, kem: Some(KemAlg::MlKem1024) }
+    Protocol {
+        pattern: V2_HYBRID_XK,
+        kem: Some(KemAlg::MlKem1024),
+    }
 }
 
 fn prologue(r: &Peer) -> Vec<u8> {
@@ -90,14 +97,24 @@ fn handshake(i: &Peer, r: &Peer, payload: &[u8], verify: Option<&Bundle>) -> Vec
         rspq: Some(r.transport.kem.public.clone()),
         psk: None,
     };
-    let keys_r = Keys { s: Some(r.transport.dh.clone()), spq: Some(r.transport.kem.clone()), rs: None, rspq: None, psk: None };
+    let keys_r = Keys {
+        s: Some(r.transport.dh.clone()),
+        spq: Some(r.transport.kem.clone()),
+        rs: None,
+        rspq: None,
+        psk: None,
+    };
     let pro = prologue(r);
     let mut a = Handshake::new(Role::Initiator, protocol(), &pro, keys_i).unwrap();
     let mut b = Handshake::new(Role::Responder, protocol(), &pro, keys_r).unwrap();
     let mut sizes = Vec::new();
     for index in 0..4 {
         let p: &[u8] = if index == 2 { payload } else { b"" };
-        let (from, to) = if index % 2 == 0 { (&mut a, &mut b) } else { (&mut b, &mut a) };
+        let (from, to) = if index % 2 == 0 {
+            (&mut a, &mut b)
+        } else {
+            (&mut b, &mut a)
+        };
         let m = from.write(p).unwrap();
         let got = to.read(&m).unwrap();
         if index == 2 {
@@ -127,7 +144,10 @@ fn main() {
     println!("## Sizes (bytes)\n");
     println!("| Item | Bytes | Text chars | QR version L / M / Q |");
     println!("| --- | ---: | ---: | --- |");
-    for (name, cap) in [("card, no capability", None), ("card with a capability", Some([7u8; 16]))] {
+    for (name, cap) in [
+        ("card, no capability", None),
+        ("card with a capability", Some([7u8; 16])),
+    ] {
         let bytes = Card::of(&r.credential, cap).encode();
         let text = text_form(&bytes);
         let v = |l| qr_version(text.as_bytes(), l).map_or("none".into(), |v| v.to_string());
@@ -144,27 +164,49 @@ fn main() {
     println!("| credential | {CREDENTIAL_LEN} | | |");
     for n in [1usize, 2, 4, 8, MAX_KEL_EVENTS] {
         let p = peer(n - 1);
-        let b = Bundle { kel: p.ctl.kel.clone(), credential: p.credential.clone() }.encode();
+        let b = Bundle {
+            kel: p.ctl.kel.clone(),
+            credential: p.credential.clone(),
+        }
+        .encode();
         println!("| bundle, {n} event(s) | {} | | |", b.len());
     }
     println!("| fetch request | {FETCH_REQUEST_LEN} | | |");
-    println!("| fetch answer, 1 event | {} | | |", 16 + Bundle { kel: r.ctl.kel.clone(), credential: r.credential.clone() }.encode().len() + 16);
+    println!(
+        "| fetch answer, 1 event | {} | | |",
+        16 + Bundle {
+            kel: r.ctl.kel.clone(),
+            credential: r.credential.clone()
+        }
+        .encode()
+        .len()
+            + 16
+    );
     println!();
 
     // ---------------------------------------------------------------- handshakes
-    let bundle_i = Bundle { kel: i.ctl.kel.clone(), credential: i.credential.clone() };
+    let bundle_i = Bundle {
+        kel: i.ctl.kel.clone(),
+        credential: i.credential.clone(),
+    };
     let full = bundle_i.encode();
     let compact = Card::of(&i.credential, None).encode();
     println!("## Handshake messages (hybrid XK, ML-KEM-1024)\n");
     println!("| Message 3 carries | Messages (bytes) | Total | Cells of 498 |");
     println!("| --- | --- | ---: | ---: |");
-    for (name, payload) in [("the initiator's whole bundle (1 event)", &full), ("the initiator's compact card only", &compact)] {
+    for (name, payload) in [
+        ("the initiator's whole bundle (1 event)", &full),
+        ("the initiator's compact card only", &compact),
+    ] {
         let s = handshake(&i, &r, payload, None);
         let total: usize = s.iter().sum();
         let cells: usize = s.iter().map(|x| x.div_ceil(498)).sum();
         println!(
             "| {name} | {} | {total} | {cells} |",
-            s.iter().map(ToString::to_string).collect::<Vec<_>>().join(" / ")
+            s.iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(" / ")
         );
     }
     println!();
@@ -175,21 +217,57 @@ fn main() {
     println!("| Operation | us |");
     println!("| --- | ---: |");
     let card_r = Card::of(&r.credential, None);
-    let bundle_r = Bundle { kel: r.ctl.kel.clone(), credential: r.credential.clone() };
+    let bundle_r = Bundle {
+        kel: r.ctl.kel.clone(),
+        credential: r.credential.clone(),
+    };
     let request = fetch_request(&card_r);
     let answer = answer_fetch(&request, &[(&r.credential, &bundle_r)]).unwrap();
-    println!("| make a fetch request | {:.0} |", median_us(N, || { black_box(fetch_request(&card_r)); }));
-    println!("| answer a valid fetch request (seal the bundle) | {:.0} |", median_us(N, || { black_box(answer_fetch(&request, &[(&r.credential, &bundle_r)])); }));
+    println!(
+        "| make a fetch request | {:.0} |",
+        median_us(N, || {
+            black_box(fetch_request(&card_r));
+        })
+    );
+    println!(
+        "| answer a valid fetch request (seal the bundle) | {:.0} |",
+        median_us(N, || {
+            black_box(answer_fetch(&request, &[(&r.credential, &bundle_r)]));
+        })
+    );
     let junk: [u8; 48] = random();
-    println!("| refuse an invalid fetch request (two credentials served) | {:.1} |", median_us(N, || { black_box(answer_fetch(&junk, &[(&r.credential, &bundle_r), (&r.credential, &bundle_r)])); }));
-    println!("| open and verify a fetched bundle, 1 event | {:.0} |", median_us(N, || { black_box(open_fetch(&card_r, &request, &answer).unwrap()); }));
+    println!(
+        "| refuse an invalid fetch request (two credentials served) | {:.1} |",
+        median_us(N, || {
+            black_box(answer_fetch(
+                &junk,
+                &[(&r.credential, &bundle_r), (&r.credential, &bundle_r)],
+            ));
+        })
+    );
+    println!(
+        "| open and verify a fetched bundle, 1 event | {:.0} |",
+        median_us(N, || {
+            black_box(open_fetch(&card_r, &request, &answer).unwrap());
+        })
+    );
     let p16 = peer(MAX_KEL_EVENTS - 1);
-    let b16 = Bundle { kel: p16.ctl.kel.clone(), credential: p16.credential.clone() };
+    let b16 = Bundle {
+        kel: p16.ctl.kel.clone(),
+        credential: p16.credential.clone(),
+    };
     let c16 = Card::of(&p16.credential, None);
-    println!("| verify a bundle of {MAX_KEL_EVENTS} events | {:.0} |", median_us(51, || { black_box(b16.verify_against(&c16).unwrap()); }));
+    println!(
+        "| verify a bundle of {MAX_KEL_EVENTS} events | {:.0} |",
+        median_us(51, || {
+            black_box(b16.verify_against(&c16).unwrap());
+        })
+    );
     println!(
         "| reconnection: whole handshake, both sides, compact card in message 3 | {:.0} |",
-        median_us(N, || { black_box(handshake(&i, &r, &compact, None)); })
+        median_us(N, || {
+            black_box(handshake(&i, &r, &compact, None));
+        })
     );
     println!(
         "| first contact: fetch answer opened and verified, then the handshake with the initiator's bundle verified | {:.0} |",
@@ -199,13 +277,25 @@ fn main() {
         })
     );
     // What a peer without the card makes the responder spend on message 1.
-    let keys_r = || Keys { s: Some(r.transport.dh.clone()), spq: Some(r.transport.kem.clone()), rs: None, rspq: None, psk: None };
+    let keys_r = || Keys {
+        s: Some(r.transport.dh.clone()),
+        spq: Some(r.transport.kem.clone()),
+        rs: None,
+        rspq: None,
+        psk: None,
+    };
     let pro = prologue(&r);
     let mut good_i = Handshake::new(
         Role::Initiator,
         protocol(),
         &pro,
-        Keys { s: Some(i.transport.dh.clone()), spq: Some(i.transport.kem.clone()), rs: Some(r.transport.dh.public), rspq: Some(r.transport.kem.public.clone()), psk: None },
+        Keys {
+            s: Some(i.transport.dh.clone()),
+            spq: Some(i.transport.kem.clone()),
+            rs: Some(r.transport.dh.public),
+            rspq: Some(r.transport.kem.public.clone()),
+            psk: None,
+        },
     )
     .unwrap();
     let good_m1 = good_i.write(b"").unwrap();
