@@ -1,8 +1,9 @@
 # ADR 0016: Monolith Protocol v1 is the hybrid protocol
 
-Status: decided by the owner, 2026-12-05. The implementation has not
-started (`docs/hybrid/IMPLEMENTATION_PLAN.md`); until it lands, the
-product crates implement the classical baseline.
+Status: decided by the owner, 2026-12-05. Stage 0 of the implementation
+plan closed the same day (ADR 0017); the implementation has not started
+(`docs/hybrid/IMPLEMENTATION_PLAN.md`), and until it lands the product
+crates implement the classical baseline.
 Date: 2026-12-05.
 
 ## Context
@@ -22,8 +23,10 @@ weaker than assumed.
 
 The research of 2026-12-04 and 2026-12-05 and the design that followed
 (`docs/hybrid/`) produced a fully hybrid protocol: X25519 + ML-KEM-1024
-in a hybrid XK handshake, Ed25519 + ML-DSA-87 composite signatures, a key
-event log with pre-rotation (PQ-1, decided by the owner). It was first
+in a hybrid XK handshake, composite signatures, a key event log with
+pre-rotation (PQ-1, decided by the owner). The composite was ML-DSA-87 +
+Ed25519 when this decision was taken, and became ML-DSA-65 + Ed25519 with
+ADR 0017. It was first
 written as a "version 2" beside version 1, with a migration plan, as if
 version 1 had been released.
 
@@ -57,7 +60,7 @@ updated where they are superseded.
 | Earlier decision | Where | Now | Why |
 | --- | --- | --- | --- |
 | A Monolith identity is an Ed25519 key; contacts pin the key; the fingerprint is a hash of the key | ADR 0001 decisions 1, 3, 6 | the identity is the digest of the inception event of a key event log; contacts pin the identity; the keys behind it change only by pre-rotation; the fingerprint is the identity, in the same display forms | an identity on one signature family cannot survive that family's weakening, and cannot be rotated or revoked |
-| The identity key signs contact cards and nothing else | ADR 0001 decision 2 | composite authority keys (Ed25519 + ML-DSA-87) sign key events and credentials; the card is unsigned and committed to by the credential | authentication must hold if either family holds |
+| The identity key signs contact cards and nothing else | ADR 0001 decision 2 | composite authority keys (ML-DSA-65 + Ed25519 since ADR 0017) sign key events and credentials; the card is unsigned and committed to by the credential | authentication must hold if either family holds |
 | An endpoint set with a count, at most one endpoint | ADR 0001 decision 4 | one typed endpoint in the credential; more endpoints or another address version need a new type or layout | the count was never above one; a type is what a new address version needs |
 | Noise XK through `snow`, with a crypto resolver of Monolith's own | ADR 0002 | `Noise_hybridXK_25519+MLKEM1024_ChaChaPoly_SHA256` through a dedicated engine (ADR 0015, proposed) | `snow` has no ML-KEM; confidentiality and authentication must hold if either key exchange family holds |
 | Post-quantum security not required | ADR 0002 ("Not required"), `CRYPTOGRAPHY.md` section 5.5, `THREAT_MODEL.md` (limits) | required of Monolith's own confidentiality and authentication; post-quantum anonymity is still not claimed, as it is Tor's | the revision of the threat model above |
@@ -109,13 +112,19 @@ machine, the resource limits other than the new ones.
 - ADRs 0001 and 0002 are superseded in the parts the table names; their
   status says so.
 - A card, a vault or a session of a classical build is never accepted by
-  a build of Monolith Protocol v1. How a profile left by a classical build
-  is told apart is open (PQ-17).
-- The product version of the first public beta must not repeat a version
-  string already given to a classical build (PQ-16).
+  a build of Monolith Protocol v1. A profile left by a classical build is
+  recognized by the header of its vault, and the user is warned; nothing
+  in it is read further, migrated, changed or deleted (PQ-17, decided,
+  ADR 0017).
+- The product version of the first public beta is 0.2.0-beta.1, a string
+  no classical build used; the protocol stays v1 (PQ-16, decided, ADR
+  0017).
+- The baseline is c9071fc, with the local tag `baseline-classical`
+  (PQ-15, decided, ADR 0017).
 - Building the first public beta takes the stages of the implementation
-  plan, including the external review (PQ-2), before Monolith is
-  described as fit for sensitive communication.
+  plan. The independent review (PQ-2) gates none of them; it is required
+  before Monolith is described as fit for sensitive communication (ADR
+  0017).
 
 ## Alternatives considered
 

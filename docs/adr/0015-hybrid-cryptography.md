@@ -1,15 +1,19 @@
 # ADR 0015: Cryptographic libraries and minimum Rust version of Monolith Protocol v1
 
-Status: proposed, for the hybrid design (`docs/hybrid/`). Not decided.
+Status: proposed, for the hybrid design (`docs/hybrid/`). Decisions 1
+(PQ-10) and 4 (PQ-11) wait for the owner, before Stage 2 of the
+implementation plan; decision 3 follows PQ-4, decided (ADR 0017).
 Date: 2026-12-05. Revised the same day by ADR 0016: written for a
 "version 2" beside version 1, it now concerns the hybrid protocol that
 replaces the classical baseline. Decisions 4 and 5 changed with it; the
-earlier text is in the history of this file (commit f3d1ffc).
+earlier text is in the history of this file (commit f3d1ffc). Revised
+again by ADR 0017: ML-DSA-65 instead of ML-DSA-87, and the composite pair
+is registered.
 
 ## Context
 
-Monolith Protocol v1 needs ML-KEM-1024, ML-DSA-87, the composite
-signature of RFC 10073 over ML-DSA-87 + Ed25519, and the hybrid XK Noise
+Monolith Protocol v1 needs ML-KEM-1024, ML-DSA-65, the composite
+signature `id-MLDSA65-Ed25519-SHA512` of RFC 10073, and the hybrid XK Noise
 pattern with the KEM tokens of PQNoise (`docs/hybrid/PROTOCOL.md`),
 beside the X25519, Ed25519 and ChaCha20-Poly1305 the classical baseline
 already uses.
@@ -46,7 +50,10 @@ RustSec advisory-db, Debian ftp-master and Launchpad were read directly):
 - **Behaviour checked in the lab** on `ml-kem` 0.3.3, `ml-dsa` 0.1.1,
   `x25519-dalek` 3.0.0, `ed25519-dalek` 3.0.0 and `chacha20poly1305`
   0.11.0: Wycheproof and CCTV vectors pass, including the FIPS 203 modulus
-  check on every invalid encapsulation key (`tests/vectors.rs`).
+  check on every invalid encapsulation key and ML-DSA-65 and ML-DSA-87
+  verification and signing from seeds (`tests/vectors.rs`); the composite
+  agrees with the test vector of RFC 10073 Appendix E for
+  `id-MLDSA65-Ed25519-SHA512` (`tests/composite.rs`).
 - **Ed448 / X448** exist in Rust only as pre-releases, unaudited.
 - **Compilers.** Debian 13 (Tails 7, Whonix 18) ships rustc 1.85.1;
   trixie-backports ships up to 1.98.1, and `rustc-web` 1.96.0 is in
@@ -74,9 +81,11 @@ RustSec advisory-db, Debian ftp-master and Launchpad were read directly):
    `ed25519-dalek` 3.0, `curve25519-dalek` 5.1 or later; `chacha20poly1305`,
    `sha2`, `hmac` as in the classical baseline.
 3. **Composite signature: in Monolith's identity crate,** a direct
-   transcription of RFC 10073's Sign and Verify with the label of
-   `PROTOCOL.md` section 2.2, with self-made known-answer vectors, since no
-   external vectors exist for the pair.
+   transcription of RFC 10073's Sign and Verify for
+   `id-MLDSA65-Ed25519-SHA512` (`PROTOCOL.md` section 2.2), checked against
+   the RFC's test vector for the pair (Appendix E) and known-answer
+   vectors of Monolith's own for its uses (the contexts `key-event` and
+   `credential`).
 4. **Minimum Rust version of the workspace: 1.87**, from the stage that
    brings in the hybrid layer (`docs/hybrid/IMPLEMENTATION_PLAN.md`,
    Stage 2): the lowest that takes the constant-time fixes of the

@@ -2,9 +2,10 @@
 
 The protocol of Monolith's first public release. Its confidentiality and
 authenticity hold if either the classical or the post-quantum family of
-primitives holds. Branch `design/hybrid-protocol`, 2026-12-05. Nothing
-here is implemented yet; the product crates still implement the classical
-baseline.
+primitives holds. Branch `design/hybrid-protocol`, 2026-12-05; Stage 0
+of the implementation plan is closed (ADR 0017). Nothing here is
+implemented yet; the product crates still implement the classical
+baseline, whose commit is tagged `baseline-classical`.
 
 ## Names
 
@@ -25,11 +26,12 @@ baseline.
 
 | Document | What it gives |
 | --- | --- |
-| `PROTOCOL.md` | the specification: suite, keys, key event log, credential, card, bundle, fetch, handshake, limits |
+| `PROTOCOL.md` | the specification: suite, keys, key event log, credential, card, log pages, fetch, handshake, limits |
 | `SECURITY.md` | the properties under each compromise, the invariants of the classical baseline in the hybrid design, formal verification, residual risks and the scope of an independent review |
-| `IDENTITY_LIFECYCLE.md` | rotation, revocation, recovery and backups, with their limits |
+| `IDENTITY_LIFECYCLE.md` | rotation, revocation, the recovery kit, recovery and backups, with their limits |
 | `IMPLEMENTATION_PLAN.md` | the stages from here to the first public beta, the regression against the classical baseline, and the measurements they rely on |
 | `../adr/0016-hybrid-protocol-v1.md` | the decision that the hybrid protocol is Monolith Protocol v1, and the earlier decisions it revises |
+| `../adr/0017-protocol-v1-stage-0-decisions.md` | the decisions that closed Stage 0: the composite pair, message 3 and 4, the recovery kit, the unbounded log, ProVerif, the baseline, the product version, the profiles of classical builds, the review |
 | `../adr/0015-hybrid-cryptography.md` | the libraries and the minimum Rust version |
 | `../DESIGN_QUESTIONS.md` section 17 | the decisions: taken, oriented, open |
 | `../POST_QUANTUM_RESEARCH.md` | the research this design starts from |

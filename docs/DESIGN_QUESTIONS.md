@@ -3570,7 +3570,7 @@ B-2 The request modes the desktop offers (decided by the owner on
     two choices that do the same for nearly everyone; and keeping the
     three labels with a longer caption, which left the question open.
 
-## 17. Post-quantum and elliptic-curve resilience (research, open)
+## 17. Post-quantum and elliptic-curve resilience
 
 After the statements of NSA and NCSC of 2026-12-02 and 2026-12-03, which
 leave open whether 256-bit elliptic curves are weaker than assumed, a
@@ -3585,6 +3585,10 @@ Names. Since 17.3 (2026-12-05) the hybrid protocol is Monolith Protocol
 v1 and the earlier design is the classical baseline (ADR 0016). 17.1 keeps
 the words of the research, in which "version 1" is the classical baseline
 and "version 2" the hybrid protocol.
+
+Status. The first paragraph describes the research as it began. Since
+17.2 the owner has decided the path and, in 17.4, every question that
+blocked the specification; the decisions are in ADRs 0016 and 0017.
 
 ### 17.1 Open questions
 
@@ -3744,6 +3748,7 @@ PQ-13 The bound of 16 events in a log, and what follows it.
 
 PQ-14 Installing ProVerif on the development machine to run the model of
     the handshake (`research/pq-lab/formal/`); it was written and not run.
+    Run on 2026-12-05 (17.4).
 
 ### 17.3 The hybrid protocol is Monolith Protocol v1 (2026-12-05)
 
@@ -3794,3 +3799,84 @@ PQ-17 Profiles left by classical builds. A build of Monolith Protocol v1
     classical one at the first read, the user is told that the profile was
     made by an unreleased build and cannot be used, and nothing in it is
     changed or deleted.
+
+### 17.4 The decisions that close Stage 0 (2026-12-05)
+
+Decided by the owner on 2026-12-05, recorded in ADR 0017, applied in
+`docs/hybrid/` and `research/pq-lab`. Stage 0 of the implementation plan
+is closed. Below, for each question: the decision, how it was applied,
+and what remains.
+
+PQ-2 Decided: no reviewer is engaged. The independent review stays
+    required before Monolith is described as fit for sensitive
+    communication, the beta included; it gates no stage of the
+    implementation. Scope: `docs/hybrid/SECURITY.md` section 11.
+
+PQ-3 ML-KEM-1024 stays, with X25519 (the owner's brief).
+
+PQ-4 Decided: ML-DSA-65 + Ed25519, `id-MLDSA65-Ed25519-SHA512` of RFC
+    10073, without a label of Monolith's own. Applied: the lab's composite
+    agrees with the RFC's test vector for the pair (Appendix E) and
+    ML-DSA-65 with Wycheproof; events are 5462 bytes, credentials 5079.
+    The difference in category with ML-KEM-1024 (3 against 5) is recorded
+    as a trade-off (`SECURITY.md` section 2).
+
+PQ-5 Not reopened: the card of 145 or 161 bytes, without a signature, is
+    the basis of the specification.
+
+PQ-6 Decided: hybrid XK, with the fetch on the same onion stream at a
+    first contact; for message 3 the simplest and safest solution, with
+    no conditional optimization that could reveal the state of a contact,
+    weaken the protection of the identity or complicate the protocol.
+    Applied: message 3 carries the card and the credential on every
+    connection; message 4 is empty; after it the initiator sends its whole
+    log from the inception, in pages. The head claim the design had put
+    in message 4 was removed: it told whoever held a card, before anything
+    of it was verified, whether the responder knew that identity and at
+    which state (ADR 0017). Remains: a log longer than 64 events is sent
+    as its last 64, and a responder that cannot join them shows it by the
+    timing of its close (`SECURITY.md` section 7.2). PQ-7, the hybrid XK
+    shape, follows.
+
+PQ-9 Decided: the offline recovery kit, with the current and next keys
+    effectively separated and a UX that someone who is not an expert
+    understands. Applied: the next keys come from a 32-byte kit secret
+    (a 109-byte QR code, or 58 characters typed); the device erases them
+    when the user confirms the kit; no backup holds them; declining the
+    kit erases them too, and the identity then can never rotate, recover
+    or be abandoned (`IDENTITY_LIFECYCLE.md` section 5). Remains for
+    Stage 1: how a device whose log is behind its kit obtains the missing
+    events (`PROTOCOL.md` section 12).
+
+PQ-10, PQ-11 Unchanged: proposed in ADR 0015, to be decided by the owner
+    before Stage 2.
+
+PQ-13 Decided: no permanent limit on the events of an identity; limits
+    per page (8 events), per connection (64), per operation, of memory,
+    CPU and connections; incremental, paged verification with no trusted
+    checkpoint. Applied in `PROTOCOL.md` section 7 and the lab (a log of
+    70 events followed over two connections).
+
+PQ-14 Decided: ProVerif installed without privileges (opam 2.6.1, OCaml
+    5.2.1, ProVerif 2.05 built from the source archive whose checksum
+    matches the opam repository) in the research WSL environment; the
+    model and the variants per broken family run. Results, counterexamples,
+    assumptions and limits: `research/pq-lab/formal/RESULTS.md`. With
+    X25519 broken every query held; with ML-KEM broken, and with both
+    broken, no answer within 4.5 GB and 40 minutes (open); no
+    counterexample. A positive result is not a proof of the whole
+    protocol.
+
+PQ-15 Decided: the baseline is c9071fc (`tails-adapter`, containing
+    `beta-preparation` 4d3fcbf), local annotated tag `baseline-classical`,
+    not pushed. Its CI fails in `deny` (a yanked `pin-project-lite`) and
+    `test-windows`; both are fixed first at Stage 1.
+
+PQ-16 Decided: 0.2.0-beta.1. The protocol stays v1; the numberings are
+    independent.
+
+PQ-17 Decided: a profile of a classical build is recognized by its vault
+    header (magic and format version, 10 bytes), the user is warned, and
+    nothing is read further, migrated, changed or deleted; no reader of
+    the classical formats and no legacy cryptographic code in the
+    product (`IMPLEMENTATION_PLAN.md` section 4).
