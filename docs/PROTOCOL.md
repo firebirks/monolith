@@ -485,12 +485,23 @@ The responder:
    (section 11.6). Only then is the initiator admitted (section 6.2).
 3. Before that point it sends nothing but the end of the connection on a
    failure, or the pages of section 4.8, and changes nothing it holds but
-   a conflict mark, which the events prove whoever brings them (section
-   16.3). Once the credential verifies, it stores what the pages
+   a conflict mark or the abandonment of an identity it holds, which the
+   events prove whoever brings them (sections 16.3 and 16.4). Once the credential verifies, it stores what the pages
    added to the log of an identity it holds, and the credential, durably,
    before it admits the initiator; for an identity it does not hold it
    keeps the verified log in memory with the session, for a request that
    may be queued (section 12).
+
+If the pages extend the log of an identity the responder holds, as a
+contact or as requested, to a head that commits to nothing, they are the
+identity's abandonment (section 16.4). The responder takes them all the
+same: it stores the events and marks the record abandoned in one durable
+write (S31), and withdraws the identity's sessions (section 11.4). It does
+not check the credential of message 3 against the head, because an
+abandoned identity has no credential that counts; it admits nothing and,
+after the last page, ends the connection, as on any failure. The pages of
+an identity it does not hold are not taken: the credential fails section
+11.6 and the responder keeps nothing.
 
 If the pages cannot be joined to what the responder holds (a log longer
 than 64 events whose events before the last 64 the responder does not
@@ -1138,7 +1149,9 @@ raised (`DESIGN_QUESTIONS.md` P7-4).
     page                the last events of the sender's log (section 17.1)
 
 The page carries the sender's last events, at most 8, ending at the head
-of its log; the credential is under that head. A page that is not the
+of its log; the credential is under that head, except after an
+abandonment, when it is the sender's last credential, under an earlier
+key state (section 16.4). A page that is not the
 sender's own log (another identity), that does not end at its count, or a
 credential of another identity, is a protocol violation.
 
@@ -1179,6 +1192,14 @@ state first, then the epoch):
   the user as an anomaly;
 - older than the active credential, older than the authorized successor,
   or the retired transport keys: ignored and counted.
+
+If the page brings the receiver's log of the sender to a head that
+commits to nothing, the sender has abandoned its identity (section 16.4).
+The credential is then checked only for naming the sender's identity: it
+is under an earlier key state, and an abandoned identity has no other.
+The receiver stores the events and marks the record abandoned in one
+durable write (S31), withdraws every session of the sender, this one
+included, and tells the user that the identity was ended by its owner.
 
 If the page made the receiver follow a rotation of the sender (section
 16.3), the credential is taken first, as above, and then every session of
@@ -2703,6 +2724,10 @@ device of that identity that is restoring (section 4.8).
 - Abandonment. A log whose head commits to nothing is abandoned: the
   record opens no session again, its credentials are refused (section
   11.6), and the user is told that the identity was ended by its owner.
+  The terminal event is held with the others, durably, and like the
+  conflict mark the abandonment is never undone by a later log (no event
+  can follow it, section 16.2); the user may only delete the record. The
+  terminal event proves itself, so it is taken whoever brings it.
 
 Section 17 gives the rules page by page.
 
@@ -2731,8 +2756,43 @@ The identity rotates with its recovery kit (section 19). Its device:
    session it opens (sections 4.4 and 4.7).
 
 Abandonment is a rotation, signed with the kit, whose commitment is all
-zero. It needs the kit, so a thief of the current authority keys cannot
-abandon the identity. After it the identity issues no credential.
+zero. It needs the kit. After it the identity signs no credential: the
+terminal state has no use for one, since section 11.6 refuses every
+credential of an abandoned identity.
+
+Propagating an abandonment. The terminal event proves itself, and a
+contact takes it from any path that carries pages of the identity's log.
+The abandoning device therefore needs no new credential to propagate it;
+it uses what it held before:
+
+1. Persistence. It stores the terminal event in one durable write before
+   it is sent anywhere (S31). From then on it keeps the log, its last
+   credential, the transport keys that credential states and its
+   endpoint, and signs nothing, until the user removes the identity. The
+   terminal event is never removed while the identity is kept.
+2. Sessions. On every confirmed session it sends an EndpointUpdate with
+   its last credential and the page of its log that ends at the terminal
+   event (section 8.8), then ends the session with Close.
+3. Dialing. It dials each accepted and requested contact with its last
+   credential and sends the pages of its log after message 4, which end
+   at the terminal event; the contact takes them and ends the connection
+   (section 4.7). It dials a contact again, with the backoff of section
+   15, until a connection has carried the last page, and stops when the
+   user removes the identity.
+4. Fetch. As a responder it answers fetch requests as section 18.2 says,
+   with its last credential, and completes no handshake: after a message
+   1 it closes the stream, as on a failed handshake. A contact whose dial
+   fails then fetches (section 4.4), and the answer brings it the
+   terminal event (section 18.4).
+5. The user is told which contacts the abandonment has reached, that the
+   others learn of it only when one of these paths reaches them, and that
+   removing the identity stops it.
+
+A contact that none of these paths reaches keeps the identity, which no
+longer answers, and is not told: contacts do not pass each other's logs
+on. The terminal event of an identity the contact holds as a contact or
+as requested is the only thing a responder takes from an identity that
+it does not admit (section 4.7).
 
 A device signs an event only at the sequence number that follows the
 head it holds, and never at a sequence number at which it has seen an
@@ -2904,12 +2964,12 @@ retired last, and compares each in constant time. If one matches:
                                                      ad = request,
                                                      page || credential)
 
-with the identity and transport commitment of the credential that
-matched, the page of its own log that starts at `from` (section 17.1),
-and its current credential. `length` counts the bytes after it: 16 + the
-page + 5079 + 16, so it is 5121 + 5462 x n for a page of n events: from
-10583 to 48817. Every answer has its own key, so no key and nonce pair
-seals two plaintexts.
+with the identity and transport commitment of the credential that matched,
+the page of its own log that starts at `from` (section 17.1), and its
+current credential (after an abandonment, its last one, section 16.4).
+`length` counts the bytes after it: 16 + the page + 5079 + 16, so it is
+5121 + 5462 x n for a page of n events: from 10583 to 48817. Every answer
+has its own key, so no key and nonce pair seals two plaintexts.
 
 If no credential matches, the responder answers nothing and closes the
 stream, as on a failed handshake: a request without the card is not told
@@ -2938,7 +2998,11 @@ page is checked against what it holds), or from where section 17.2 asks.
 When it holds the whole log, it checks the credential of the last answer
 against the card (section 11.6), stores the log and the credential with
 the contact durably (S31), and sends handshake message 1 on the same
-stream.
+stream. If the log's head commits to nothing, the identity is abandoned:
+an initiator that holds the identity stores the events and marks the
+record abandoned durably (section 16.3), and one at a first contact keeps
+nothing; either ends the stream and tells the user that the identity was
+ended by its owner.
 
 A failure at any step ends the stream and stores nothing but kept
 progress; the user is told that the card and the keys at its endpoint do

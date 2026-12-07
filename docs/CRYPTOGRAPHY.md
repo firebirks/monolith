@@ -778,9 +778,13 @@ L3. Duplicity. A valid event that differs from the held one at a sequence
     (S76).
 
 L4. Abandonment. A rotation signed with the kit whose commitment is all
-    zero ends the identity. It needs the kit, so a thief of the current
-    authority keys cannot abandon the identity. The record then opens no
-    session and its credentials are refused.
+    zero ends the identity. It needs the kit. The record then opens no
+    session and its credentials are refused. The terminal event proves
+    itself and is taken whoever brings it: in an EndpointUpdate with the
+    sender's last credential, in the pages after message 4, even from an
+    initiator the responder does not admit, and in a fetch answer. No
+    credential is signed under the terminal state (`PROTOCOL.md` section
+    16.4).
 
 L5. Withdrawal on rotation. When a side follows a rotation, every session
     of the identity made under the previous head is withdrawn, and only

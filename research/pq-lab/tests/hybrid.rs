@@ -129,6 +129,35 @@ fn nothing_follows_an_abandonment_and_its_credential_is_refused() {
 }
 
 #[test]
+fn an_abandonment_reaches_a_contact_without_a_new_credential() {
+    // A contact follows the identity at state 1 and holds its credential.
+    let mut ctl = with_rotations(1);
+    let last = Credential::issue(&ctl, &TransportPair::generate(), 1, endpoint());
+    let card = Card::of(&last, None);
+    let mut contact = follow_all(&ctl.log);
+    contact.verify_against(&card, &last).unwrap();
+    // The owner abandons with the kit and signs nothing more: the page
+    // that ends at the terminal event travels with the last credential.
+    let kit = keep_kit(&mut ctl);
+    ctl.abandon(&kit).unwrap();
+    let page = LogPage::of(&ctl.log, 1);
+    assert_eq!(contact.offer(&page), Accept::Updated);
+    assert!(contact.state.abandoned());
+    // From then on no credential counts, the last one included.
+    assert_eq!(
+        contact.verify_against(&card, &last),
+        Err(HybridError::Abandoned)
+    );
+    // The page proves itself: whoever brings it, it is the same page, and
+    // nothing can follow it.
+    let mut other = first(&ctl.log[..2]);
+    assert_eq!(other.offer(&page), Accept::Updated);
+    let mut after = ctl.log.clone();
+    after.push(ctl.rotation_event(&Authority::generate(), Some(&Authority::generate())));
+    assert_eq!(contact.offer(&LogPage::of(&after, 1)), Accept::Invalid);
+}
+
+#[test]
 fn a_gap_a_reordering_or_another_identity_breaks_the_chain() {
     let a = with_rotations(2);
     let mut gap = a.log.clone();

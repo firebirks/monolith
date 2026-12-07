@@ -642,6 +642,11 @@ What it does not give:
 
 - No revocation. A contact that has not seen the rotation still takes the
   old key state, and its credentials, for the identity. Nothing tells it.
+- No guaranteed reach for an abandonment. The abandoning device sends the
+  terminal event on its sessions, dials its contacts with it and answers
+  fetches with it until the user removes the identity (`PROTOCOL.md`
+  section 16.4). A contact that it never reaches keeps the identity as a
+  contact that no longer answers; contacts do not pass logs on.
 - No witnesses. First seen is local: two contacts can first see two
   histories, and neither learns of the other unless they compare;
   Monolith's contacts do not gossip. Duplicity is detected only where both

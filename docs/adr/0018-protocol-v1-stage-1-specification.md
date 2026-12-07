@@ -135,6 +135,16 @@ corrections before Stage 2. Decisions 14 onwards are those corrections.
     imported card stands for the active credential. The proposal to
     advance the epoch by 2^32 after a restore is withdrawn: it only moved
     the collision, and a thief could still sign past it.
+15. **An abandonment propagates without a new credential** (`PROTOCOL.md`
+    section 16.4). The terminal event proves itself and is taken whoever
+    brings it. The abandoning device stores it before sending it, signs
+    nothing more, and keeps its log, its last credential, those transport
+    keys and its endpoint until the user removes the identity. It sends
+    the terminal page with its last credential on every session
+    (EndpointUpdate), in the pages of a dial to each contact, which the
+    responder takes even though it admits nothing, and in its fetch
+    answers, completing no handshake. A contact that none of these
+    reaches is not told; contacts do not pass logs on.
 
 ## Consequences
 

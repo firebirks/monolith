@@ -1929,7 +1929,9 @@ tests: Stage 3".
   count, and verifies every event, the held ones included, before it
   checks the credential. Before the credential verifies it sends nothing
   but the end of the connection and changes nothing it holds but a
-  conflict mark (S76). It never dials the endpoint of message 3 (S8). A
+  conflict mark (S76) or the abandonment of an identity it holds, both
+  proven by the events alone (section 16.4); after an abandonment it ends
+  the connection as on any failure. It never dials the endpoint of message 3 (S8). A
   prober sees the same close after the same work whether the responder
   knows the identity or not. What a fetch answers depends only on the
   request and the responder's own log (section 18.2).

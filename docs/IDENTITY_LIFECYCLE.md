@@ -107,8 +107,14 @@ protocol limits how many rotations an identity has.
 ## 4. Revocation
 
 - **Of the identity.** Abandonment: a rotation, signed with the kit, that
-  commits to nothing. Contacts end the relationship. A thief of the
-  current keys cannot do it (fraudulent revocation needs the kit).
+  commits to nothing. Contacts end the relationship. The terminal event
+  proves itself, so the device propagates it without signing anything
+  more (`PROTOCOL.md` section 16.4): it stores it first, sends it with its
+  last credential on every session and in the pages of a dial to each
+  contact, and answers fetches with it, until the user removes the
+  identity. A contact it never reaches is not told. A thief of the
+  current keys cannot abandon the identity past the head (section 7 gives
+  what it can do at the head).
 - **Of a transport credential.** As in the classical baseline: a newer
   credential retires the old key at each contact that promotes the
   successor (F4); a rotation of the key state withdraws every session
