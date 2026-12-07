@@ -1484,6 +1484,11 @@ for no such check.
 - Verification is ML-DSA.Verify of FIPS 204 with the same context
   string. A signature that does not decode (a malformed hint) or whose
   `z` is out of bounds is invalid.
+- An implementation may bound the rejection loop of signing
+  (ML-DSA.Sign_internal), at no fewer than 821 iterations: FIPS 204
+  Appendix C, Table 3, gives 814, which NIST's list of updates to FIPS
+  204 corrects to 821. On reaching the bound it keeps none of the
+  intermediate values and makes no signature.
 
 ### 10.5 Composite signatures
 
@@ -3379,15 +3384,16 @@ P11. Closed. Requests in the queue when the capability that admitted them
     separate local action may revoke a capability and discard the requests
     it admitted (section 12.3). Decided 2026-10-02.
 
-P12. Recovery without any backup. A device that holds the recovery kit and
-    no backup holds no key that a contact accepts, so it cannot learn the
-    head of its own log, and the typed kit names no event. Section 19.3
-    therefore makes such an identity unrecoverable: the user needs a
-    backup of any age, which the pages of section 4.8 bring up to date.
-    The alternative is a credential signed with the kit's keys under the
-    event the kit names, which a contact would accept as the proof of a
-    kit for a state it holds; it changes what message 3 may carry and is
-    not taken without the owner's decision.
+P12. Closed. Recovery without any backup. A device that holds the
+    recovery kit and no backup holds no key that a contact accepts, so it
+    cannot learn the head of its own log, and the typed kit names no
+    event. Section 19.3 therefore makes such an identity unrecoverable:
+    the user needs a backup of any age, which the pages of section 4.8
+    bring up to date. The alternative was a credential signed with the
+    kit's keys under the event the kit names, which a contact would
+    accept as the proof of a kit for a state it holds. Decided by the
+    owner on 2026-12-07: Monolith Protocol v1 does not support recovery
+    without any backup, and message 3 is not changed to introduce it.
 
 P13. `HANDSHAKE_TIMEOUT` for a log of many pages. The value of 30 s was
     set for the classical handshake. A connection with the initiator's
@@ -3399,7 +3405,9 @@ P13. `HANDSHAKE_TIMEOUT` for a log of many pages. The value of 30 s was
     announces, or restart it per page; a longer deadline lets a flood
     hold the handshake slots longer, and `SESSION_CLOSE_GRACE` counts on a
     handshake of at most 30 s (`RESOURCE_LIMITS.md` section 14.2). Set at
-    Stage 3 and measured across the private Tor network at Stage 5.
+    Stage 3 and measured across the private Tor network at Stage 5. The
+    owner assigned it to Stage 3 on 2026-12-07 and prefers a deadline
+    that grows with the volume of the log, under an absolute limit.
 
 P14. Storage of logs. Every contact holds the events of its identity
     (section 16.3), 5494 bytes each with its digest, and a queued request
@@ -3409,7 +3417,9 @@ P14. Storage of logs. Every contact holds the events of its identity
     queued request keeps the whole log, and the limits of the vault
     (`MAX_VAULT_FILE_LEN`, which 1000 contacts of one event already
     bring to about 12.7 MB of 16 MiB) are decided with the storage of
-    Stage 3 (`RESOURCE_LIMITS.md` sections 14.3 and 14.4).
+    Stage 3 (`RESOURCE_LIMITS.md` sections 14.3 and 14.4). The owner
+    assigned it to Stage 3 on 2026-12-07 and is weighing a dedicated
+    encrypted store with explicit quotas.
 
 P15. A second event at a published state (section 16.5). Rotations are
     signed only by the keys they introduce, so the holder of a state's

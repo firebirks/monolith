@@ -1,8 +1,10 @@
 # ADR 0015: Cryptographic libraries and minimum Rust version of Monolith Protocol v1
 
-Status: proposed, for Monolith Protocol v1 (`docs/PROTOCOL.md`, ADR
-0018). Decisions 1 (PQ-10) and 4 (PQ-11) wait for the owner, before
-Stage 2 of the implementation plan; decision 3 follows PQ-4, decided
+Status: accepted, for Monolith Protocol v1 (`docs/PROTOCOL.md`, ADR
+0018). The owner approved decisions 1 (PQ-10) and 4 (PQ-11) on
+2026-12-07, with the review of Stage 1: a Noise engine for the one
+hybrid XK pattern, and Rust 1.87 with dependencies that carry the fixes
+of RUSTSEC-2026-0385 (decision 2). Decision 3 follows PQ-4, decided
 (ADR 0017).
 Date: 2026-12-05. Revised the same day by ADR 0016: written for a
 "version 2" beside version 1, it now concerns the hybrid protocol that

@@ -2,7 +2,10 @@
 
 Status: proposed, 2026-12-07. Stage 1 is accepted when the owner accepts
 the specification (`IMPLEMENTATION_PLAN.md` section 5); the choices below
-are part of what the owner accepts or sends back.
+are part of what the owner accepts or sends back. The owner's review of
+2026-12-07 was favourable to the architecture and made the acceptance
+depend on the corrections of decisions 14 to 18; its decisions are
+decision 19.
 Date: 2026-12-07.
 
 ## Context
@@ -56,8 +59,9 @@ and the two items the design left open.
    the identity cannot be recovered, and Monolith asks for a backup at
    the inception and after every rotation, of any age. The alternative, a
    credential signed with the kit's keys that a contact would take as
-   proof of a kit for a state it holds, changes what message 3 may carry
-   and is left to the owner (`PROTOCOL.md` section 21, P12).
+   proof of a kit for a state it holds, would change what message 3 may
+   carry; the owner declined it (decision 19, `PROTOCOL.md` section 21,
+   P12).
 4. **LogRequest is 0x0032 and LogPage 0x0033.** LogRequest only in a
    confirmed session, one outstanding, at most 8 a session. LogPage is
    received in three places only: the initiator's pages after message 4,
@@ -102,7 +106,7 @@ and the two items the design left open.
 10. **Two limits left open** (`PROTOCOL.md` section 21): the value of
     `HANDSHAKE_TIMEOUT` for an initiator's log of many pages (P13), and
     the storage of logs and the limits of the vault (P14), both for
-    Stage 3.
+    Stage 3, where the owner assigned them (decision 19).
 11. **The invariants H1 to H9 become S73 to S81**, in order; S79 (H7)
     states the two exceptions of decision 2. S1 to S72 keep their
     numbers.
@@ -185,23 +189,50 @@ corrections before Stage 2. Decisions 14 onwards are those corrections.
 18. **Ro is split in two** (`PROTOCOL.md` section 16.5, `THREAT_MODEL.md`
     section 8). Ro is now the extension of the log past its head, which
     needs keys still unknown and protected by the head's commitment: it
-    holds against a thief of the current keys and against an adversary
-    who breaks both signature families. Hi is the absence of a second
-    history made from keys already published: the authority keys of every
-    state from 1 on sign the event that made the state, so whoever holds
-    them can sign another event there. The first text claimed that a
-    thief of the current keys cannot rotate, which holds past the head
-    only, and that with both signature families broken a forged rotation
-    is taken like a genuine one, which does not hold past the head and
-    is, below it, a second history. A thief of the device at the head, of an old backup or of a
-    used kit sheet at the state of its time, and anyone once both
-    signature families are broken, can make a second history that
-    contacts behind that state may follow and contacts past it mark as a
-    conflict (shown by `the_keys_of_a_published_state_can_sign_a_second_event_at_that_state`).
+    holds against a thief of the current keys and against an adversary who
+    breaks both signature families. Hi is the absence of a second history
+    made from keys already published: the authority keys of every state
+    from 1 on sign the event that made the state, so whoever holds them
+    can sign another event there. The first text claimed that a thief of
+    the current keys cannot rotate, which holds past the head only, and
+    that with both signature families broken a forged rotation is taken
+    like a genuine one, which does not hold past the head and is, below
+    it, a second history. A thief of the device at the head, of an old
+    backup or of a used kit sheet at the state of its time, and anyone
+    once both signature families are broken, can make a second history
+    that contacts behind that state may follow and contacts past it mark
+    as a conflict (shown by
+    `the_keys_of_a_published_state_can_sign_a_second_event_at_that_state`).
     Nothing is changed in the protocol: the alternative, rotations signed
     also by the previous state's keys, and its costs are put to the owner
     as P15. A used kit sheet is not used up: it holds the current keys of
     the state it made.
+19. **The owner's decisions of 2026-12-07.** PQ-10: a Noise engine
+    dedicated to the one hybrid XK pattern, as ADR 0015 proposed. PQ-11:
+    Rust 1.87, with dependencies that carry the fixes of
+    RUSTSEC-2026-0385; ADR 0015 is accepted. The exchange of decision 2
+    and its leak are accepted, documented as `THREAT_MODEL.md` section
+    10.2 states them. P12: Monolith Protocol v1 does not support recovery
+    without any backup, and message 3 is not changed for it (decision 3).
+    P13 and P14 are assigned to Stage 3: for P13 the owner prefers a
+    deadline that grows with the volume of the log under an absolute
+    limit, and for P14 is weighing a dedicated encrypted store with
+    explicit quotas. The corrections of decisions 14 to 18 change no
+    primitive, add no fallback and widen nothing of the protocol. They
+    change the rules of credentials, logs and pages, which the ProVerif
+    model leaves out, and not the handshake's pattern or payloads, so the
+    model is not rerun (decision 13 stands).
+20. **Sources and NIST errata checked** (`CRYPTOGRAPHY.md` section 12).
+    The citations of RFC 10073 (3.1.1, 9.2.2), RFC 9954, RFC 10024 and
+    RFC 9980 are checked against the published RFCs, and their titles and
+    addresses corrected where they named drafts. NIST's lists of updates
+    to FIPS 203 and FIPS 204 hold editorial corrections that change
+    nothing Monolith computes, and one change of a requirement: an
+    implementation that bounds the signing loop of ML-DSA bounds it at no
+    fewer than 821 iterations, not 814, which `PROTOCOL.md` section 10.4
+    now states. SP 800-227, final in September 2025, is cited for what
+    it says about combining two KEMs; Monolith claims no conformance to
+    it.
 
 ## Consequences
 
@@ -213,6 +244,7 @@ corrections before Stage 2. Decisions 14 onwards are those corrections.
   state of their time.
 - The crates still implement the classical baseline, and their comments
   cite the classical sections; Stages 2 and 3 replace both.
-- Still to be decided by the owner: the acceptance of the specification,
-  decisions 2 and 3, PQ-10 (the engine) and PQ-11 (Rust 1.87) before
-  Stage 2.
+- Still to be decided by the owner: the acceptance of the specification
+  with the corrections of decisions 14 to 20, which accepts Stage 1, and
+  P15, a second event at a published state (`PROTOCOL.md` section 21).
+  Stage 2 does not start before the acceptance.

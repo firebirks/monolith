@@ -3930,3 +3930,52 @@ Open, for the owner:
 - P13 (`HANDSHAKE_TIMEOUT` for a log of many pages) and P14 (the storage
   of logs and the limits of the vault) of `PROTOCOL.md` are set at Stage
   3.
+
+### 17.6 The owner's review of Stage 1 (2026-12-07)
+
+The review was favourable to the architecture and made the acceptance of
+the specification depend on corrections before Stage 2 (ADR 0018,
+decisions 14 to 20).
+
+Decided by the owner:
+
+- PQ-10: a Noise engine dedicated to the one hybrid XK pattern (ADR
+  0015).
+- PQ-11: Rust 1.87, with dependencies that carry the fixes of
+  RUSTSEC-2026-0385.
+- ADR 0018 decision 2: the missing events are obtained from contacts, and
+  the leak that remains is accepted as documented (`THREAT_MODEL.md`
+  section 10.2).
+- P12: no recovery without any backup in Monolith Protocol v1; message 3
+  is not changed for it.
+- P13 and P14 stay at Stage 3. For P13 the owner prefers a deadline that
+  grows with the volume of the log, under an absolute limit; for P14 a
+  dedicated encrypted store with explicit quotas is being weighed.
+
+Corrected in the specification:
+
+- P3: credentials are ordered by key state, then epoch, with epochs from
+  1 under each state; a credential of a superseded state never blocks
+  recovery, and the transitions of the active, authorized, pending and
+  retired credentials on a rotation are stated (ADR 0018, decision 14).
+- Two counts of events, before admission and on the confirmed session,
+  so that a log of 64 events or more no longer blocks EndpointUpdate
+  (decision 9).
+- An abandonment reaches contacts without a new credential (decision 15).
+- The conditions of a recovery from backup, which give no proof of the
+  identity's head (decision 16).
+- The rules of pages, and signature against membership of a history
+  (decision 17).
+- The claims on the key confirmation of message 4, the quantum cost of
+  SHA-256 collisions, the erasure of the chaining key, the leak of the
+  recovery exchange, and the properties when both signature families are
+  broken.
+- Ro split from Hi: extending the log past its head needs keys hidden by
+  the commitment; a second history from keys already published does not
+  (decision 18).
+
+Open, for the owner:
+
+- The acceptance of the specification with these corrections.
+- P15 (`PROTOCOL.md` section 21): whether rotations are signed also by the
+  keys of the state before, against a second event at a published state.

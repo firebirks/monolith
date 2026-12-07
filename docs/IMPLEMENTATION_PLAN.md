@@ -89,12 +89,12 @@ exact.
 | --- | --- | --- |
 | `monolith-identity` | base32, endpoint and onion naming, redaction | the Ed25519 identity key, its fingerprint and the transport key type become authority keys, the composite signature, the key event log, the hybrid transport keys, the identity as inception digest |
 | `monolith-protocol` | framing, codec, messages, text rules, session states, duplicate resolution, limits | the card, the credential and the contact rules become the card of the protocol, the credential, the log pages, the fetch and the contact rules with logs, progress and conflict; the EndpointUpdate body, LogRequest and LogPage |
-| `monolith-session` | the session object, frame protection, deadlines | `snow` and the resolver become the dedicated engine (ADR 0015, PQ-10 proposed); the fetch on the stream; key confirmation; the initiator's log after message 4 |
+| `monolith-session` | the session object, frame protection, deadlines | `snow` and the resolver become the dedicated engine (ADR 0015, PQ-10, approved 2026-12-07); the fetch on the stream; key confirmation; the initiator's log after message 4 |
 | `monolith-core` | the session manager, messages, transfers, strangers, requests, budgets, supervisor | contacts and their persistence: logs, key states, conflict marks; identity creation and the recovery kit (H8); the restore rule (H5) |
 | `monolith-storage` | the vault, records, blobs, message and transfer stores | record types for the new seeds and the logs |
 | `monolith-tor` | all | nothing |
 | front ends (`monolith-runtime`, `-ui-model`, `-ui`, `-desktop`, `-cli`) | everything else | the card text and QR code, the fingerprint, the recovery kit, rotation, conflict, abandonment and restore, the notice for a classical profile |
-| workspace | | `rust-version` 1.87 (PQ-11 proposed); `snow` and its advisory exception removed; `DEPENDENCIES.md`, `cargo deny`, `cargo audit` for the new crates |
+| workspace | | `rust-version` 1.87 (PQ-11, approved 2026-12-07); `snow` and its advisory exception removed; `DEPENDENCIES.md`, `cargo deny`, `cargo audit` for the new crates |
 | documents | | `docs/PROTOCOL.md`, `CRYPTOGRAPHY.md`, `THREAT_MODEL.md`, `SECURITY_INVARIANTS.md` and `RESOURCE_LIMITS.md` rewritten from `docs/hybrid/`, which then leaves the tree |
 
 A profile made by a build of the baseline is never opened as a profile of

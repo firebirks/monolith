@@ -150,8 +150,8 @@ published advisories. Being written in Rust, or containing C or assembly,
 decides nothing by itself. No Rust implementation of ML-KEM, ML-DSA or a
 post-quantum Noise has an independent audit (Fact, ADR 0015); the
 libraries are taken at the releases that carry the constant-time
-hardening of RUSTSEC-2026-0385, which need Rust 1.87 (PQ-11, section
-11).
+hardening of RUSTSEC-2026-0385, which need Rust 1.87 (PQ-11, decided,
+section 11).
 
 ## 2. Randomness
 
@@ -961,8 +961,8 @@ a stolen identity key in the classical baseline.
   can be taken over at contacts behind the forged state, at new contacts
   with an older card or a forged one, and at responders that do not hold
   it; a rotation past the head cannot be forged, since the commitment
-  hides its keys. With all four broken, nothing holds but that. This is the limit of a design that needs
-  one family to hold.
+  hides its keys. With all four broken, nothing else holds. This is the
+  limit of a design that needs one family to hold.
 - A flaw in the code that combines the halves. A hybrid does not protect
   against a flaw in the Noise engine, the composite verifier or the log
   and credential checks. A side channel or a wrong result in one
@@ -1399,8 +1399,9 @@ decision.
   nothing else: no pattern parser, no other primitive, no negotiation,
   and no KEM combiner of its own. No other Monolith code implements a
   Noise step or a key derivation. It is checked in CI against the
-  recorded vectors of section 4.7. If the owner decides otherwise at
-  PQ-10 (section 11), these rules apply to the library chosen.
+  recorded vectors of section 4.7. The owner chose this engine (PQ-10,
+  section 11); if that is reopened, these rules apply to the library
+  chosen.
 - One crate holds every call to the engine. Contact logic, storage and
   front ends do not depend on it.
 - The pattern string and the prologue label are constants, and a test
@@ -1437,7 +1438,12 @@ decision.
   decapsulation key from anywhere else (`PROTOCOL.md` section 10.3).
 - ML-DSA-65 signing is pure and hedged with fresh randomness from the
   operating system source for each signature; if the source fails, no
-  signature is made (`PROTOCOL.md` section 10.4).
+  signature is made (`PROTOCOL.md` section 10.4). A bound on the
+  rejection loop of signing, if the library sets one, is at least 821
+  iterations (FIPS 204 Appendix C, as NIST's list of updates corrects
+  it). `ml-dsa` 0.1.1, the lab's, stops at 13107 iterations for
+  ML-DSA-65 and then panics; the release taken at Stage 2 is checked
+  again.
 - Comparisons of secrets and of authentication values are constant time:
   the tag of a fetch request (compared against each credential the
   responder accepts for fetching, `PROTOCOL.md` section 18.2), the
@@ -1481,21 +1487,24 @@ decision.
 
 ### 11.1 Decisions and reviews
 
-- PQ-10, the Noise engine. ADR 0015 proposes a dedicated engine in the
-  session crate for the one pattern, checked byte for byte against
-  `clatter` and `snow`, over `clatter` (unaudited, one maintainer, and a
-  release line whose `ml-kem` cannot share a dependency graph with the
-  one that has the constant-time fixes), a fork of `snow`, or `snow`
-  (which has no ML-KEM and no static-KEM tokens). It is an owner decision
-  before Stage 2. The decision accepts a small surface of Monolith's own
-  code over a large foreign one, and the external review has to cover
-  it. Reopen if `clatter` 3.x is published on a `ml-kem` with the
-  hardening and audited, or `snow` adds the tokens under its audit.
-- PQ-11, the minimum Rust version. ADR 0015 proposes 1.87, the lowest
-  that takes the constant-time hardening of `ml-kem` and `ml-dsa`; on
-  1.85.1 the newest usable releases lack it. An owner decision before
-  Stage 2. The archives are built with the pinned toolchain; building from
-  source on Debian 13 needs a newer compiler than the distribution's.
+- PQ-10, the Noise engine. Decided by the owner on 2026-12-07 (ADR
+  0015, decision 1): a dedicated engine in the session crate for the one
+  hybrid XK pattern, checked byte for byte against `clatter` and `snow`,
+  over `clatter` (unaudited, one maintainer, and a release line whose
+  `ml-kem` cannot share a dependency graph with the one that has the
+  constant-time fixes), a fork of `snow`, or `snow` (which has no ML-KEM
+  and no static-KEM tokens). The decision accepts a small surface of
+  Monolith's own code over a large foreign one, and the external review
+  has to cover it. Reopen if `clatter` 3.x is published on a `ml-kem`
+  with the hardening and audited, or `snow` adds the tokens under its
+  audit.
+- PQ-11, the minimum Rust version. Decided by the owner on 2026-12-07
+  (ADR 0015, decision 4): 1.87, the lowest that takes the constant-time
+  hardening of `ml-kem` and `ml-dsa`, with dependencies at releases that
+  carry the fixes of RUSTSEC-2026-0385; on 1.85.1 the newest usable
+  releases lack them. The archives are built with the pinned toolchain;
+  building from source on Debian 13 needs a newer compiler than the
+  distribution's.
 - PQ-2, the independent review. No reviewer is engaged. The review gates
   no stage, and it is required before Monolith is described as fit for
   sensitive communication, the beta included; until then no release,
@@ -1516,12 +1525,15 @@ decision.
   8. the ProVerif model, its simplifications and its results.
   F-R2 of the classical baseline, that its rules have no external review,
   is this item.
-- P12, recovery without any backup (`PROTOCOL.md` section 21). A device
-  that holds the kit and no backup holds no key that a contact accepts,
-  so it cannot learn the head of its own log, and the typed kit names no
-  event; such an identity is unrecoverable. The alternative, a credential
-  signed with the kit's keys under the event the kit names, changes what
-  message 3 may carry and is not taken without the owner's decision.
+- P12, recovery without any backup (`PROTOCOL.md` section 21). Decided
+  by the owner on 2026-12-07: Monolith Protocol v1 does not support it,
+  and message 3 is not changed to introduce it. A device that holds the
+  kit and no backup holds no key that a contact accepts, so it cannot
+  learn the head of its own log, and the typed kit names no event; such
+  an identity is unrecoverable.
+- P15, a second event at a published state (`PROTOCOL.md` sections 16.5
+  and 21). Rotations are signed only by the keys they introduce; whether
+  to sign them also with the keys of the state before is for the owner.
 - P2, binding the session to the onion service key. Not bound; section
   5.5.
 - P8, a responder that tries message 1 against two pairs of transport
@@ -1581,13 +1593,36 @@ Accessed 2026-10-01, and for the entries marked later, 2026-12-07.
 - SIGMA: https://www.iacr.org/archive/crypto2003/27290399/27290399.pdf
 - FIPS 203, Module-Lattice-Based Key-Encapsulation Mechanism Standard
   (7.2 and 7.3 on the checks of keys and ciphertexts; ML-KEM.Decaps on
-  implicit rejection): https://csrc.nist.gov/pubs/fips/203/final ; later
+  implicit rejection): https://csrc.nist.gov/pubs/fips/203/final ; later.
+  NIST's list of potential updates (errata) to FIPS 203 holds two
+  editorial items, the value for i = 0 in the table of Appendix A and a
+  comment in Algorithm 15, neither of which changes what ML-KEM
+  computes: https://csrc.nist.gov/files/pubs/fips/203/final/docs/fips-203-potential-updates.xlsx ; later
 - FIPS 204, Module-Lattice-Based Digital Signature Standard (3.4 on
-  hedged signing): https://csrc.nist.gov/pubs/fips/204/final ; later
-- RFC 10073, composite ML-DSA signatures, with the test vector of
-  Appendix E: https://www.rfc-editor.org/rfc/rfc10073 ; later
+  hedged signing; Appendix C on the bounds of loops):
+  https://csrc.nist.gov/pubs/fips/204/final ; later. NIST's list of
+  potential updates to FIPS 204, last updated 2026-07-31, holds
+  editorial corrections (among them M' for M in sections 6.2 and 6.3,
+  mu || w1 in section 3.3 as Algorithm 7 already has it, false rather
+  than an error in Algorithm 3, the bound of UseHint, the description of
+  Montgomery reduction in Appendix A) and one change of a requirement:
+  the lowest allowed bound on the signing loop is 821 iterations, not
+  814 (Table 3). None changes what ML-DSA computes or the vectors of
+  `PROTOCOL.md` section 20: https://csrc.nist.gov/files/pubs/fips/204/final/docs/fips-204-potential-updates.xlsx ; later
+- NIST SP 800-227, Recommendations for Key-Encapsulation Mechanisms,
+  September 2025 (section 4.6 on combining the shared secrets of two
+  schemes; the combiners it approves, in 4.6.2, come from SP 800-56C and
+  SP 800-133). Monolith seeks no FIPS validation and claims no
+  conformance to it: its combination is the chain of Noise's HKDF steps,
+  argued as a dual PRF (RFC 9954 below):
+  https://doi.org/10.6028/NIST.SP.800-227 ; later
+- RFC 10073, Composite Module-Lattice-Based Digital Signature Algorithm
+  (ML-DSA) for Use in X.509 Public Key Infrastructure, November 2026
+  (3.1.1 on deriving both component keys from one seed, 9.2.2 on
+  SUF-CMA, and the test vector of Appendix E):
+  https://www.rfc-editor.org/rfc/rfc10073 ; later
 - RFC 5869, HKDF: https://www.rfc-editor.org/rfc/rfc5869 ; later
-- RFC 9954, hybrid key exchange in TLS 1.3 (section 6: the concatenated
+- RFC 9954, Hybrid Key Exchange in TLS 1.3 (section 6: the concatenated
   secrets in the key schedule are a dual-PRF combiner, secure while
   either component is unbroken): https://www.rfc-editor.org/rfc/rfc9954 ;
   later

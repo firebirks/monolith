@@ -788,14 +788,18 @@ Standards and specifications:
 
 - FIPS 203 (ML-KEM): https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.203.pdf
 - FIPS 204 (ML-DSA): https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.204.pdf
-- RFC 10073, composite ML-DSA: https://www.rfc-editor.org/rfc/rfc10073.html
-- RFC 9955, hybrid signature spectrums: https://www.rfc-editor.org/rfc/rfc9955.html
-- RFC 9954 (hybrid key exchange in TLS 1.3):
-  https://datatracker.ietf.org/doc/draft-ietf-tls-hybrid-design/
-- RFC 10024 (X25519MLKEM768 in TLS):
-  https://datatracker.ietf.org/doc/draft-ietf-tls-ecdhe-mlkem/
+- RFC 10073, Composite Module-Lattice-Based Digital Signature Algorithm
+  (ML-DSA) for Use in X.509 Public Key Infrastructure:
+  https://www.rfc-editor.org/rfc/rfc10073.html
+- RFC 9955, Hybrid Signature Spectrums: https://www.rfc-editor.org/rfc/rfc9955.html
+- RFC 9954, Hybrid Key Exchange in TLS 1.3:
+  https://www.rfc-editor.org/rfc/rfc9954.html
+- RFC 10024, Post-Quantum Traditional (PQ/T) Hybrid Key Agreement
+  Mechanisms for TLS 1.3 (X25519MLKEM768 among them):
+  https://www.rfc-editor.org/rfc/rfc10024.html
 - RFC 9580 (OpenPGP v6 fingerprints): https://www.rfc-editor.org/rfc/rfc9580.txt
-- RFC 9980 (post-quantum OpenPGP): https://datatracker.ietf.org/doc/draft-ietf-openpgp-pqc/
+- RFC 9980, Post-Quantum Cryptography in OpenPGP:
+  https://www.rfc-editor.org/rfc/rfc9980.html
 - X-Wing: https://eprint.iacr.org/2024/039 and
   https://datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/
 - Noise Protocol Framework, revision 34: https://noiseprotocol.org/noise.html
