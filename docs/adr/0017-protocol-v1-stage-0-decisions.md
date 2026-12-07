@@ -42,10 +42,9 @@ builds (PQ-17) and the external review (PQ-2). The owner decided them on
    WSL environment and the model of the handshake was run, with one
    variant per set of broken families. Its results are recorded with
    their assumptions and limits (`research/pq-lab/formal/RESULTS.md`).
-   With X25519 broken every query held; with ML-KEM broken, and with
-   both broken, ProVerif gave no answer within 4.5 GB and 40 minutes. No
-   counterexample was found. A positive result is not a proof of the
-   protocol.
+   With nothing broken, with X25519 broken and with ML-KEM broken every
+   query held; with both broken, ProVerif found the expected attack. A
+   positive result is not a proof of the protocol.
 6. **PQ-15. The baseline is c9071fc** (`tails-adapter`, which contains
    `beta-preparation` 4d3fcbf), with the local annotated tag
    `baseline-classical`. The tag is not pushed.

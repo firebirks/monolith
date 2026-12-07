@@ -3748,7 +3748,7 @@ PQ-13 The bound of 16 events in a log, and what follows it.
 
 PQ-14 Installing ProVerif on the development machine to run the model of
     the handshake (`research/pq-lab/formal/`); it was written and not run.
-    Run on 2026-12-05 (17.4).
+    Run on 2026-12-05 and 2026-12-07 (17.4).
 
 ### 17.3 The hybrid protocol is Monolith Protocol v1 (2026-12-05)
 
@@ -3862,10 +3862,10 @@ PQ-14 Decided: ProVerif installed without privileges (opam 2.6.1, OCaml
     matches the opam repository) in the research WSL environment; the
     model and the variants per broken family run. Results, counterexamples,
     assumptions and limits: `research/pq-lab/formal/RESULTS.md`. With
-    X25519 broken every query held; with ML-KEM broken, and with both
-    broken, no answer within 4.5 GB and 40 minutes (open); no
-    counterexample. A positive result is not a proof of the whole
-    protocol.
+    nothing broken, with X25519 broken and with ML-KEM broken every
+    query held (runs of 2026-12-05 and 2026-12-07); with both broken,
+    ProVerif found the expected attack. A positive result is not a
+    proof of the whole protocol.
 
 PQ-15 Decided: the baseline is c9071fc (`tails-adapter`, containing
     `beta-preparation` 4d3fcbf), local annotated tag `baseline-classical`,

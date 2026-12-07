@@ -1,6 +1,7 @@
 # ProVerif results for the handshake of Monolith Protocol v1
 
-Run on 2026-12-05 (PQ-14, `docs/DESIGN_QUESTIONS.md` section 17.4).
+Run on 2026-12-05 and 2026-12-07 (PQ-14, `docs/DESIGN_QUESTIONS.md`
+section 17.4).
 
 ## What was run
 
@@ -11,44 +12,41 @@ Run on 2026-12-05 (PQ-14, `docs/DESIGN_QUESTIONS.md` section 17.4).
   administrative rights were used; nothing was installed system-wide.
 - The model `hybrid_xk.pv`, and the three variants that
   `make-variants.sh` writes from it: X25519 broken (`dh`), ML-KEM broken
-  (`kem`), both broken (`both`). `none` is the model as it is.
-- Each variant in its own process, under a watchdog that stops it above a
-  memory or time limit. The first runs were in parallel with a limit of
-  2 GB; the later ones one after the other with 4.5 GB and 40 minutes,
-  while the unbroken model ran beside them. Times are wall clock on a
-  shared four-core machine; memory is the peak resident size, with 1 GB
-  taken as 10^6 KB as `/proc` reports it. The whole output of each run is
-  in `out/<variant>.txt`, which is not kept in the repository.
-- A rerun was given only the queries its variant had not answered yet;
-  the model is otherwise the same file. That the files run are the model
-  of the repository with the BREAK lines of their variant uncommented,
-  and with some queries removed, was checked by comparing them without
-  comments.
-- How a broken family is modelled changed during the runs. The first
-  version gave the attacker a destructor from a public key of the family
-  to its secret; on each of the three broken variants ProVerif passed the
-  limit of 2 GB within its first query (after 726 to 1122 seconds) and
-  was stopped. The variants now give the attacker every honest secret key
-  of the broken family, static and ephemeral (the lines tagged BREAK in
-  `hybrid_xk.pv`): the same power, since the attacker knows the secrets
-  of its own keys.
-- The first run of the unbroken model was lost in its fourth query: its
-  watchdog was stopped by hand, and ProVerif, its child, with it.
+  (`kem`), both broken (`both`). `none` is the model as it is. A broken
+  family is an attacker given every honest secret key of that family,
+  static and ephemeral (the lines tagged BREAK in the model).
+- Each variant in its own process, two at a time, under a watchdog that
+  stops it above 3 GB of memory or after 40 minutes. Times are wall
+  clock on a shared four-core machine; memory is the peak resident size,
+  with 1 GB taken as 10^6 KB as `/proc` reports it. The whole output of
+  each run is in `out/<variant>.txt`, which is not kept in the
+  repository.
+- The responder's fresh names (`r2`, `er`, `r4`) are declared with an
+  empty argument list (`new er[]: exponent`), so that ProVerif represents
+  each by the session alone rather than by the session and every message
+  received before it. This changes ProVerif's abstraction, not the
+  process: a "true" stays valid, and the price is precision, an attack
+  ProVerif may report without being able to rebuild it as a trace
+  ("cannot be proved"). The runs of 2026-12-05 used the default
+  arguments (below).
 
 The queries, in the order ProVerif takes them: (1) `attacker(m3)`, (2)
 `attacker(page)`, (3) `attacker(secretR)`, (4) the responder's
 correspondence, (5) the initiator's, (6) and (7) the two sanity queries.
 
-| Variant | Run | Queries | Answered | Time | Peak memory | How it ended |
-|---|---|---|---|---|---|---|
-| none | 1 | 1-7 | 1, 2, 3 true | about 2300 s | not recorded | stopped by hand in query 4 |
-| none | 2 | 4-7 | none | 7672 s | 3.5 GB | stopped by hand in query 4, as no longer needed (below) |
-| dh | 1 | 1-7 | 1, 2, 3, 4 true | 1206 s | 2.0 GB (limit) | stopped by the watchdog in query 5 |
-| dh | 2 | 5-7 | 5 true; 6, 7 false (reachable) | 761 s | 2.1 GB | finished |
-| kem | 1 | 1-7 | none | 977 s | 2.0 GB (limit) | stopped by the watchdog in query 1 |
-| kem | 2 | 1-7 | none | 2402 s | 4.0 GB | stopped at 40 minutes in query 1 |
-| both | 1 | 1-7 | none | 621 s | 2.0 GB (limit) | stopped by the watchdog in query 1 |
-| both | 2 | 1-7 | none | 2401 s | 3.7 GB | stopped at 40 minutes in query 1 |
+Runs of 2026-12-07, the model as committed:
+
+| Variant | Answered | Time | Peak memory | How it ended |
+|---|---|---|---|---|
+| none | 1-5 true; 6, 7 false (reachable) | 1624 s | 1.0 GB | finished |
+| kem | 1-5 true; 6, 7 false (reachable) | 1466 s | 0.9 GB | finished |
+| dh | 1-4 true | 2402 s | 1.7 GB | stopped at 40 minutes in query 5 |
+| both | 1, 2 false, with an attack trace; 3, 4 cannot be proved | 2401 s | 1.6 GB | stopped at 40 minutes in query 5 |
+
+Queries 5 to 7 of `dh` were answered on 2026-12-05 with the default name
+arguments: 5 true, 6 and 7 false (reachable), in 761 s and 2.1 GB. Both
+representations abstract the same process, so those answers stand for
+it; with the two together every query of `dh` is answered.
 
 ## What the queries say
 
@@ -73,39 +71,29 @@ correspondence, (5) the initiator's, (6) and (7) the two sanity queries.
 
 ## What was found
 
-- **X25519 broken (`dh`): every query answered.** The three secrecy
-  queries and both correspondences are true, and both sanity events are
-  reachable. With every honest X25519 secret, static and ephemeral, given
-  to the attacker, the ML-KEM secrets alone keep the initiator's identity
-  and the first frames secret, and keep both sides authenticated, in this
-  model. This is the X25519 half of the hybrid claim.
-- **The sanity traces are honest runs.** In both, the attacker passes
-  each message on unchanged and uses none of the keys it was given; the
-  correspondences are therefore not true merely because a side never
-  finishes.
-- **Nothing broken (`none`): queries 1 to 3 true by ProVerif; 4 to 7
-  follow from `dh`, by argument, not by ProVerif.** The second run was
-  stopped after 7672 s still in query 4. The `dh` file is the unbroken
-  model with three outputs on a public channel added (the BREAK-DH
-  lines), and nothing else; every trace of the unbroken model is a trace
-  of `dh` in which the attacker receives those outputs and ignores them,
-  with the same events. A secrecy or correspondence property true of
-  `dh` is therefore true of the unbroken model; and the honest runs
-  above, which use none of the added outputs, are traces of the unbroken
-  model too.
-- **ML-KEM broken (`kem`): not concluded.** Stopped at 40 minutes and
-  4.0 GB, in query 1. There is no ProVerif result for the other half of
-  the hybrid claim: that with ML-KEM broken, X25519 alone protects the
-  handshake.
-- **Both broken (`both`): not concluded.** Stopped at 40 minutes and
-  3.7 GB, in query 1. The attack expected there, the attacker learning
-  `m3`, was not shown, so these runs do not show either that the model
-  finds the attack it should when both families fall.
-- **No counterexample.** No security query was found false.
-- Why `dh` finishes and the other variants do not was not investigated.
-  An answer for `kem` and `both`, with more memory and time or with the
-  model split per query, is left open; Stage 1 reruns the model if the
-  handshake changes (`docs/hybrid/IMPLEMENTATION_PLAN.md` section 5).
+- **Nothing broken, X25519 broken, ML-KEM broken: every query holds.**
+  The initiator's identity, its first frame and the responder's first
+  frame stay secret, and both correspondences hold, injectively; in each
+  variant both sides can finish. With either family's every honest
+  secret given to the attacker, the other family alone protects the
+  handshake, in this model: both halves of the hybrid claim.
+- **Both broken: the model finds the attack.** ProVerif rebuilt a trace
+  in which the attacker, with the leaked keys, decrypts the payload of
+  message 3, and one for the first frame. Queries 3 and 4 are attacks
+  too, expected since the attacker then holds every key, but ProVerif
+  did not rebuild a trace for them; it did not reach queries 5 to 7. The
+  variant shows that the BREAK lines give the attacker the power they
+  should.
+- **No counterexample** in the variants where a family holds.
+- **How the runs got there.** On 2026-12-05, with the default name
+  arguments, only `dh` finished; `kem` and `both` were stopped at 40
+  minutes and 4 GB in query 1, `none` after 7672 s and 3.5 GB in query 4
+  (queries 1 to 3 true). Before that, two versions were stopped for
+  memory: one with the transcript hash as associated data (8 GB in three
+  minutes), one that modelled a break as a destructor from a public key
+  to its secret (2 GB within the first query of each broken variant). On
+  2026-12-07, the empty argument lists brought query 1 of `kem` from no
+  answer in 40 minutes to an answer in 6 seconds and 80 MB.
 
 ## Assumptions
 
@@ -115,8 +103,8 @@ correspondence, (5) the initiator's, (6) and (7) the two sanity queries.
   free functions; ChaCha20-Poly1305 is an authenticated encryption that
   decrypts only with the key and associated data it sealed with.
 - A broken family is an attacker who is given every honest secret key of
-  that family, static and ephemeral (the BREAK lines); it knows the
-  secrets of its own keys already. Partial breaks are not modelled.
+  that family, static and ephemeral; it knows the secrets of its own keys
+  already. Partial breaks are not modelled.
 - One honest initiator and one honest responder, each with any number of
   sessions (`!`), and an attacker that controls the network and knows
   both static public keys.
@@ -128,11 +116,10 @@ correspondence, (5) the initiator's, (6) and (7) the two sanity queries.
   initiator's static keys, which is what a verified credential binds; a
   flaw in those checks is outside what the model can find.
 - The associated data of each encryption is a constant naming its place
-  in the handshake, not the transcript hash. With the hash, a first run
-  took 8 GB of memory in three minutes and was stopped. The chaining key,
-  through which every DH and KEM secret passes, still binds the
-  handshake; the transcript's binding of the cleartext parts is not
-  modelled separately.
+  in the handshake, not the transcript hash. The chaining key, through
+  which every DH and KEM secret passes, still binds the handshake; the
+  transcript's binding of the cleartext parts is not modelled
+  separately.
 - The responder's unused ephemeral ML-KEM key of message 2 and the AEAD
   nonces are left out.
 - No compromise of long-term keys during or after a session: forward

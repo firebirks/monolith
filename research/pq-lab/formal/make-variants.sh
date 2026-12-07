@@ -4,8 +4,8 @@
 # Expected, if the model is right: every secrecy and authentication query
 # true in the first three and false in the last; the two sanity queries
 # (both sides can finish) false in all four. The whole output of each run
-# is kept in out/<variant>.txt. The runs need hours and gigabytes, and on
-# 2026-12-05 only the X25519 variant finished: see RESULTS.md.
+# is kept in out/<variant>.txt. A run takes 25 minutes or more and up to
+# 2 GB; RESULTS.md records what each answered and in what time.
 set -eu
 cd "$(dirname "$0")"
 mkdir -p out

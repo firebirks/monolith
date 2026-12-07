@@ -409,15 +409,13 @@ New invariants proposed (numbered H1 to H9 here; they take S numbers when
   file per set of broken families. It was run with ProVerif 2.05 (built
   without privileges in the research WSL environment, PQ-14). Results,
   times, assumptions and limits: `research/pq-lab/formal/RESULTS.md`.
-  In short: with X25519 broken, every query is answered, and the
-  secrecy of the initiator's identity and first frames and both
-  correspondences (AuI, AuR, injective) are true; the sanity queries
-  show both sides can finish. With nothing broken, ProVerif answered the
-  secrecy queries; the correspondences follow from the X25519-broken
-  results by argument. With ML-KEM broken, and with both broken, no
-  query was answered within 4.5 GB and 40 minutes: there is no ProVerif
-  result yet for X25519 alone protecting the handshake, nor a shown
-  attack when both families fall. No counterexample was found.
+  In short: with nothing broken, with X25519 broken and with ML-KEM
+  broken, the secrecy of the initiator's identity and of the first
+  frames and both correspondences (AuI, AuR, injective) are true, and
+  the sanity queries show both sides can finish: either family alone
+  protects the handshake, in this model. With both broken, ProVerif
+  finds the expected attack on the payload of message 3, with a trace.
+  No counterexample was found where a family holds.
 - What the model leaves out: signatures, the log, the credential's checks
   and the fetch (the responder accepts exactly the initiator's static
   keys, as a verified credential binds them); the transcript hash as
@@ -432,7 +430,6 @@ Residual risks:
 
 - No proof of the exact construction; the combiner argument, the PQNoise
   proof and a symbolic model of the handshake (section 10) are the basis.
-  The model has no answer yet for ML-KEM broken (section 10).
 - One external test vector for the composite pair (RFC 10073 Appendix E).
 - ML-DSA-65 is category 3 where ML-KEM-1024 is category 5 (section 2).
 - Every post-quantum Rust implementation is unaudited (Fact, ADR 0015).

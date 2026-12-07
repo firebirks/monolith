@@ -2,8 +2,8 @@
    Noise_hybridXK_25519+MLKEM1024_ChaChaPoly_SHA256, as docs/hybrid/PROTOCOL.md
    section 9 states it.
 
-   Status: run with ProVerif 2.05 on 2026-12-05; RESULTS.md records what
-   it shows and what it does not.
+   Status: run with ProVerif 2.05 on 2026-12-05 and 2026-12-07;
+   RESULTS.md records what it shows and what it does not.
 
    X25519 is a Diffie-Hellman group with the usual equation; ML-KEM is a
    KEM whose shared secret is a function of the public key and the
@@ -23,7 +23,15 @@
    the first page of its log (page). Both are private names: they stand
    for what an observer must not learn, the initiator's identity.
 
-   Simplifications:
+   The responder's fresh names (r2, er, r4) are declared with an empty
+  argument list: ProVerif then represents each by the session alone,
+  not by the session and every message received before it. This
+  changes ProVerif's internal abstraction, not the process: a result
+  of "true" holds as before, at the price of precision. With the
+  default arguments, only the X25519-broken variant finished within 40
+  minutes and 4.5 GB (RESULTS.md).
+
+  Simplifications:
    - The associated data of each encryption is a constant that names its
      place in the handshake, not the transcript hash. A first version
      used the hash; ProVerif's terms grew with it until the run took 8 GB
@@ -142,10 +150,10 @@ let responder(sr: exponent, skr: kemsk, is: G, ik: kempk) =
   let x1 = adec(k2, ad1, c1) in
   if x1 = empty then
   (* message 2 *)
-  new r2: coins;
+  new r2[]: coins;
   let ct2 = kenc(eki, r2) in
   let ck3 = kdf1(ck2, kss(eki, r2)) in
-  new er: exponent;
+  new er[]: exponent;
   (*BREAK-DH out(c, er); BREAK-DH*)
   let ck4 = kdf1(ck3, g2b(exp(ei, er))) in
   let k4 = kdf2(ck3, g2b(exp(ei, er))) in
@@ -161,7 +169,7 @@ let responder(sr: exponent, skr: kemsk, is: G, ik: kempk) =
   let k5 = kdf2(ck4, g2b(exp(si, er))) in
   let x = adec(k5, ad3, c3) in
   (* message 4 *)
-  new r4: coins;
+  new r4[]: coins;
   let ck6 = kdf1(ck5, kss(ski, r4)) in
   let k6 = kdf2(ck5, kss(ski, r4)) in
   event ResponderRan(si, ski, exp(g, sr), kpk(skr));
