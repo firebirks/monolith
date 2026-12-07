@@ -21,9 +21,15 @@ use crate::prims::{self, DhKeypair, KemAlg, KemKeypair, SigAlg, SigKeypair};
 pub const SUITE: u8 = 1;
 /// The most key events one log page carries.
 pub const MAX_PAGE_EVENTS: usize = 8;
-/// The most key events a verifier takes from one connection. What is left
-/// is taken on the next connection, from where this one stopped.
+/// The most key events a verifier takes from one connection before its
+/// session is confirmed: fetch answers, the pages after message 4 and the
+/// pages for a device behind its log. What is left is taken on the next
+/// connection, from where this one stopped.
 pub const MAX_EVENTS_PER_CONNECTION: usize = 64;
+/// The most key events a verifier takes on one confirmed session, from
+/// EndpointUpdate and LogPage: a count apart from the one before the
+/// session was confirmed, which starts at 0 with the session.
+pub const MAX_EVENTS_PER_SESSION: usize = 64;
 
 /// The version byte of the card: Monolith Protocol v1.
 pub const CARD_VERSION: u8 = 1;
@@ -1092,19 +1098,35 @@ pub enum Step {
     OutOfBudget,
 }
 
-/// Following a log page by page within one connection: the limit of a
-/// connection, and the progress to keep for the next one.
+/// Following a log page by page within one budget, before admission or on
+/// a confirmed session, and the progress to keep for the next one.
 #[derive(Clone, Debug)]
 pub struct Follow {
     identity: [u8; 32],
     known: Option<Known>,
     from: u64,
     taken: usize,
+    budget: usize,
 }
 
 impl Follow {
-    /// Starts from what is held (none at a first contact).
+    /// Starts, before admission, from what is held (none at a first
+    /// contact), with the budget of `MAX_EVENTS_PER_CONNECTION`.
     pub fn new(identity: [u8; 32], held: Option<Known>) -> Result<Self, HybridError> {
+        Self::with_budget(identity, held, MAX_EVENTS_PER_CONNECTION)
+    }
+
+    /// Starts on a confirmed session, from the log held of the contact,
+    /// with the budget of `MAX_EVENTS_PER_SESSION`.
+    pub fn in_session(identity: [u8; 32], held: Known) -> Result<Self, HybridError> {
+        Self::with_budget(identity, Some(held), MAX_EVENTS_PER_SESSION)
+    }
+
+    fn with_budget(
+        identity: [u8; 32],
+        held: Option<Known>,
+        budget: usize,
+    ) -> Result<Self, HybridError> {
         if held.as_ref().is_some_and(|k| k.state.identity != identity) {
             return Err(HybridError::Mismatch);
         }
@@ -1114,6 +1136,7 @@ impl Follow {
             known: held,
             from,
             taken: 0,
+            budget,
         })
     }
 
@@ -1124,7 +1147,7 @@ impl Follow {
 
     /// Takes one page.
     pub fn page(&mut self, page: &LogPage) -> Result<Step, HybridError> {
-        if self.taken + page.events.len() > MAX_EVENTS_PER_CONNECTION {
+        if self.taken + page.events.len() > self.budget {
             return Ok(Step::OutOfBudget);
         }
         self.taken += page.events.len();

@@ -272,10 +272,10 @@ verifier (section 12.1).
 
 ### D. Malformed, truncated, duplicated, reordered or oversized frames
 
-- Lengths are validated before reading (S10). The largest unit ever held is
-  one frame, or a fetch answer of 48821 bytes (S26). A log is read one page
-  at a time, at most 8 events a page and 64 events a connection. Fields
-  have explicit maxima (S11).
+- Lengths are validated before reading (S10). The largest unit ever held
+  is one frame, or a fetch answer of 48821 bytes (S26). A log is read one
+  page at a time, at most 8 events a page, 64 events a connection before
+  admission and 64 a confirmed session. Fields have explicit maxima (S11).
 - Frames are authenticated in order; duplication or reordering fails
   authentication and ends the session.
 - Truncation ends the session; a partial message is never acted on.

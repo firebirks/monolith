@@ -1086,9 +1086,10 @@ checked.
 | Constant | Value | What it bounds | Why |
 | --- | --- | --- | --- |
 | `MAX_PAGE_EVENTS` | 8 | Events in one page: 43706 bytes at most (10 + 5462 x 8). | The most one page makes a side verify is 8 composite signatures, 2.8 ms in the lab. |
-| `MAX_EVENTS_PER_CONNECTION` | 64 | Events one side takes from one connection, repeated events included: 8 pages, 349648 bytes of pages, about 350 KB. | A side that starts from nothing and asks again with one event of overlap takes 57 new events (8 + 7 x 7). It bounds the work to about 20 ms (19.6 ms in the lab for 64 taken and 57 verified) and the memory to about 405 KiB. Beyond it a fetching initiator ends the stream, a side in a session sends no more LogRequest, and a responder reads at most 8 pages after message 4. |
-| `MAX_FETCH_REQUESTS_PER_STREAM` | 8 | Fetch answers on one stream. The next 56 bytes are taken as the start of message 1 without a check. | The limit of a connection, 64 events, in pages of 8. At most 8 x 48821 = 390568 bytes of answers a stream. |
-| `MAX_LOG_REQUESTS_PER_SESSION` | 8 | LogRequest messages one side sends on one session, one outstanding at a time. A ninth is a violation. | The limit of a connection in pages of 8. The events of EndpointUpdate and of LogPage count against the same 64, so with an EndpointUpdate page the requests that can still be answered are fewer. |
+| `MAX_EVENTS_PER_CONNECTION` | 64 | Events one side takes from one connection before its session is confirmed (fetch answers, the pages after message 4, the pages for a device behind its log), repeated events included: 8 pages, 349648 bytes of pages, about 350 KB. | A side that starts from nothing and asks again with one event of overlap takes 57 new events (8 + 7 x 7). It bounds the work to about 20 ms (19.6 ms in the lab for 64 taken and 57 verified) and the memory to about 405 KiB. Beyond it a fetching initiator ends the stream, a responder reads at most 8 pages after message 4, and a restoring initiator connects again. |
+| `MAX_EVENTS_PER_SESSION` | 64 | Events one side takes on one confirmed session, from EndpointUpdate pages and LogPage answers, repeated events included, counted from 0 when the session is confirmed. | Kept apart from the count before confirmation: an initiator whose log has 64 events or more fills that count in every handshake, and must still be able to send an EndpointUpdate. It bounds the work of a session to 64 composite verifications of events, about 20 ms. Beyond it a side sends no more LogRequest, and ends the session with Close on an EndpointUpdate whose page would pass it. |
+| `MAX_FETCH_REQUESTS_PER_STREAM` | 8 | Fetch answers on one stream. The next 56 bytes are taken as the start of message 1 without a check. | The limit of a connection before admission, 64 events, in pages of 8. At most 8 x 48821 = 390568 bytes of answers a stream. |
+| `MAX_LOG_REQUESTS_PER_SESSION` | 8 | LogRequest messages one side sends on one session, one outstanding at a time. A ninth is a violation. | `MAX_EVENTS_PER_SESSION` in pages of 8. The events of EndpointUpdate count against the same 64, so with an EndpointUpdate page the requests that can still be answered are fewer. |
 | pages after message 4 | 8 | Pages the initiator sends, and the responder reads, after message 4: at most 64 events. The count of the first page gives their number; every later page carries the same count. | The initiator's log is a function of its own log alone (`PROTOCOL.md` section 4.7). |
 | length of a log | none | Nothing bounds the number of events of a log. The sequence number is 64 bits, and one that would pass 2^64 - 1 is invalid. | A verifier checks one event at a time from a state of 2088 bytes (identity, sequence number and digest of the head, authority keys, commitment). What bounds the work is the page and the connection, not the life of the identity. |
 | fetch answer, amplification | 48821 bytes for 56 | Largest answer, its length field included, for one request, inside Tor, towards holders of the card only. | A page of 8 events (43706), the credential (5079), the salt (16), the tag (16) and the length field (4): 5121 + 5462 x 8 + 4 = 48821. |
@@ -1172,16 +1173,19 @@ a flood; they do not touch `MAX_UNKNOWN_SESSIONS` or
 0.003 ms to refuse a request, 0.011 ms to answer one with a page of 1
 event, and to be measured at Stage 3 for a page of 8.
 
-Events taken per connection. `MAX_EVENTS_PER_CONNECTION` counts events
-taken from fetch answers, from LogPage frames and from EndpointUpdate
-pages, repeated events included, on one stream. A side stops at 64 as
-section 14.1 says; the work of a connection is at most 64 composite
-verifications of events and the verification of one credential, about 22
-ms. One count covers the connection: the pages the responder read in
-`LogExchange` count in the same total as a later EndpointUpdate or
-LogPage, and a side that receives an EndpointUpdate whose page would
-take the count above 64 does not take it and ends the session with
-Close (`PROTOCOL.md` section 17.4).
+Events taken per connection and per session. Two counts, kept apart
+(`PROTOCOL.md` section 17.4). `MAX_EVENTS_PER_CONNECTION` counts the
+events a side takes on one stream before its session is confirmed: fetch
+answers, the initiator's pages in `LogExchange` and the pages for a
+device behind its log. `MAX_EVENTS_PER_SESSION` counts those it takes on
+the confirmed session: EndpointUpdate pages and LogPage answers. Both
+include repeated events, and each stops at 64 as section 14.1 says. One
+count for both would not do: an initiator whose log has 64 events or
+more fills it in every handshake, and its contacts could then never take
+its EndpointUpdate. The work of a connection is at most 64 composite
+verifications of events and one credential before admission, about 22
+ms, and as much again on the session; a session that would pass its
+count ends with Close and the next one starts from 0.
 
 Memory held for a stranger's log. A responder that reads the pages of an
 initiator it holds nothing of keeps the verified log, at most 64 events

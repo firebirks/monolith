@@ -1275,7 +1275,8 @@ listed in `mutation/README.md`.
   whose count of events is 0 or above 8, is refused before any signature
   is checked (section 17.1). No other allocation size comes from peer
   input. A log has no length bound but is never read whole: a connection
-  takes at most 64 events, a page at a time (section 17.4).
+  takes at most 64 events before its session is confirmed and 64 on the
+  confirmed session, a page at a time (section 17.4).
 - Tests: T-FRAME-1 to T-FRAME-6, fuzz targets `frame_stream`,
   `frame_plaintext`, `handshake_responder`, `handshake_initiator` and
   `session_frames`.
@@ -1294,9 +1295,10 @@ listed in `mutation/README.md`.
   `monolith_protocol::limits`.
 - Protocol v1: the new maxima are those of PROTOCOL.md sections 16.1
   (event, 5462 bytes), 11.5 (credential, 5079 bytes), 17.1 and 17.4 (8
-  events a page, 64 events a connection), 18 (8 fetch requests a stream,
-  an answer of at most 48817 bytes after its length) and 19.2 (the forms
-  of the kit), with the values of `RESOURCE_LIMITS.md`.
+  events a page, 64 events a connection before admission, 64 a confirmed
+  session), 18 (8 fetch requests a stream, an answer of at most 48817
+  bytes after its length) and 19.2 (the forms of the kit), with the values
+  of `RESOURCE_LIMITS.md`.
 - Lab model (design evidence, not product tests): `tests/hybrid.rs`
   (`a_page_holds_at_most_eight_consecutive_events_and_is_checked_before_any_signature`).
 - Product tests: Stage 3 (max and max+1 for each new field).
@@ -1338,7 +1340,8 @@ listed in `mutation/README.md`.
 - Mechanism: the largest unit the parser holds is one frame (S10): at most
   a fetch answer of 48821 bytes, read after its length was checked, in
   Protocol v1. No message spans frames. A log is read one page at a time,
-  and one connection gives at most 64 events (PROTOCOL.md section 17.4).
+  and one connection gives at most 64 events before admission and 64 on
+  its session (PROTOCOL.md section 17.4).
   File data is written to disk chunk by chunk; chat text fits in one
   frame.
 - Tests: T-RES-1 (memory high-water mark under hostile input), fuzzing with
@@ -1347,14 +1350,15 @@ listed in `mutation/README.md`.
 ### S27. Malformed input causes bounded failure
 
 - Mechanism: decoders return `ProtocolError`; the workspace lints forbid
-  `unwrap`, `expect`, `panic!`, unchecked indexing and unchecked arithmetic
-  in non-test code. Each session runs in its own supervised task, so a bug
-  that still panics ends one session, is counted, and does not take the
-  process down. State is written only after validation (S28). In Protocol
-  v1 the work a peer can cause is bounded too: at most 8 composite
-  verifications for a page, 64 events for a connection and one credential
-  (PROTOCOL.md sections 4.5 and 17.4), and an invalid page changes nothing
-  and ends the connection (section 17.2).
+  `unwrap`, `expect`, `panic!`, unchecked indexing and unchecked
+  arithmetic in non-test code. Each session runs in its own supervised
+  task, so a bug that still panics ends one session, is counted, and does
+  not take the process down. State is written only after validation (S28).
+  In Protocol v1 the work a peer can cause is bounded too: at most 8
+  composite verifications for a page, 64 events before admission and one
+  credential, and 64 events on a confirmed session (PROTOCOL.md sections
+  4.5 and 17.4), and an invalid page changes nothing and ends the
+  connection (section 17.2).
 - Tests: all fuzz targets, T-MAL-*.
 
 ### S30. Signed structures have exactly one valid encoding

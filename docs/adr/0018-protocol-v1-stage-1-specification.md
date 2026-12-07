@@ -80,11 +80,17 @@ and the two items the design left open.
    that fetches holds a slot of `MAX_INBOUND_HANDSHAKES` like any stream
    not yet authenticated; the design's "budget of unknown sessions" for
    fetch answers counted authenticated peers and is not used.
-9. **One count of events per connection.** `MAX_EVENTS_PER_CONNECTION`
-   covers every page a side takes on a connection, fetch answers, the
-   pages after message 4 and those of a session alike. An EndpointUpdate
-   whose page would go beyond it is not taken, and the session ends with
-   Close; the next connection starts a new count.
+9. **Two counts of events, before admission and on the session**
+   (corrected by the review; the first text had one count per
+   connection). `MAX_EVENTS_PER_CONNECTION` covers the pages a side takes
+   before its session is confirmed: fetch answers, the pages after
+   message 4 and those of a device behind its log. `MAX_EVENTS_PER_SESSION`
+   (64) covers those of the confirmed session: EndpointUpdate and
+   LogPage. With one count, an initiator whose log has 64 events or more
+   filled it in every handshake, and the responder then refused every
+   EndpointUpdate of it. An EndpointUpdate whose page would go beyond the
+   session's count is not taken, and the session ends with Close; the
+   next session starts a new count.
 10. **Two limits left open** (`PROTOCOL.md` section 21): the value of
     `HANDSHAKE_TIMEOUT` for an initiator's log of many pages (P13), and
     the storage of logs and the limits of the vault (P14), both for

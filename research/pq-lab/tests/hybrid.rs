@@ -556,6 +556,42 @@ fn a_log_has_no_length_bound_and_is_followed_across_connections() {
 }
 
 #[test]
+fn the_pages_of_a_session_have_a_budget_apart_from_those_of_the_handshake() {
+    // An initiator with 64 events: its pages after message 4 fill the
+    // budget before admission in every handshake.
+    let mut ctl = with_rotations(63);
+    let identity = ctl.identity();
+    // The responder already holds the log, taken over earlier connections.
+    let mut known = first(&ctl.log);
+    while known.state.count() < ctl.log.len() as u64 {
+        assert_eq!(
+            known.offer(&LogPage::of(&ctl.log, known.state.sn)),
+            Accept::Updated
+        );
+    }
+    let mut handshake = Follow::new(identity, Some(known)).unwrap();
+    for page in initiator_pages(&ctl.log) {
+        assert_eq!(handshake.page(&page).unwrap(), Step::Done);
+    }
+    // On the session that follows it rotates and sends an EndpointUpdate.
+    rotate(&mut ctl);
+    let update = LogPage::of(&ctl.log, ctl.log.len() as u64 - 8);
+    // One count for both would refuse it.
+    let mut one_count = handshake.clone();
+    assert_eq!(one_count.page(&update).unwrap(), Step::OutOfBudget);
+    // The session's own count takes it.
+    let held = handshake.into_known().unwrap();
+    let mut session = Follow::in_session(identity, held).unwrap();
+    assert_eq!(session.page(&update).unwrap(), Step::Done);
+    assert_eq!(session.known().unwrap().state, *ctl.state());
+    // And it is bounded too: 8 pages of 8 events, then nothing more.
+    for _ in 1..MAX_EVENTS_PER_SESSION / MAX_PAGE_EVENTS {
+        assert_eq!(session.page(&update).unwrap(), Step::Done);
+    }
+    assert_eq!(session.page(&update).unwrap(), Step::OutOfBudget);
+}
+
+#[test]
 fn a_credential_under_a_head_the_contact_has_not_reached_is_refused() {
     let mut ctl = Controller::incept();
     let card = Card::of(

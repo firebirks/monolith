@@ -1219,8 +1219,9 @@ asks.
 - At most one outstanding: a side sends a LogRequest only once the
   LogPage of its previous one was received. A second while one is
   outstanding is a violation.
-- At most 8 on one session (`MAX_LOG_REQUESTS_PER_SESSION`), the limit of
-  a connection in pages of 8. A ninth is a violation.
+- At most 8 on one session (`MAX_LOG_REQUESTS_PER_SESSION`), the budget
+  of a session, `MAX_EVENTS_PER_SESSION`, in pages of 8. A ninth is a
+  violation.
 
 The receiver answers with a LogPage of its own log that starts at `from`,
 or at its last event if `from` is past it, with up to 8 events. It answers
@@ -1244,9 +1245,9 @@ A LogPage is received in exactly three places:
 
 A page must be of the log of the identity it concerns (the peer's own, or
 in section 4.8 the receiver's own), and is taken by section 17.2. The
-events a side takes on one session count against
-`MAX_EVENTS_PER_CONNECTION` (section 17.4), those of EndpointUpdate
-included.
+pages of `LogExchange` and of section 4.8 count against
+`MAX_EVENTS_PER_CONNECTION`, those of a confirmed session, EndpointUpdate
+included, against `MAX_EVENTS_PER_SESSION` (section 17.4).
 
 ## 9. Text rules
 
@@ -2828,22 +2829,40 @@ Where a side asks for a page depends on the path:
 - A restoring initiator taking the pages of section 4.8 connects again
   for the rest while the count is above what it holds.
 
-### 17.4 Limits of a page and of a connection
+### 17.4 Limits of a page, a connection and a session
+
+A side counts the events it takes in two budgets, one for the pages that
+authenticate a peer and one for the pages of a confirmed session. They
+are kept apart so that the pages of a handshake never use up what a
+session needs: an initiator whose log has 64 events or more fills the
+first budget in every handshake, and must still be able to announce a
+rotation or a successor on the session that follows.
 
 - A page carries at most 8 events (`MAX_PAGE_EVENTS`), 43706 bytes: the
   most one page makes a side verify is 8 composite signatures.
-- A side takes at most 64 events from one connection
-  (`MAX_EVENTS_PER_CONNECTION`), repeated events included: about 350 KB,
-  and 57 new events when it starts from nothing with one event of
-  overlap per request. One count covers every page the side takes on the
-  connection: fetch answers, the initiator's pages after message 4, the
-  pages of section 4.8, EndpointUpdate and LogPage. Beyond it the side
-  takes no more pages on that connection: a fetching initiator ends the
-  stream, a responder reads at most 8 pages after message 4, a side in a
-  session sends no more LogRequest, and a side that receives an
-  EndpointUpdate whose page would take its count above 64 does not take
-  it and ends the session with Close. The next connection starts a new
-  count.
+- Before its session is confirmed, a side takes at most 64 events from
+  one connection (`MAX_EVENTS_PER_CONNECTION`), repeated events included:
+  fetch answers, the initiator's pages after message 4 and the pages of
+  section 4.8. About 350 KB, and 57 new events when it starts from
+  nothing with one event of overlap per request. Beyond it the side takes
+  no more pages before the session is confirmed: a fetching initiator
+  ends the stream, a responder reads at most 8 pages after message 4 (the
+  most an initiator sends), and a restoring initiator connects again. The
+  next connection starts a new count.
+- On a confirmed session (`AuthenticatedContact`), a side takes at most
+  64 events (`MAX_EVENTS_PER_SESSION`), repeated events included:
+  EndpointUpdate pages and the LogPage answers to its LogRequest. The
+  count starts at 0 when the session is confirmed, whatever the side took
+  before on the connection. Beyond it a side sends no more LogRequest,
+  and a side that receives an EndpointUpdate whose page would take its
+  count above 64 does not take it and ends the session with Close; the
+  next session starts a new count. An identity changes its log, its
+  endpoint or its transport keys rarely, so a session that reaches the
+  limit is either following a long log, which the next session goes on
+  with, or a peer that sends pages to cost work, which the limit bounds.
+- The work of one connection is therefore at most 128 composite
+  verifications of events, 64 before admission and 64 after, and the
+  verification of the credentials it carries.
 - Progress of a fetch is kept: what an initiator verified stays with the
   contact its user is adding, durably (S31), and the next connection goes
   on from it. A responder keeps nothing of an initiator it has not
@@ -2928,16 +2947,16 @@ the stream, keeps its progress, and goes on at the next connection.
 
 ### 18.5 Rate limits
 
-A stream that fetches holds one of the `MAX_INBOUND_HANDSHAKES` slots
-from its start, as every stream that is not yet authenticated does; the
-fetch has no budget of its own (`RESOURCE_LIMITS.md` section 14.3). The
+A stream that fetches holds one of the `MAX_INBOUND_HANDSHAKES` slots from
+its start, as every stream that is not yet authenticated does; the fetch
+has no budget of its own (`RESOURCE_LIMITS.md` section 14.3). The
 responder answers at most 8 requests on one stream: the limit of a
-connection, 64 events, in pages of 8. The amplification is an answer of
-at most 48821 bytes, its length included, for a request of 56, inside
-Tor, towards card holders only. The fetch on a stream must end within
-`FETCH_TIMEOUT` of the stream's start; `HANDSHAKE_TIMEOUT` then runs
-from the end of the last answer (section 4.5), so a stream holds its slot
-for at most the sum of the two before the initiator is authenticated.
+connection before admission, 64 events, in pages of 8. The amplification
+is an answer of at most 48821 bytes, its length included, for a request of
+56, inside Tor, towards card holders only. The fetch on a stream must end
+within `FETCH_TIMEOUT` of the stream's start; `HANDSHAKE_TIMEOUT` then
+runs from the end of the last answer (section 4.5), so a stream holds its
+slot for at most the sum of the two before the initiator is authenticated.
 
 ## 19. Recovery kit
 
