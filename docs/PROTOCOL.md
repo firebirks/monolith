@@ -316,9 +316,12 @@ and from the `skem` of message 1 (its ML-KEM key). The initiator sends its
 transport keys, card and credential only after that, in message 3,
 encrypted so that only that responder can read them.
 
-The initiator's ML-KEM transport key is proven by the `skem` of message 4:
-the responder takes the initiator's transport keys as authenticated only
-when the initiator's first frame after message 4 decrypts. It takes the
+The initiator's ML-KEM transport key is proven by nothing in the
+handshake messages: message 4 is the responder's encapsulation to it. Only
+the initiator's first frame after message 4, under keys that depend on
+that encapsulation, shows that the initiator could decapsulate it, so the
+responder takes the initiator's transport keys as authenticated only when
+that frame decrypts. It takes the
 initiator's identity as authenticated only when the credential of message
 3 has verified with the initiator's log (section 4.7).
 
@@ -560,10 +563,15 @@ the end of the connection.
   3 only after the responder was authenticated by both families, and only
   to keys that may learn it.
 - After message 4 the initiator knows that the responder processed
-  message 3 and derived the session keys.
+  message 3: the empty payload of message 4 is sealed under a key that
+  depends on the chaining key after message 3 and on the secret of
+  message 4. That confirms the responder's keys to the initiator; it
+  confirms nothing about the initiator.
 - The responder authenticates the initiator's transport keys only when the
-  initiator's first frame after message 4 decrypts: the initiator's ML-KEM
-  key is proven by the `skem` of message 4. It authenticates the
+  initiator's first frame after message 4 decrypts: that frame is the
+  only proof that the initiator holds its static ML-KEM key, because its
+  key depends on the secret the responder encapsulated to that key in
+  message 4. It authenticates the
   initiator's identity only when the credential has verified with the log
   (section 4.7). It MUST NOT admit the initiator, deliver anything from it
   or change any state for it before both.

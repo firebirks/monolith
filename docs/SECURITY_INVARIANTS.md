@@ -1326,7 +1326,8 @@ listed in `mutation/README.md`.
   the records none, blocked, requested and accepted).
 - Protocol v1: unchanged in shape. For the responder "authenticated" now
   means after the initiator's first frame after message 4 decrypts (its
-  ML-KEM transport key is proven by the `skem` of message 4) and its log
+  ML-KEM transport key is proven by that frame, whose key depends on the
+  secret the responder encapsulated to it in message 4) and its log
   and credential have verified (PROTOCOL.md sections 4.7 and 4.9). Until
   then the session is in LogExchange (section 7), which accepts nothing
   but LogPage frames from the initiator, and nothing is delivered or
@@ -1583,18 +1584,24 @@ listed in `mutation/README.md`.
 ### S34. Session keys and ephemeral keys never leave the session objects
 
 - Mechanism: the ephemeral private keys (X25519 and ML-KEM-1024), the KEM
-  shared secrets, the chaining key and the cipher keys of a session exist only inside the Noise state that a handshake or
-  session object owns. No function of `monolith-session` returns them, no
-  type that holds them can be serialized or cloned, and the crate has no
-  storage and no logging. There is no resumption, no pre-shared key and no
-  ticket, so nothing of one session is input to another. A session drops
-  its cipher keys when it ends, not when its object is dropped. The
-  transport private keys, the X25519 and the ML-KEM-1024 key, are the only
-  secrets of the session layer that outlive a session; they are held in
-  types that erase them on drop and are passed to the Noise engine by
-  reference. Protocol v1: unchanged.
-- Residual: erasure is best effort, and the Noise library does not erase
-  what it holds itself (`CRYPTOGRAPHY.md` section 8).
+  shared secrets, the chaining key and the cipher keys of a session exist
+  only inside the Noise state that a handshake or session object owns. No
+  function of `monolith-session` returns them, no type that holds them can
+  be serialized or cloned, and the crate has no storage and no logging.
+  There is no resumption, no pre-shared key and no ticket, so nothing of
+  one session is input to another. A session drops its cipher keys when it
+  ends, not when its object is dropped. The transport private keys, the
+  X25519 and the ML-KEM-1024 key, are the only secrets of the session
+  layer that outlive a session; they are held in types that erase them on
+  drop and are passed to the Noise engine by reference. Protocol v1: the
+  engine is Monolith's own (ADR 0015) and erases the chaining key at
+  `Split()`, as soon as the cipher states are derived from it, and the
+  rest of the handshake state when the handshake ends; the handshake hash,
+  which is not secret, is all that remains.
+- Residual: erasure is best effort. In the classical baseline the Noise
+  library does not erase what it holds itself; in Protocol v1 whether the
+  post-quantum libraries clear their internal state is checked at Stage 2
+  (`CRYPTOGRAPHY.md` section 8).
 - Tests: review of the public API of `monolith-session`; `Debug` tests of
   every type, among them what a session returns (`tests::frames`);
   `tests::frames` (the keys are gone after a violation, after a Close in
@@ -1953,8 +1960,15 @@ tests: Stage 3".
   identity under a key state the responder holds other than the head,
   after every page agreed with what it holds and the credential verified
   with the keys of that state, and only if the record is not in conflict
-  and not abandoned; it admits nothing and stores nothing. What it shows
-  is that it holds the identity, to a holder of the identity's keys.
+  and not abandoned; it admits nothing and stores nothing. What it shows,
+  and nothing more, is that it holds a record of the identity that is
+  neither in conflict nor abandoned, and its count of the identity's log
+  with the events after the peer's last one. The peer is a holder of the
+  transport keys of a past credential of the identity, or of the
+  authority keys of a past key state, with which it can sign one; with
+  both signature families broken, anyone who holds the identity's log
+  (`THREAT_MODEL.md` section 10.2, accepted by the owner, ADR 0018
+  decision 2).
   Second, section 4.7: for a log longer than 64 events whose events before
   the last 64 the responder does not hold, the responder reads every page,
   ends the connection and keeps nothing, and the initiator learns by the

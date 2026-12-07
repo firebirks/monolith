@@ -115,9 +115,21 @@ Why these.
   256-bit key, which keeps 128 bits of security against a quantum
   adversary that attacks the key by search.
 - SHA-256 is the hash of the handshake and of every digest and
-  commitment: it has collision resistance of 128 bits and second preimage
-  resistance of 256, which a quantum adversary halves to about 85 and 128
-  bits (Design). The Noise specification states no preference between
+  commitment. Against a classical adversary it has collision resistance
+  of 128 bits and preimage and second preimage resistance of 256. Against
+  a quantum adversary, Grover's search finds a preimage or a second
+  preimage in about 2^128 evaluations made one after another, so that
+  margin is 128 bits (Argued). Collisions do not fall to 85 bits: the
+  Brassard-Hoyer-Tapp algorithm needs about 2^85 queries only with about
+  2^85 entries of memory that the quantum computer can read in
+  superposition, and counted with the hardware it needs, no known quantum
+  collision search beats classical parallel collision search, about
+  2^128 operations for SHA-256 (Argued: Bernstein, SHARCS 2009). NIST's
+  call for post-quantum proposals defines its security category 2 by a
+  collision search on a 256-bit hash, SHA-256 or SHA3-256, above key
+  search on AES-128 for category 1 (Fact). The collision resistance of
+  SHA-256 is therefore taken as about 128 bits against both adversaries
+  (Design). The Noise specification states no preference between
   SHA-256 and BLAKE2s; SHA-256 is the more widely analyzed and SHA-2 is
   in the dependency tree anyway. SHA-512 appears only where RFC 10073
   puts it.
@@ -382,14 +394,17 @@ into the handshake hash `h`. Each token adds one input:
 | `ee` | 2 | X25519 between the two ephemeral keys | an ephemeral classical contribution: forward secrecy under X25519 |
 | `s` | 3 | the initiator's static keys, encrypted into `h` | the initiator's keys, to the responder, sealed under keys of both families |
 | `se` | 3 | X25519 between the initiator's static key and the responder's ephemeral key | the initiator must hold its static X25519 key |
-| `skem` | 4 | the secret of an encapsulation to the initiator's static ML-KEM key | the initiator must hold its static ML-KEM key: key confirmation of the initiator under ML-KEM |
+| `skem` | 4 | the secret of an encapsulation, made by the responder, to the initiator's static ML-KEM key | the session keys depend on a secret that only the holder of the initiator's static ML-KEM key can decapsulate: authentication of the initiator under ML-KEM, which the responder obtains only when the initiator's first frame after message 4 decrypts. Message 4 is the responder's and proves nothing about the initiator |
 
 Then `Split()` gives the key of each direction. The responder's proof of
 both static keys is in the tag of message 2, which is under keys that
 depend on `es` and on the `skem` of message 1. The initiator's proof of
-its static X25519 key is in message 3; its static ML-KEM key is proven by
-message 4, so the responder takes the initiator's transport keys as
-authenticated only when the initiator's first frame after message 4
+its static X25519 key is the tag of the payload of message 3, under a key
+that depends on `se`. Its static ML-KEM key is proven by nothing it sends
+in the handshake: message 4 is the responder's encapsulation to that key.
+The proof is the initiator's first frame after message 4, under a key
+that depends on the secret of that encapsulation, so the responder takes
+the initiator's transport keys as authenticated only when that frame
 decrypts.
 
 ### 4.3 The combiner
@@ -455,10 +470,17 @@ keys who presents it (rule F2, section 5.2).
   both families: message 2 is readable only by a holder of both of the
   responder's transport secret keys.
 - After message 4 the initiator knows that the responder processed
-  message 3 and derived the session keys.
-- The responder admits the initiator only after the initiator's first
-  frame decrypts, because the initiator's KEM key is proven only by
-  message 4, and after the initiator's credential has verified with the
+  message 3: the empty payload of message 4 is sealed under a key that
+  depends on the chaining key after message 3 and on the secret of
+  message 4, which only that responder holds. This is key confirmation
+  of the responder to the initiator. It confirms nothing about the
+  initiator.
+- The responder has no key confirmation from the initiator until the
+  initiator's first frame after message 4 decrypts: that frame is under a
+  key that depends on the secret the responder encapsulated to the
+  initiator's static ML-KEM key in message 4, so only the holder of that
+  key can have sent it. The responder admits the initiator only after
+  that frame and after the initiator's credential has verified with the
   initiator's log (`PROTOCOL.md` section 4.9). It delivers nothing from
   the initiator and changes no state for it before both.
 
@@ -1074,7 +1096,7 @@ reduced values exists only in test builds of the session crate.
 | Ephemeral X25519 private key | per handshake | one handshake | never | no | when the handshake ends |
 | Ephemeral ML-KEM-1024 seed and decapsulation key | per handshake | one handshake | never | no | when the handshake ends |
 | X25519 results and ML-KEM shared secrets | per handshake | until mixed into the chaining key | never | no | when mixed |
-| Chaining key | by the engine | one handshake | never | no | by its type on drop |
+| Chaining key | by the engine | from the first message until `Split()` | never | no | at `Split()`, as soon as the two cipher states are derived from it |
 | Handshake hash | by the engine | the session object; it is not a secret (`PROTOCOL.md` section 4) | never | one copy, into the session object | not erased |
 | Frame cipher keys | by the engine | one session: at most 24 hours, 48 with a file transfer, plus the grace of section 7 for receiving | never | no | when the session ends: on a violation, when a Close was received, when the local Close has been made, or when the stream is reported closed |
 | Hedging randomness of a signature | per signature | one signature | never | no | after the signature |
@@ -1150,8 +1172,13 @@ keys in types that clear their memory when they are dropped; this is a
 requirement of the engine, because it is Monolith's own code and no
 library's behavior can be pointed to (the classical baseline erased
 through resolver types and left the rest of what `snow` held; `snow`
-leaves the product, ADR 0015). The handshake state is dropped when the
-handshake completes or fails. The transport state of a session is dropped
+leaves the product, ADR 0015). The chaining key is erased at `Split()`,
+as soon as the two cipher states are derived from it, not when the
+handshake object is dropped: the responder still has the initiator's
+pages to read after message 4, and nothing of that needs the chaining
+key. The rest of the handshake state is dropped when the handshake
+completes or fails; what remains is the handshake hash `h`, which is not
+secret (Noise revision 34, section 5). The transport state of a session is dropped
 when the session ends, by the session object itself; it does not wait
 until the caller lets go of that object. Whether the post-quantum
 libraries clear their internal state, the expanded keys and the
@@ -1539,6 +1566,24 @@ Accessed 2026-10-01, and for the entries marked later, 2026-12-07.
 - RFC 10073, composite ML-DSA signatures, with the test vector of
   Appendix E: https://www.rfc-editor.org/rfc/rfc10073 ; later
 - RFC 5869, HKDF: https://www.rfc-editor.org/rfc/rfc5869 ; later
+- RFC 9954, hybrid key exchange in TLS 1.3 (section 6: the concatenated
+  secrets in the key schedule are a dual-PRF combiner, secure while
+  either component is unbroken): https://www.rfc-editor.org/rfc/rfc9954 ;
+  later
+- NIST, Submission Requirements and Evaluation Criteria for the
+  Post-Quantum Cryptography Standardization Process, 2016 (the security
+  categories; category 2 is a collision search on SHA-256 or SHA3-256):
+  https://csrc.nist.gov/CSRC/media/Projects/Post-Quantum-Cryptography/documents/call-for-proposals-final-dec-2016.pdf
+  ; later
+- G. Brassard, P. Hoyer and A. Tapp, "Quantum cryptanalysis of hash and
+  claw-free functions", LATIN 1998, LNCS 1380, 163-169, and "Quantum
+  algorithm for the collision problem":
+  https://arxiv.org/abs/quant-ph/9705002 ; later
+- D. J. Bernstein, "Cost analysis of hash collisions: will quantum
+  computers make SHARCS obsolete?", SHARCS 2009:
+  https://cr.yp.to/papers.html#collisioncost , and "Quantum algorithms
+  for collisions" (2017): https://blog.cr.yp.to/20171017-collisions.html
+  ; later
 - X25519, RFC 7748: https://www.rfc-editor.org/rfc/rfc7748
 - ChaCha20 and Poly1305, RFC 8439: https://www.rfc-editor.org/rfc/rfc8439
 - Ed25519, RFC 8032: https://www.rfc-editor.org/rfc/rfc8032

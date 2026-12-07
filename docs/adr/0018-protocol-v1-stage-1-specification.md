@@ -41,8 +41,16 @@ and the two items the design left open.
    unchanged: the pages follow message 4 as the initiator's own do, and
    carry nothing that a holder of the identity's card cannot fetch. The
    cost is a second case, besides a log longer than 64 events, in which
-   what a responder does before admission depends on what it holds; it
-   is shown only to a holder of the identity's past keys.
+   what a responder does before admission depends on what it holds. The
+   responder shows that it holds a record of the identity that is neither
+   in conflict nor abandoned, and its count of the log with the events
+   after the peer's last one; nothing else. It shows it to a holder of
+   the transport keys of a past credential of the identity, or of the
+   authority keys of a past key state, and, with both signature families
+   broken, to anyone who holds the identity's log (`THREAT_MODEL.md`
+   section 10.2). The owner accepted this exchange and its leak with the
+   review of 2026-12-07, on the condition that it is documented exactly,
+   which `THREAT_MODEL.md` section 10.2 does.
 3. **No recovery without a backup.** A device with the kit and no backup
    holds no key a contact accepts and cannot learn the head of its log;
    the identity cannot be recovered, and Monolith asks for a backup at

@@ -98,8 +98,14 @@ the evidence matters:
   pseudorandom secret, not an error. The failure shows at the next AEAD
   check (Measured, `research/pq-lab/tests/hybrid_transcript.rs`).
 - Design. SHA-256 for commitments and digests: collision resistance of 128
-  bits, second preimage resistance of 256 bits (Grover halves both against
-  a quantum adversary, to 85 and 128 bits).
+  bits and second preimage resistance of 256 bits against a classical
+  adversary. Against a quantum adversary Grover's search leaves 128 bits
+  of second preimage resistance; collision resistance stays at about 128
+  bits, because the Brassard-Hoyer-Tapp algorithm needs about 2^85
+  entries of quantum-accessible memory and no known quantum collision
+  search beats classical parallel search once hardware is counted
+  (Bernstein, SHARCS 2009). NIST's category 2 is defined by a collision
+  search on SHA-256 or SHA3-256 (Fact). `CRYPTOGRAPHY.md` section 1.
 - Design (PQ-4). ML-DSA-65 is NIST security category 3, ML-KEM-1024
   category 5. The signature is the weaker post-quantum half by that
   measure. It is the pair RFC 10073 registers with Ed25519, which gives a
@@ -1078,9 +1084,13 @@ interface must not suggest otherwise.
 - On Linux without a control port filter, Monolith's user has full control
   of Tor. Monolith restricts itself, but nothing outside it does.
 - Secrets are not locked in RAM. Key types erase themselves when dropped,
-  which is best effort; the Noise library does not erase what it holds
-  itself, among it the chaining key of a handshake (`CRYPTOGRAPHY.md`).
-  On a system with unencrypted swap, key material can reach the disk.
+  which is best effort: copies the compiler made are not reached. The
+  handshake engine of Protocol v1 is Monolith's own (ADR 0015) and erases
+  the chaining key at `Split()` and the rest of the handshake state when
+  the handshake ends; whether the post-quantum libraries clear their
+  internal state is checked when they are taken in, at Stage 2
+  (`CRYPTOGRAPHY.md` section 8). On a system with unencrypted swap, key
+  material can reach the disk.
 - Tails and Whonix integration has not been tested yet. Until it has, the
   platform documents describe intent.
 - On a non-Qubes Whonix Gateway shared with other Workstations, Monolith
@@ -1295,12 +1305,35 @@ of a long-lived identity can learn whether R holds that identity.
   a log only by a fetch its own user causes, importing the identity's card
   and dialing it, after which the identity's connections complete.
 
-(b) A peer behind its own log. A peer that proves the transport keys of a
-credential of the identity, signed under a key state that R holds of the
-identity but that is not the head, receives the identity's later events and
-learns that R still holds the identity (`PROTOCOL.md` section 4.8). This
-is a device restored from an old backup, or a thief of an old device or
-backup.
+(b) A peer behind its own log (`PROTOCOL.md` section 4.8). The owner
+accepted this exchange and its leak with the review of Stage 1, provided
+it is stated exactly (ADR 0018, decision 2); this is that statement.
+
+Who can trigger it: a peer that holds R's card, sends pages of X's log
+that agree with what R holds, and proves in the handshake the transport
+keys of a credential of X signed under a key state that R holds of X and
+that is not the head. Such a credential is held by a device of X restored
+from an old backup, and by a thief of an old device or backup of X. It
+can also be made, with transport keys of its own, by whoever holds the
+authority keys of such a state: a thief of them, or, if both signature
+families are broken, anyone who holds X's log, where those keys are
+public.
+
+What R reveals to that peer, exactly:
+
+- that R holds a record of X, as a contact or as requested, that is
+  neither in conflict nor abandoned: otherwise R sends only the close;
+- R's count of X's log, which is the sequence number of the head R holds,
+  and the events after the peer's last one, at most 64. Asked again
+  later, it shows whether and when R followed X's rotations;
+- nothing else: not R's credentials of X, not the standing of the peer's
+  transport keys at R (R checks the credential against the key state it
+  names, not against the standing of its transport keys), not R's other
+  contacts, nothing of R's messages, and no admission: R admits nothing,
+  stores nothing and changes nothing.
+
+This is a device restored from an old backup, or a thief of an old device
+or backup, or of old authority keys.
 
 - Why accepted. The device must be able to get back its own log
   (`IDENTITY_LIFECYCLE.md` section 6.2; a device with no backup cannot,
@@ -1311,16 +1344,16 @@ backup.
   holder has anyway: the thief of an old device or backup already knows
   that R was a contact then.
 - Limits. The peer must prove, in the handshake, the transport keys of a
-  credential signed under a key state in R's log; a holder of the card
-  alone, or of a credential it signed without the authority keys of such
-  a state, gets nothing. The credential's
+  credential signed under a key state in R's log other than the head; a
+  holder of the card alone, or of a credential it signed without the
+  authority keys of such a state, gets nothing. The credential's
   signature is verified with the authority keys of the state it names, and
   every page of the peer agreed with what R holds. R does it only if the
   record is not in conflict and not abandoned. It sends at most 64 events,
   in pages of 8, and then Close. It admits nothing, stores nothing and
   changes nothing. A peer that holds no such keys gets nothing more than
-  the end of the connection. What is new to a thief of an old device is one
-  bit: that R still holds the identity now.
+  the end of the connection. What is new to a thief of an old device is
+  that R still holds the identity now, and how far R has followed it.
 - Cost. A thief of an old backup or device is no longer left without an
   answer from the contacts of the identity, which makes the contact list of
   that identity, as of the time of the backup, confirmable as current. A
