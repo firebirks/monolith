@@ -1,13 +1,15 @@
-//! Known-answer tests: the vectors of `docs/PROTOCOL.md` section 16.1.
+//! Known-answer tests: the vectors of the classical baseline's
+//! specification, section 16.1 of `docs/PROTOCOL.md` at commit c9071fc
+//! (tag `baseline-classical`). That document now specifies Monolith
+//! Protocol v1, which replaces this crate's handshake (Stage 2 of
+//! `docs/IMPLEMENTATION_PLAN.md`); until then these vectors pin the code
+//! to the text it was written from.
 //!
 //! The expected values were produced by an implementation that shares no
 //! code with this workspace. This crate has to reproduce them byte for
 //! byte: the handshake messages, the handshake hash and the first frames.
 //! A resolver, a library version or a parameter that differs from the
 //! specification fails here.
-
-use std::fs;
-use std::path::Path;
 
 use monolith_identity::{EndpointEpoch, IdentitySecretKey, OnionServiceKey};
 use monolith_protocol::SessionState;
@@ -201,42 +203,4 @@ fn the_handshake_reproduces_the_published_vectors() {
     assert_eq!(digest(&second), SECOND_FRAME_OF_I);
     assert_ne!(second, frame_i);
     assert!(deliver(&mut at_r, &second).unwrap().is_some());
-}
-
-#[test]
-fn the_vectors_are_the_ones_in_the_specification() {
-    // The constants above are compared with the text of the document, so
-    // that the two cannot drift apart unnoticed.
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/PROTOCOL.md");
-    let document: String = fs::read_to_string(path)
-        .unwrap()
-        .chars()
-        .filter(|character| !character.is_whitespace())
-        .collect();
-    for (name, value) in [
-        ("R identity seed", R_IDENTITY_SEED),
-        ("R identity", R_IDENTITY),
-        ("R transport secret", R_TRANSPORT_SECRET),
-        ("R transport", R_TRANSPORT),
-        ("I identity seed", I_IDENTITY_SEED),
-        ("I identity", I_IDENTITY),
-        ("I transport secret", I_TRANSPORT_SECRET),
-        ("I transport", I_TRANSPORT),
-        ("I ephemeral", I_EPHEMERAL),
-        ("R ephemeral", R_EPHEMERAL),
-        ("I card", I_CARD),
-        ("message 1", MESSAGE_1),
-        ("message 2", MESSAGE_2),
-        ("message 3", MESSAGE_3),
-        ("handshake hash", HANDSHAKE_HASH),
-        ("first frame of I", FIRST_FRAME_OF_I),
-        ("first frame of R", FIRST_FRAME_OF_R),
-        ("second frame of I", SECOND_FRAME_OF_I),
-    ] {
-        assert!(document.contains(value), "{name} is not in PROTOCOL.md");
-    }
-    assert!(document.contains(&hex(&EPHEMERAL_I)));
-    assert!(document.contains(&hex(&EPHEMERAL_R)));
-    assert!(document.contains("Noise_XK_25519_ChaChaPoly_SHA256"));
-    assert!(document.contains("MONOLITH-SESSION-V1"));
 }

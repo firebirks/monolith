@@ -152,7 +152,7 @@ of Stage 1 is the first thing to hand over.
   tests the wording with people who are not experts; the protocol does
   not change for it.
 - An identity with more than 64 events reaches a new contact only when
-  that contact imports its card (`PROTOCOL.md` section 9.4). At one
+  that contact imports its card (`PROTOCOL.md` section 4.7). At one
   rotation a year that is decades away; it is recorded, not designed
   around.
 

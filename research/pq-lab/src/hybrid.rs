@@ -231,6 +231,15 @@ impl Authority {
         sig.extend(self.ed.sign_ed25519_raw(&m));
         sig
     }
+
+    /// The same signature with the deterministic variant of ML-DSA, for
+    /// test vectors only: the protocol signs hedged.
+    pub fn sign_deterministic(&self, ctx: &[u8], msg: &[u8]) -> Vec<u8> {
+        let m = composite_message(ctx, msg);
+        let mut sig = self.pq.sign_mldsa65_deterministic(COMPOSITE_LABEL, &m);
+        sig.extend(self.ed.sign_ed25519_raw(&m));
+        sig
+    }
 }
 
 /// Verifies a composite signature (RFC 10073 section 3.3): both
@@ -506,7 +515,8 @@ fn base32_decode(text: &str) -> Option<Vec<u8>> {
 }
 
 impl RecoveryKit {
-    fn new(identity: [u8; 32], sn: u64, event: [u8; 32], secret: [u8; 32]) -> Self {
+    /// The kit of a known secret for the event that committed to its keys.
+    pub fn new(identity: [u8; 32], sn: u64, event: [u8; 32], secret: [u8; 32]) -> Self {
         Self {
             identity,
             sn,
@@ -1411,8 +1421,12 @@ pub const FETCH_REQUEST_LEN: usize = 16 + 8 + 32;
 
 /// A fetch request for the card, for the page that starts at `from`.
 pub fn fetch_request(card: &Card, from: u64) -> Vec<u8> {
+    fetch_request_with(card, from, prims::random())
+}
+
+/// A fetch request with a given nonce (test vectors).
+pub fn fetch_request_with(card: &Card, from: u64, nonce: [u8; 16]) -> Vec<u8> {
     let (mac_key, _) = fetch_keys(&card.identity, &card.transport);
-    let nonce: [u8; 16] = prims::random();
     let mut r = nonce.to_vec();
     r.extend_from_slice(&from.to_be_bytes());
     let tag = hmac(&mac_key, &[&r]);
@@ -1431,6 +1445,17 @@ pub fn answer_fetch(
     log: &[KeyEvent],
     current: &Credential,
 ) -> Option<Vec<u8>> {
+    answer_fetch_with(request, accepted, log, current, prims::random())
+}
+
+/// An answer with a given salt (test vectors).
+pub fn answer_fetch_with(
+    request: &[u8],
+    accepted: &[&Credential],
+    log: &[KeyEvent],
+    current: &Credential,
+    salt: [u8; 16],
+) -> Option<Vec<u8>> {
     if request.len() != FETCH_REQUEST_LEN {
         return None;
     }
@@ -1442,7 +1467,6 @@ pub fn answer_fetch(
         if mac.verify_slice(tag).is_ok() {
             let from = u64::from_be_bytes(body[16..24].try_into().unwrap());
             let plain = [LogPage::of(log, from).encode(), current.encode()].concat();
-            let salt: [u8; 16] = prims::random();
             let mut out = salt.to_vec();
             out.extend(seal(
                 &response_key(&seal_key, request, &salt),

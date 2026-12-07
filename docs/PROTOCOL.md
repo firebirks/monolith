@@ -1,21 +1,12 @@
-# Monolith protocol, version 1
+# Monolith Protocol v1
 
-Note (2026-12-05, ADR 0016): this document describes the classical
-baseline, the unreleased design that the product crates implement today.
-Monolith Protocol v1, the protocol of the first public release, is the
-hybrid protocol of `docs/hybrid/`, which replaces it; where this document
-says "version 1" it means the classical baseline. It stays as the
-specification of the code until the hybrid protocol lands.
-
-Status: the protocol core (framing, messages, text rules, session states,
-contact confirmation, duplicate resolution) is implemented in
-`monolith-protocol`. The session layer is decided in ADR 0002: Noise XK
-with a transport key that the identity certifies in the contact card.
-Sections 3, 4, 5, 6.1 to 6.3 and 7.1 specify it, section 11 gives the
-contact card with the transport key, and `monolith-session` implements it.
-The credential rules of section 11.4 are implemented in the `credential`
-and `contact` modules of `monolith-protocol`, and the contact store of
-`monolith-core` keeps them (Phase 4).
+Status: specification, Stage 1 of `IMPLEMENTATION_PLAN.md`, written from
+the hybrid design of Stage 0 (`DESIGN_QUESTIONS.md` section 17, ADRs
+0015, 0016 and 0017). Monolith Protocol v1 is the protocol of Monolith's
+first public release. It replaces the classical baseline, the unreleased
+design that the product crates still implement until Stages 2 and 3; the
+specification of the classical baseline stays readable at its commit,
+c9071fc (tag `baseline-classical`).
 
 This document defines the intended behavior and was written before the
 code. A disagreement between it and the implementation is a bug to be
@@ -23,11 +14,37 @@ resolved, not a choice: neither a stale passage here nor an accident of
 the code silently overrides the other. `STATUS.md`, while it exists,
 says what is implemented.
 
-The padding block size in section 5 is a parameter whose production value
-is not decided. Open questions are listed in section 17.
+The words MUST, MUST NOT and SHOULD are used as in RFC 2119. The padding
+block size in section 5 is a parameter whose production value is not
+decided. Open questions are listed in section 21.
 
-Related documents: `CRYPTOGRAPHY.md` (primitives, handshake analysis),
-`RESOURCE_LIMITS.md` (every numeric limit), `SECURITY_INVARIANTS.md`.
+Related documents: `CRYPTOGRAPHY.md` (primitives and their analysis),
+`IDENTITY_LIFECYCLE.md` (rotation, the recovery kit, recovery and
+backups), `RESOURCE_LIMITS.md` (every numeric limit),
+`SECURITY_INVARIANTS.md`, `THREAT_MODEL.md`. The model of this protocol
+in `research/pq-lab` (`src/hybrid.rs`, `src/patterns.rs`) is what the
+measurements of the design ran; where this text and the model disagree,
+this text is the protocol.
+
+The goal: the confidentiality and the authenticity of Monolith's own
+sessions, cards and identities hold if either family of primitives, the
+classical (X25519, Ed25519) or the post-quantum (ML-KEM, ML-DSA), holds.
+The protocol does not assume that either family is broken; it is built so
+that it does not depend on one of them holding. It does not claim
+post-quantum anonymity: that is Tor's (`THREAT_MODEL.md`).
+
+Relation to the classical baseline:
+
+- The two never coexist. A client MUST NOT accept or offer a card, a
+  credential, a handshake or an identity of the classical baseline.
+  There is no negotiation, no legacy mode and no fallback.
+- Nothing of the classical baseline is migrated: no identity, card,
+  contact, vault record or session. A profile left by a classical build
+  is recognized by the 10 bytes of its vault header and left alone
+  (`STORAGE.md`, PQ-17).
+- Every label of this protocol differs from every label of the classical
+  baseline (section 3), so no signature, key or digest of one can be
+  taken for one of the other.
 
 ## 1. Overview
 
@@ -37,12 +54,18 @@ reliable ordered byte stream.
 
 A connection goes through these steps:
 
-1. A Noise XK handshake of three fixed-size messages creates an encrypted
-   channel and authenticates the transport key of each side. The
-   responder is authenticated first (section 4).
-2. The contact cards bind the transport keys to Monolith identities
-   (sections 4.4, 6 and 11).
-3. Messages are exchanged as encrypted, padded frames (section 5), subject
+1. An initiator that does not hold the responder's key event log and
+   credential, or whose handshake failed with the ones it holds, first
+   fetches them on the stream (section 18).
+2. A hybrid Noise XK handshake of four fixed-size messages creates an
+   encrypted channel and authenticates the transport keys of each side
+   under both families of primitives. The responder is authenticated
+   first (section 4).
+3. The initiator sends its key event log in pages, and its credential
+   binds its transport keys to its identity through that log (sections
+   4.7, 11 and 16). The responder's credential was verified the same way
+   before the initiator dialed.
+4. Messages are exchanged as encrypted, padded frames (section 5), subject
    to the session state (section 7).
 
 The protocol is spoken between two identities. An installation may hold
@@ -57,10 +80,14 @@ nothing in the protocol depends on it.
 Design rules that hold throughout:
 
 - A connection makes claims only about the identity of the peer that opened
-  or accepted it. No message carries a third party's identity or address.
+  or accepted it. No message carries a third party's identity, address or
+  key event.
 - Every record has a fixed size or a length prefix with a stated maximum.
   Lengths are checked before anything is read or allocated.
 - Every structure has exactly one valid encoding.
+- Every signature is composite (section 10.5): valid only if both its
+  components are. No path of the protocol accepts anything on the
+  strength of one family.
 - A violation of any rule in this document ends the session. The stream is
   closed without an error message; the peer is not told what was wrong.
 
@@ -74,21 +101,24 @@ Design rules that hold throughout:
 - `||`: concatenation.
 - ASCII strings in double quotes are the bytes of the string without a
   terminator.
+- `H(label, parts...)`: SHA-256 over the 2-byte big-endian length of
+  `label`, `label`, and the parts in order. Every part has a fixed length
+  in the place it is used, so the concatenation is unambiguous.
 
 A message body is the concatenation of its fields in the order given. There
 are no optional fields except where a presence byte is specified; a presence
 byte is 0x00 or 0x01 and any other value is a violation. A body that is
 longer or shorter than its fields require is a violation.
 
-## 3. Protocol version
+## 3. Protocol version and suite
 
 There is no preamble and no version field on the wire. The first bytes on
-the stream are handshake message 1.
+the stream are a fetch request (section 18) or handshake message 1.
 
 The version is part of the handshake prologue (section 4.1), as the label
-`MONOLITH-SESSION-V1`. Both sides hash it into the handshake. A peer that
-uses another label fails the first message, in the same way as a peer that
-uses another key.
+`MONOLITH-V1-SESSION` followed by the suite byte. Both sides hash it into
+the handshake. A peer that uses another label or suite fails the first
+message, in the same way as a peer that uses another key.
 
 - Nothing is negotiated, so nothing can be downgraded.
 - A version mismatch cannot be told from any other handshake failure. An
@@ -96,215 +126,438 @@ uses another key.
 - A later version of the protocol, or an optional extension of this one,
   gets a new label. There are no feature bits.
 
+The protocol has exactly one suite, identifier `0x01`. Nothing chooses a
+primitive separately.
+
+| Role | Primitive | Standard |
+| --- | --- | --- |
+| Classical key exchange | X25519 | RFC 7748 |
+| Post-quantum key exchange | ML-KEM-1024 | FIPS 203 |
+| Classical signature | Ed25519, strict verification | RFC 8032 |
+| Post-quantum signature | ML-DSA-65, pure, hedged | FIPS 204 |
+| Composite signature | `id-MLDSA65-Ed25519-SHA512` (OID 1.3.6.1.5.5.7.6.48), label `COMPSIG-MLDSA65-Ed25519-SHA512` | RFC 10073 |
+| Handshake | `Noise_hybridXK_25519+MLKEM1024_ChaChaPoly_SHA256` | Noise revision 34, with the KEM tokens of PQNoise as `clatter` 2.3.0 implements them (section 4) |
+| AEAD | ChaCha20-Poly1305 | RFC 8439 |
+| Hash | SHA-256; SHA-512 inside the composite | FIPS 180-4 |
+| Key derivation | the HKDF of Noise (HMAC-SHA256); HKDF-SHA256 for the recovery kit | RFC 2104, RFC 5869 |
+
+ML-DSA-65 is security category 3 and ML-KEM-1024 category 5. The pair is
+the one RFC 10073 registers with Ed25519; the difference in category is
+a recorded trade-off (`CRYPTOGRAPHY.md`, PQ-4).
+
+The labels of the protocol:
+
+| Label | Use |
+| --- | --- |
+| `MONOLITH-V1-SESSION` | the handshake prologue (section 4.1) |
+| `MONOLITH-V1-KEY-EVENT` | the signed bytes of a key event (section 16.1) |
+| `MONOLITH-V1-EVENT-DIGEST` | `H` over those signed bytes: the event's digest; the inception's is the identity |
+| `MONOLITH-V1-NEXT-KEYS` | `H` over the suite and a composite public key: the commitment to the next authority keys |
+| `MONOLITH-V1-CREDENTIAL` | the signed bytes of a credential (section 11.5) |
+| `MONOLITH-V1-TRANSPORT` | `H` over the suite, the X25519 key and the ML-KEM-1024 key: the transport commitment |
+| `MONOLITH-V1-CARD-CHECK` | `H` over the card before its check bytes: 4 check bytes (section 11.1) |
+| `MONOLITH-V1-KIT-SEED` | the HKDF salt of the recovery kit (section 19) |
+| `MONOLITH-V1-KIT-CHECK` | `H` over the identity and the kit secret: 4 check bytes of the recovery kit |
+| `MONOLITH-V1-FETCH-MAC` | `H` over the identity and the transport commitment: the key of a fetch request's MAC (section 18) |
+| `MONOLITH-V1-FETCH-SEAL` | `H` over the identity and the transport commitment: the base key of fetch answers |
+| `MONOLITH-V1-FETCH-RESPONSE` | `H` over the base key, the request and the responder's salt: the key of one answer |
+
+Every label has the form `MONOLITH-V1-<NAME>`. The labels of the
+classical baseline have the form `MONOLITH-<NAME>-V1`
+(`MONOLITH-SESSION-V1`, `MONOLITH-CONTACT-CARD-V1`,
+`MONOLITH-FINGERPRINT-V1`), so none of them is a label of this protocol.
+The storage labels (`MONOLITH-VAULT-PAYLOAD-V1` and those of the message
+and transfer stores) belong to the storage layer (`STORAGE.md`).
 ## 4. Handshake
 
-The handshake is the Noise protocol `Noise_XK_25519_ChaChaPoly_SHA256`, as
-defined by the Noise Protocol Framework, revision 34. The initiator is the
-Noise initiator and the responder the Noise responder. Nothing in this
-section redefines Noise; it fixes the parameters and says what Monolith
-checks.
+The handshake is the Noise protocol
+`Noise_hybridXK_25519+MLKEM1024_ChaChaPoly_SHA256`: the XK pattern of the
+Noise Protocol Framework, revision 34, in which `s` and `e` stand for an
+X25519 key and an ML-KEM-1024 key together, with the KEM tokens of
+PQNoise. The token semantics are those of `clatter` 2.3.0, which wrote the
+handshake vectors of section 20. The initiator is the Noise initiator and
+the responder the Noise responder. Nothing in this section redefines
+Noise; it fixes the parameters and says what Monolith checks.
 
-    XK:
+    hybridXK:
       <- s
       ...
-      -> e, es
-      <- e, ee
+      -> skem, e, es
+      <- ekem, e, ee
       -> s, se
+      <- skem
 
 ### 4.1 Parameters
 
-Protocol name, 32 ASCII bytes:
+Protocol name, 48 ASCII bytes:
 
-    Noise_XK_25519_ChaChaPoly_SHA256
+    Noise_hybridXK_25519+MLKEM1024_ChaChaPoly_SHA256
 
-It is exactly as long as a SHA-256 output, so the initial handshake hash
-is the name itself.
+It is longer than a SHA-256 output, so the initial handshake hash is the
+SHA-256 of the name (Noise section 5.2), and the chaining key starts equal
+to it.
 
-- DH: X25519 (RFC 7748). Cipher: ChaCha20-Poly1305 (RFC 8439), with the
-  96-bit nonce formed as 32 zero bits followed by the 64-bit counter in
-  little-endian order. Hash: SHA-256, with HMAC-SHA256 in the Noise HKDF.
-- Static keys: the transport key of each side (section 10.2). The
-  transport key of a responder is the one stated in its contact card
-  (section 11). It is a long-term key.
-- Ephemeral keys: generated for each handshake and discarded with it.
-- Pre-message: the responder's transport public key, which the initiator
-  takes from the contact card it holds for the identity it dials.
-- Prologue, 51 bytes:
+- DH: X25519 (RFC 7748). KEM: ML-KEM-1024 (FIPS 203): encapsulation keys
+  and ciphertexts of 1568 bytes, shared secrets of 32 bytes. Cipher:
+  ChaCha20-Poly1305 (RFC 8439), with the 96-bit nonce formed as 32 zero
+  bits followed by the 64-bit counter in little-endian order. Hash:
+  SHA-256, with HMAC-SHA256 in the Noise HKDF.
+- Static keys: the transport keys of each side, an X25519 key and an
+  ML-KEM-1024 key, which the side's credential states (section 11.5).
+  They are long-term keys, replaced by the rules of section 11.4.
+- Ephemeral keys: an X25519 key and an ML-KEM-1024 key on each side,
+  generated for each handshake and discarded with it. The responder's
+  ephemeral ML-KEM key is sent in message 2 and never used, because
+  `clatter` couples the two halves of `e`; the pattern is taken as
+  published rather than changed for those 1568 bytes.
+- Pre-message: the responder's transport keys, which the initiator takes
+  from a credential of the responder that it verified against the
+  responder's key event log (section 11.6), never from a card alone.
+- Prologue, 52 bytes:
 
-      "MONOLITH-SESSION-V1"            19 bytes
-      responder identity public key    32 bytes
+      "MONOLITH-V1-SESSION"     19 bytes
+      suite (0x01)               1 byte
+      responder identity        32 bytes
 
-  The initiator uses the identity key of the contact it dials. The
-  responder uses its own. Section 4.6 says why the identity key is there.
-- Payloads: empty in messages 1 and 2. The payload of message 3 is the
-  initiator's contact card (section 4.4).
+  The initiator uses the identity of the contact it dials. The responder
+  uses its own. Section 4.6 says why the identity is there.
+- Payloads: empty in messages 1, 2 and 4. The payload of message 3 is the
+  initiator's card and credential (section 4.4).
 - No pre-shared key.
 
 ### 4.2 Messages
 
-Every message has a fixed size. Each is read as exactly that many bytes.
-There is no length prefix and no variable part.
+Every message has a fixed size, on every connection. Each is read as
+exactly that many bytes. There is no length prefix and no variable part.
 
 | Message | Direction | Size | Content |
 | --- | --- | --- | --- |
-| 1 | initiator -> responder | 48 | ephemeral public key (32), tag of the empty payload (16) |
-| 2 | responder -> initiator | 48 | ephemeral public key (32), tag of the empty payload (16) |
-| 3 | initiator -> responder | 235 | encrypted transport public key (32 + 16), encrypted contact card (171 + 16) |
+| 1 | initiator -> responder | 3184 | KEM ciphertext to the responder's static ML-KEM key (1568), ephemeral X25519 key (32), ephemeral ML-KEM key (1568), tag of the empty payload (16) |
+| 2 | responder -> initiator | 3184 | KEM ciphertext to the initiator's ephemeral ML-KEM key (1568), ephemeral X25519 key (32), ephemeral ML-KEM key (1568), tag of the empty payload (16) |
+| 3 | initiator -> responder | 6872 | encrypted X25519 transport key (32 + 16), encrypted ML-KEM transport key (1568 + 16), encrypted card and credential (145 + 5079 + 16) |
+| 4 | responder -> initiator | 1600 | encrypted KEM ciphertext to the initiator's static ML-KEM key (1568 + 16), tag of the empty payload (16) |
 
-The ephemeral public key in messages 1 and 2 is sent in clear and must be
-a valid X25519 key (section 10.2). The card in message 3 is the binary
-form of section 11.1 without invitation capability, which is 171 bytes in
-version 1.
+The keys and ciphertexts sent in clear must pass the checks of section
+10.2 (X25519) and 10.3 (ML-KEM). The card in message 3 is the binary form
+of section 11.1 without invitation capability, 145 bytes; the credential
+is the binary form of section 11.5, 5079 bytes.
 
-Processing, in the terms of the Noise specification, section 5:
+Processing, in the terms of the Noise specification, section 5, with the
+KEM tokens:
 
-    h = protocol name;  ck = h
+    h = SHA-256(protocol name);  ck = h
     MixHash(prologue)
-    MixHash(responder transport public key)
+    MixHash(responder X25519 transport key)
+    MixHash(responder ML-KEM transport key)
 
-    message 1:  e                MixHash(e)
-                es               MixKey(DH(initiator e, responder s))
-                payload          EncryptAndHash(empty)
+    message 1:  skem     (ct, ss) = Encaps(responder ML-KEM transport key)
+                         EncryptAndHash(ct)   (no key yet: sent in clear)
+                         MixKeyAndHash(ss)
+                e        MixHash(initiator ephemeral X25519 key)
+                         MixHash(initiator ephemeral ML-KEM key)
+                es       MixKey(DH(initiator e, responder s))
+                payload  EncryptAndHash(empty)
 
-    message 2:  e                MixHash(e)
-                ee               MixKey(DH(responder e, initiator e))
-                payload          EncryptAndHash(empty)
+    message 2:  ekem     (ct, ss) = Encaps(initiator ephemeral ML-KEM key)
+                         MixHash(ct)
+                         MixKey(ss)
+                e        MixHash(responder ephemeral X25519 key)
+                         MixHash(responder ephemeral ML-KEM key)
+                ee       MixKey(DH(responder e, initiator e))
+                payload  EncryptAndHash(empty)
 
-    message 3:  s                EncryptAndHash(initiator transport public key)
-                se               MixKey(DH(initiator s, responder e))
-                payload          EncryptAndHash(card)
+    message 3:  s        EncryptAndHash(initiator X25519 transport key)
+                         EncryptAndHash(initiator ML-KEM transport key)
+                se       MixKey(DH(initiator s, responder e))
+                payload  EncryptAndHash(card || credential)
 
-    Split():    first key        frames from initiator to responder
-                second key       frames from responder to initiator
+    message 4:  skem     (ct, ss) = Encaps(initiator ML-KEM transport key)
+                         EncryptAndHash(ct)
+                         MixKeyAndHash(ss)
+                payload  EncryptAndHash(empty)
 
+    Split():    first key    frames from initiator to responder
+                second key   frames from responder to initiator
+
+The receiver of a KEM ciphertext decapsulates it with the matching secret
+key, with implicit rejection: a wrong ciphertext gives a pseudorandom
+shared secret, and the failure shows only as a tag that does not verify.
 An X25519 result of all zeros ends the handshake.
+
+Measured in the lab: its engine gives the same bytes on the wire and the
+same transport keys as `clatter` 2.3.0 for this pattern
+(`research/pq-lab/tests/clatter_vectors.rs`), and the same bytes as
+`snow` 0.10.0 for the classical XK (`tests/engine.rs`).
 
 ### 4.3 Order
 
     Initiator                                   Responder
 
+      [fetch requests                   ---->
+                                        <----   fetch answers]  (section 18)
       message 1                         ---->
                                                 checks message 1
                                         <----   message 2
       checks message 2: the responder
-        holds the transport key of the
-        identity that was dialed
+        holds both transport keys of
+        the credential that was dialed
       message 3                         ---->
-                                                checks message 3 and the
-                                                  card in it
+                                                checks message 3
+                                        <----   message 4
+      checks message 4
+      its log, in pages                 ---->
+                                                takes the pages; checks the
+                                                  credential with the log
       frames                            <--->   frames
 
-The responder proves that it holds its transport key in message 2. The
-initiator sends its transport key and its contact card only after that,
-in message 3, encrypted so that only that responder can read them.
+The responder proves in message 2 that it holds both of its transport
+keys: the tag of message 2 is under keys derived from `es` (its X25519 key)
+and from the `skem` of message 1 (its ML-KEM key). The initiator sends its
+transport keys, card and credential only after that, in message 3,
+encrypted so that only that responder can read them.
 
-After message 3 both sides hold two cipher states, one per direction, and
+The initiator's ML-KEM transport key is proven by the `skem` of message 4:
+the responder takes the initiator's transport keys as authenticated only
+when the initiator's first frame after message 4 decrypts. It takes the
+initiator's identity as authenticated only when the credential of message
+3 has verified with the initiator's log (section 4.7).
+
+After message 4 both sides hold two cipher states, one per direction, and
 the handshake hash `h`.
 
 ### 4.4 Checks
 
 The initiator:
 
-1. Before it sends anything: the card it dials is one it holds of a
-   contact, chosen by the rules of section 11.4, and its identity is not
-   the initiator's own.
-2. Message 2 is 48 bytes, its ephemeral key is valid (section 10.2), and
-   Noise accepts it. A message 2 that Noise accepts shows that the sender
-   holds the transport key of the dialed card and used its identity key
-   in its prologue.
-3. Before message 3, which carries its identity and card: the responder
-   is admitted against the record of the identity as it is then (section
-   6.2). Message 3 is written only if the peer may learn the initiator's
-   identity: the key it proved stands, at that moment, for an identity
-   the initiator holds as a requested or accepted contact (section 6.2,
-   last table). Otherwise message 3 is not sent, no session is made, and
-   the initiator closes, as for a failed check 2. While message 3 is being
-   written, a withdrawal of the session (section 11.4) ends the write and
-   closes the stream. Bytes the stream accepted before that cannot be
-   called back; what is prevented is everything after them. The first 48
-   bytes of message 3 carry the initiator's transport key, encrypted to
-   the responder, and that key alone tells a responder who knows the
-   initiator's card who is dialing. In practice a local stream takes the
-   235 bytes of message 3 in one write. Locally the reason a peer was
-   refused is kept: a conflict is reported to the user as such, as in
-   section 6.2. The peer sees only the stream close, as after a failed
-   check 2.
+1. Before it sends anything: the credential it dials is one it holds of a
+   contact, chosen by the rules of section 11.4, under the head of the
+   log it holds of that contact (section 11.6); the contact is not in
+   conflict and not abandoned (section 16.3); and its identity is not the
+   initiator's own.
+2. Message 2 is 3184 bytes, its ephemeral X25519 key is valid (section
+   10.2), its ephemeral ML-KEM key and its KEM ciphertext pass the checks
+   of section 10.3, and Noise accepts it. A message 2 that Noise accepts
+   shows that the sender holds both transport keys of the dialed
+   credential and used its identity in its prologue.
+3. Before message 3, which carries its identity, card and credential: the
+   responder is admitted against the record of the identity as it is then
+   (section 6.2). Message 3 is written only if the peer may learn the
+   initiator's identity: the keys it proved stand, at that moment, for an
+   identity the initiator holds as a requested or accepted contact
+   (section 6.2, last table). Otherwise message 3 is not sent, no session
+   is made, and the initiator closes, as for a failed check 2. While
+   message 3 is being written, a withdrawal of the session (section 11.4)
+   ends the write and closes the stream. Bytes the stream accepted before
+   that cannot be called back; what is prevented is everything after them.
+   The first 48 bytes of message 3 carry the initiator's X25519 transport
+   key, encrypted to the responder, and that key alone tells a responder
+   who knows the initiator's credential who is dialing. In practice a
+   local stream takes the 6872 bytes of message 3 in one write. Locally
+   the reason a peer was refused is kept: a conflict is reported to the
+   user as such, as in section 6.2. The peer sees only the stream close,
+   as after a failed check 2.
+4. Message 4 is 1600 bytes and Noise accepts it. The initiator has then
+   authenticated the responder under both families, and sends its log
+   (section 4.7).
 
-If check 2 fails the initiator closes. It has sent 48 bytes that carry no
-identity. The failure is reported to the user as an identity mismatch: the
-service at the contact's address did not prove the contact's identity. An
-initiator cannot tell an impostor from a contact whose transport key has
-changed (section 11.4) or from a service that is not Monolith at all, and
-the interface says so. This is never resolved automatically, and there is
-no option to continue. During a rotation of the peer's key the dial of an
-authorized successor that fails is followed by a dial of the active card
-and is not reported (section 11.4); that is a new dial, not a way to go
-on with this one.
+If check 2 fails the initiator closes. It has sent 3184 bytes that carry
+no identity. The responder's keys may have changed since the initiator
+took them: the initiator fetches the responder's log and credential on a
+new stream with the card it holds (section 18), and what verifies is
+judged by section 11.4. If the fetch fails too, the failure is reported
+to the user as an identity mismatch: the service at the contact's address
+did not prove the contact's keys. An initiator cannot tell an impostor
+from a contact whose keys changed beyond what it can follow, or from a
+service that is not Monolith at all, and the interface says so. This is
+never resolved automatically, and there is no option to continue. During
+a rotation of the peer's transport keys the dial of an authorized
+successor that fails is followed by a dial of the active credential and
+is not reported (section 11.4); that is a new dial, not a way to go on
+with this one.
 
 The responder:
 
-1. Message 1 is 48 bytes, its ephemeral key is valid, and Noise accepts
-   it. A message 1 that Noise accepts shows that the sender knows the
-   responder's transport public key and identity public key. Both are
-   public data; see section 4.6.
-2. Message 3 is 235 bytes and Noise accepts it. Noise then knows the
-   initiator's transport public key and has verified that the initiator
-   holds the matching private key.
-3. The payload is a valid contact card (section 11.2) that carries no
-   invitation capability.
-4. The transport key in the card is byte for byte the transport key Noise
-   authenticated in step 2.
-5. The identity key in the card is not the responder's own.
+1. Message 1 is 3184 bytes (section 18.3 says how it is told from a fetch
+   request), its ephemeral X25519 key is valid, its ephemeral ML-KEM key
+   and its KEM ciphertext pass the checks of section 10.3, and Noise
+   accepts it. A message 1 that Noise accepts shows that the sender knows
+   the responder's transport keys and identity. These are not secrets;
+   see section 4.6.
+2. Message 3 is 6872 bytes and Noise accepts it. Noise then knows the
+   initiator's transport keys, which must pass sections 10.2 and 10.3,
+   and has verified that the initiator holds the X25519 one.
+3. The payload is a valid card (section 11.2) that carries no invitation
+   capability, followed by a credential that decodes (section 11.5).
+4. The card and the credential agree: the same identity, key state, epoch
+   and endpoint, and the card's transport commitment is the credential's.
+   The credential's transport keys are byte for byte the keys Noise
+   received in this message.
+5. The identity is not the responder's own.
 
-When these hold, the initiator's identity is the identity key of the
-card. The responder checks nothing else here. In particular it does not
-look at its contacts, its block list or any other record of the identity,
-so the handshake behaves the same for every initiator with a valid card.
-
-What the responder holds about the identity is looked at afterwards, to
-decide the standing of the peer for this session (section 6.2). That
-includes the epoch of the card that was presented.
+These checks use nothing the responder holds about the identity, so the
+handshake behaves the same for every initiator with a well-formed message
+3. The responder then writes message 4. The credential's signature can be
+checked only with the initiator's log, which follows message 4 (section
+4.7); what the responder holds about the identity is looked at only then.
 
 ### 4.5 Bounds and failures
 
-- A side reads exactly the bytes of the message it expects: 48 for
-  message 1, 48 for message 2, 235 for message 3. It reads nothing more
-  before the handshake is complete.
-- The handshake must complete within `HANDSHAKE_TIMEOUT`.
+- A side reads exactly the bytes of the message it expects: 3184 for
+  messages 1 and 2, 6872 for message 3, 1600 for message 4. It reads
+  nothing more before message 4 is complete. The pages of section 4.7
+  are frames, read under the rules of section 5.
+- The handshake, with the initiator's pages, must complete within
+  `HANDSHAKE_TIMEOUT`.
 - Any failure ends the handshake by closing the stream. Nothing is sent:
   Noise has no error messages and Monolith adds none. Every failure looks
-  the same to the peer, whichever check failed.
-- The cost a caller can impose: with a first message that Noise rejects,
-  one X25519 operation. With a valid first message, two X25519 operations
-  and one key generation, and one pending handshake until message 3
-  arrives or the timeout expires. With a valid third message, one more
-  X25519 operation and the validation of one contact card.
+  the same to the peer, whichever check failed. The one exception is
+  after message 4 and is not a failure of the handshake (section 4.8).
+- The cost a caller can impose on a responder: with a message 1 that
+  Noise rejects, one ML-KEM decapsulation and one X25519 operation. With
+  a valid message 1, one decapsulation, one encapsulation, two X25519
+  operations and the generation of an ephemeral pair, and one pending
+  handshake of at most `PENDING_HANDSHAKE_BYTES` until message 3 arrives
+  or the timeout expires. With a valid message 3, one more X25519
+  operation, one encapsulation and the checks of section 4.4; then the
+  pages of at most `MAX_EVENTS_PER_CONNECTION` events, each one composite
+  verification, and the verification of one credential.
 
 ### 4.6 What the keys in the handshake stand for
 
-Noise authenticates transport keys. Two things bind them to identities.
+Noise authenticates transport keys. Three things bind them to identities.
 
-The contact card. An identity states its transport key in its card and
-signs the card. The initiator holds the responder's card before it dials.
-The responder receives the initiator's card in message 3 and checks that
-its transport key is the one Noise authenticated.
+The credential. An identity states its transport keys in a credential,
+signed by the authority keys of the head of its key event log (section
+11.5). The initiator holds the responder's credential, verified with its
+log, before it dials. The responder receives the initiator's card and
+credential in message 3, checks that the transport keys are the ones Noise
+received, and verifies the credential with the initiator's log after
+message 4.
 
-The prologue. A card says that an identity vouches for a transport key. It
-does not say that the holder of the transport key agrees to be that
-identity. Without something more, an identity could sign a card that names
-another party's endpoint and transport key. A peer that imported that card
-would reach the other party, complete the handshake, and attribute the
-session to the wrong identity. The responder therefore puts its own
-identity key into the prologue, and the initiator the identity key of the
-card it dialed. If they differ, message 1 fails. For the initiator's side
-the same binding comes from message 3: the card is inside the handshake,
-so it is the holder of the transport key who presents it.
+The log. The identity is the digest of the first event of its log
+(section 16), and every later key state is reached from it by events
+signed with keys the previous state committed to. A credential counts only
+under the head of the log, so a key that an identity rotated away from
+speaks for it no more.
 
-Knowing a responder's transport key and identity key is not possession of
-a secret. Both are in every contact card. A caller without them gets no
-reply at all, which keeps a party that has only the onion address from
-learning anything, and that is all it does. It is not access control.
+The prologue. A credential says that an identity vouches for transport
+keys. It does not say that the holder of the transport keys agrees to be
+that identity. Without something more, an identity could sign a
+credential that names another party's endpoint and transport keys. A peer
+that took it would reach the other party, complete the handshake, and
+attribute the session to the wrong identity. The responder therefore puts
+its own identity into the prologue, and the initiator the identity it
+dialed. If they differ, message 1 fails. For the initiator's side the same
+binding comes from message 3: the credential is inside the handshake, so
+it is the holder of the transport keys who presents it.
 
+Knowing a responder's transport keys and identity is not possession of a
+secret: whoever holds its card can fetch them (section 18). A caller
+without them gets no reply at all, which keeps a party that has only the
+onion address from learning anything, and that is all it does. It is not
+access control.
+
+### 4.7 The initiator's log
+
+After message 4 the initiator sends its key event log in pages (section
+17.1): the whole log from the inception, or its last
+`MAX_EVENTS_PER_CONNECTION` (64) events if it is longer, in pages of at
+most `MAX_PAGE_EVENTS` (8) events, with no overlap, each page in one
+LogPage frame (section 8.11). The first page is the initiator's first
+frame. What it sends is a function of its own log alone, the same on a
+first contact and on every reconnection; the responder states nothing
+about what it holds, so nothing the initiator sends answers to it.
+
+The responder:
+
+1. Reads every page the initiator sends. The count of the first page
+   gives their number: the smaller of the count and 64 events, in pages
+   of 8. Every later page must carry the same count, or the connection
+   ends. It takes each page as section 17.2 says, from what it holds of
+   the identity or from nothing, and verifies every event either way,
+   including the pages after the one that brought it to the initiator's
+   head.
+2. After the last page, if it holds the initiator's whole log, checks the
+   credential of message 3 against the card of message 3 and the log
+   (section 11.6). Only then is the initiator admitted (section 6.2).
+3. Before that point it sends nothing but the end of the connection on a
+   failure, or the pages of section 4.8, and changes nothing it holds but
+   a conflict mark, which the events prove whoever brings them (section
+   16.3). Once the credential verifies, it stores what the pages
+   added to the log of an identity it holds, and the credential, durably,
+   before it admits the initiator; for an identity it does not hold it
+   keeps the verified log in memory with the session, for a request that
+   may be queued (section 12).
+
+If the pages cannot be joined to what the responder holds (a log longer
+than 64 events whose events before the last 64 the responder does not
+hold), the responder reads every page all the same, then ends the
+connection and keeps nothing. It never dials the endpoint of the card of
+message 3, which nothing has verified. It takes such a log only by a fetch
+its own user causes: importing the identity's card and dialing it
+(section 18), after which the identity's connections complete. This is
+one of the two cases where what a responder does before admission depends
+on what it holds, the other being section 4.8: an initiator whose log is
+longer than 64 events learns whether the responder holds its earlier
+events (`THREAT_MODEL.md`).
+
+### 4.8 Pages for an initiator behind its own log
+
+An initiator restored from a backup may hold an older state of its own
+log than its contacts hold (`IDENTITY_LIFECYCLE.md` section 6). Its
+credential then names a key state that is no longer the head, and a
+contact refuses it (section 11.6). Such a contact gives it the events it
+is missing:
+
+- When the credential of message 3 fails section 11.6 only because the
+  key state it names is an event the responder holds of the identity
+  other than the head, after every page agreed with what the responder
+  holds and the credential's signature verified with the keys of that
+  state, the responder sends the initiator the events of the identity's
+  log that follow the last event of the initiator's pages, at most 64,
+  each page of at most 8 in one LogPage frame (section 8.11) carrying the
+  number of events the responder holds as its count. It then sends Close.
+- It does so only if the record of the identity is not in conflict and
+  not abandoned. It admits nothing, stores nothing and changes nothing.
+- The initiator takes these pages only if it marked itself as restoring
+  (`IDENTITY_LIFECYCLE.md` section 6.3), and only as the first frames
+  from the responder; otherwise a LogPage frame there is a violation. It
+  takes them as any page of its own log (section 17.2), and connects
+  again for the rest while the count is ahead of what it holds.
+
+Why this is allowed: the initiator proved that it holds the transport
+keys that a credential of the identity, signed under a key state the
+responder accepted, stated. The events are the identity's own, which the
+identity hands to every holder of its card (section 18); what the
+responder shows is that it holds the identity, to a holder of the
+identity's keys. A peer that holds no such keys gets nothing more than
+the end of the connection.
+
+### 4.9 Authentication and key confirmation
+
+- After message 2 the initiator has authenticated the responder: message
+  2 is readable only by a holder of both of the responder's transport
+  secret keys (`es` and the `skem` of message 1).
+- Message 3, with the initiator's identity, is sealed under keys that only
+  that holder can compute. S51 holds: the local identity goes into message
+  3 only after the responder was authenticated by both families, and only
+  to keys that may learn it.
+- After message 4 the initiator knows that the responder processed
+  message 3 and derived the session keys.
+- The responder authenticates the initiator's transport keys only when the
+  initiator's first frame after message 4 decrypts: the initiator's ML-KEM
+  key is proven by the `skem` of message 4. It authenticates the
+  initiator's identity only when the credential has verified with the log
+  (section 4.7). It MUST NOT admit the initiator, deliver anything from it
+  or change any state for it before both.
+
+What is not claimed: deniability, as in the classical baseline, none.
+Identity hiding of the responder: as in XK, its transport keys are never
+sent; a passive observer can check a candidate key only by holding it.
+Traffic volume: a first contact adds the fetch to the stream; the
+initiator's log adds 5462 bytes an event, at most 64 events, on every
+connection. A symbolic model of the handshake and its results are in
+`research/pq-lab/formal/` (`CRYPTOGRAPHY.md`).
 ## 5. Frames
 
 After the handshake every transmission is a frame:
@@ -315,9 +568,13 @@ After the handshake every transmission is a frame:
 
     1040 <= length <= 64528  and  (length - 16) mod 1024 == 0
 
-and, while the session is in `AuthenticatedUnknown`, `length` must be
-exactly 1040. No frame is accepted before that state. A length that fails
-these checks is a violation and is detected before the ciphertext is read.
+No frame is accepted before the session is in `LogExchange` (section 7).
+In `LogExchange` only LogPage frames are accepted, from the initiator,
+and their `length` is the padded size of the page they carry. In
+`AuthenticatedUnknown`, `length` must be exactly 1040, except for the
+LogPage frames a responder sends to an initiator behind its own log
+(section 4.8). A length that fails these checks is a violation and is
+detected before the ciphertext is read.
 
 The ciphertext is one Noise transport message: the plaintext encrypted with
 the cipher state of that direction (section 4.2), nonces counting from
@@ -333,7 +590,7 @@ The plaintext is:
   length must equal `4 + body_length` rounded up to a multiple of 1024; more
   padding than necessary, or a non-zero padding byte, is a violation.
 - `type` must be an assigned code (section 8). An unassigned code is a
-  violation. There are no ignorable message types in version 1; a type that
+  violation. There are no ignorable message types in this version; a type that
   is added later needs a new protocol label (section 3).
 - The message must be legal in the current session state (section 7). This
   is checked before the body is parsed.
@@ -355,14 +612,15 @@ In terms of them:
   largest multiple of P that keeps `length` within 65535;
 - `length` is the plaintext length plus T;
 - before a session is confirmed, the plaintext is no longer than the padded
-  size of the largest message that is legal then. That message is a
-  ContactRequest of 832 bytes, 836 with its header. For P = 1024 this is
-  one block, which is where "exactly 1040" comes from.
+  size of the largest message that is legal then, the LogPage frames of
+  sections 4.7 and 4.8 aside. That message is a ContactRequest of 806
+  bytes, 810 with its header. For P = 1024 this is one block, which is
+  where "exactly 1040" comes from.
 
 A pair of values is usable only if P is larger than the 4-byte message
 header, P + T is at most 65535, and the largest plaintext can hold every
 message other than a FileChunk at its largest size. The largest of those is
-a ChatMessage of 16402 bytes. An implementation refuses any other pair.
+an EndpointUpdate of 48785 bytes. An implementation refuses any other pair.
 
 A FileChunk is cut to the frame: a full chunk carries as much data as the
 largest body holds after the 16-byte transfer identifier and the 2-byte
@@ -381,87 +639,114 @@ defense against traffic analysis; see `THREAT_MODEL.md`.
 
 ### 6.1 Authentication by the handshake
 
-The identity of each side is established by the handshake of section 4
-and the contact cards. There is no separate identity proof and no message
-for one. Message code 0x0001, which earlier drafts gave to such a message,
-is not assigned. No signature is made or verified during a session other
-than the signature of a contact card.
+The identity of each side is established by the handshake of section 4,
+the credentials and the key event logs. There is no separate identity
+proof and no message for one. Message code 0x0001 is not assigned.
 
-- For the initiator, the peer's identity is the identity of the card it
-  dialed. Message 2 proved it.
-- For the responder, the peer's identity is the identity key of the card
-  in message 3, after the checks of section 4.4.
+- For the initiator, the peer's identity is the identity of the
+  credential it dialed, which it verified with the peer's log before it
+  dialed (section 11.6). Message 2 proved that the peer holds the
+  transport keys of that credential.
+- For the responder, the peer's identity is the identity of the card and
+  credential of message 3, after the checks of section 4.4 and once the
+  credential has verified with the initiator's log (section 4.7).
+
+The signatures the protocol verifies are those of key events and
+credentials, each composite (section 10.5). None is made during a
+session: events and credentials are made when the identity rotates or
+changes its transport keys or endpoint, and travel in pages, fetch
+answers, message 3 and EndpointUpdate.
 
 ### 6.2 Result and standing
 
-When the handshake and the checks of section 4.4 have succeeded, both
-sides are in `AuthenticatedUnknown`: the peer's identity is proven, and
-whether the two are contacts has not yet been confirmed on this session.
-Section 6.4 says how a session leaves that state.
+When the handshake and the checks of section 4.4 have succeeded and, on
+the responder, the initiator's credential has verified with its log
+(section 4.7), both sides are in `AuthenticatedUnknown`: the peer's
+identity is proven, and whether the two are contacts has not yet been
+confirmed on this session. Section 6.4 says how a session leaves that
+state.
 
-An initiator has no confirmation that the responder accepted message 3
-until the first frame from the responder decrypts. A responder can
-produce such a frame only if it processed message 3.
+An initiator has no confirmation that the responder accepted its
+credential until the first frame from the responder after its pages
+decrypts. A responder can produce such a frame only if it processed
+message 3.
 
 Authentication says who the peer is. It does not say what the peer may
-do. A peer with a valid card that the local side has never seen, has
-declined, has blocked or has deleted is authenticated exactly like a
+do. A peer with a valid credential that the local side has never seen,
+has declined, has blocked or has deleted is authenticated exactly like a
 contact, and is then handled by sections 6.4 and 12.
 
 Each side decides the standing of the peer from its own record of the
-identity and from the card that stands for the peer on this session. For
-a responder that is the card presented in message 3. For an initiator it
-is the card it dialed. In both cases the handshake proved that the peer
-holds the transport key of that card.
+identity and from the credential that stands for the peer on this
+session. For a responder that is the credential presented in message 3.
+For an initiator it is the credential it dialed. In both cases the
+handshake proved that the peer holds the transport keys of that
+credential, and the credential is under the head of the peer's log as
+the side holds it.
 
-For an identity held as a contact, the record includes its credentials
-(section 11.4): the active card, whose transport key stands for the
-contact, an authorized successor, a pending successor, and the retired
-key. The card of the session is compared with them.
+For an identity held as a contact, the record includes its key event log
+(section 16.3) and its credentials (section 11.4): the active credential,
+whose transport keys stand for the contact, an authorized successor, a
+pending successor, and the retired transport keys. The credential of the
+session is compared with them. "Transport keys" below is the pair of an
+X25519 key and an ML-KEM-1024 key; two credentials state the same
+transport keys only if both keys are equal byte for byte.
 
-| Record of the identity | Card of this session | Standing for this session |
+| Record of the identity | Credential of this session | Standing for this session |
 | --- | --- | --- |
-| none, declined or blocked | any valid card | not a contact (section 12) |
-| requested or accepted | the active key, the active card | as the record says |
-| requested or accepted | the active key, a lower epoch | as the record says; the card is not taken (section 11.4) |
-| requested or accepted | the active key, a greater epoch | as the record says; the card becomes the active card at once (section 11.4) |
-| requested or accepted | the key of the authorized successor, not older than the announced card | as the record says; the successor is promoted and the previous key retired (section 11.4) |
-| requested or accepted | another key, an epoch greater than those of the active card and of the authorized successor | not a contact; the card is held as the pending successor and shown to the user (section 11.4) |
-| requested or accepted | the epoch of the active card or of the authorized successor, with another transport key or endpoint set | not a contact; reported to the user as a conflict |
-| requested or accepted | another key with a lower epoch than the active card or than the authorized successor, the retired key, or a card of the authorized key older than the announced one | not a contact |
+| none, declined or blocked | any valid credential | not a contact (section 12) |
+| requested or accepted | the active transport keys, the active credential | as the record says |
+| requested or accepted | the active transport keys, a lower epoch | as the record says; the credential is not taken (section 11.4) |
+| requested or accepted | the active transport keys, a greater epoch | as the record says; the credential becomes the active credential at once (section 11.4) |
+| requested or accepted | the transport keys of the authorized successor, not older than the announced credential | as the record says; the successor is promoted and the previous transport keys retired (section 11.4) |
+| requested or accepted | other transport keys, an epoch greater than those of the active credential and of the authorized successor | not a contact; the credential is held as the pending successor and shown to the user (section 11.4) |
+| requested or accepted | the epoch of the active credential or of the authorized successor, with other transport keys or another endpoint | not a contact; reported to the user as a conflict |
+| requested or accepted | other transport keys with a lower epoch than the active credential or than the authorized successor, the retired transport keys, or a credential of the authorized transport keys older than the announced one | not a contact |
 
-The last two rows are the stale-card rule. A card that is older than what
-the local side holds, or that contradicts it, does not open a contact
-session, even though its signature is valid and the peer holds its
-transport key. The peer is treated like any identity that is not a contact
-and sees the same generic behavior (section 12.1); it is not told why.
-This keeps a transport key that an identity has retired from being used
-against the contacts that promoted its successor.
+The key state plays no part in this table: a credential that counts is
+under the head of the log, and section 11.6 refuses every other before
+the table is read. A responder that refuses the credential of message 3
+because it is under a key state of the identity that is not the head
+makes no session; section 4.8 says what it sends. A record in conflict
+(section 16.3) or of an abandoned identity opens no session at all: the
+credential fails section 11.6, and the initiator fails check 1 of section
+4.4.
+
+The last two rows of the table are the stale-credential rule. A
+credential that is older than what the local side holds, or that
+contradicts it, does not open a contact session, even though its
+signature is valid and the peer holds its transport keys. The peer is
+treated like any identity that is not a contact and sees the same generic
+behavior (section 12.1); it is not told why. This keeps transport keys
+that an identity has retired from being used against the contacts that
+promoted their successor.
 
 The row before them is the continuity rule. A valid signature of the
-identity shows that the identity issued the card. It does not by itself
-make a new transport key the one that stands for the contact: that takes
-an announcement through the active key or the user's confirmation. A
-peer with a new key and no such announcement sees what a stranger sees,
-and the active key keeps working.
+identity shows that the identity issued the credential. It does not by
+itself make new transport keys the ones that stand for the contact: that
+takes an announcement through the active transport keys or the user's
+confirmation. A peer with new transport keys and no such announcement
+sees what a stranger sees, and the active transport keys keep working.
 
-The standing of a contact follows from the transport key the peer proved
-and the credentials as they are now, not from the card object alone: the
-holder of the active key is the contact even with an older card, and a
-card of another key is not, whatever its signature.
+The standing of a contact follows from the transport keys the peer
+proved and the credentials as they are now, not from the credential
+object alone: the holder of the active transport keys is the contact even
+with an older credential of them under the head, and a credential of
+other transport keys is not, whatever its signature.
 
 The record is read when the peer is authenticated, not when a dial
-begins, and the standing is decided and what the card changes is recorded
-in one step on the local contact state, with nothing in between that
-waits. For an initiator that is after message 2. If the record changed
-while the dial was in progress so that the proven key no longer stands
-for a contact, the initiator does not send message 3 and no session
+begins, and the standing is decided and what the credential changes is
+recorded in one step on the local contact state, with nothing in between
+that waits. For an initiator that is after message 2. If the record
+changed while the dial was in progress so that the proven keys no longer
+stand for a contact, the initiator does not send message 3 and no session
 exists (section 4.4, check 3).
 
-A session already open loses its standing when the transport key it was
-authenticated with is retired, or when the record of its identity is
-deleted or blocked: it is withdrawn, ends with Close, and delivers nothing
-more (section 11.4).
+A session already open loses its standing when the transport keys it was
+authenticated with are retired, when the record of its identity follows a
+rotation of the identity (section 16.3), or when the record is deleted,
+blocked or marked in conflict: it is withdrawn, ends with Close, and
+delivers nothing more (section 11.4).
 
 What each standing means, as a responder, which learns the initiator's
 identity from message 3, and as an initiator, which decides whether to
@@ -469,48 +754,49 @@ send its own in message 3:
 
 | Standing for this session | Initiator sends message 3 | Session made | Contact session | Application data | Slot for strangers | Ends |
 | --- | --- | --- | --- | --- | --- | --- |
-| accepted or requested: the active key, with a card that contradicts no card held | yes | yes | after confirmation (section 6.4) | after confirmation | no | at `UNKNOWN_SESSION_TIMEOUT` if not confirmed |
+| accepted or requested: the active transport keys, with a credential that contradicts no credential held | yes | yes | after confirmation (section 6.4) | after confirmation | no | at `UNKNOWN_SESSION_TIMEOUT` if not confirmed |
 | accepted or requested: a proven authorized successor, promoted | yes | yes | after confirmation | after confirmation | no | as above |
 | a pending successor | no | as responder only | no | no | yes | Close after the first message, or at `UNKNOWN_FIRST_MESSAGE_TIMEOUT` |
-| the retired key | no | as responder only | no | no | yes | as above |
-| a card of another key older than the active card or than the authorized successor | no | as responder only | no | no | yes | as above |
-| a card that states something else at the epoch of the active card or of the authorized successor | no | as responder only | no | no | yes | as above |
+| the retired transport keys | no | as responder only | no | no | yes | as above |
+| a credential of other transport keys older than the active credential or than the authorized successor | no | as responder only | no | no | yes | as above |
+| a credential that states something else at the epoch of the active credential or of the authorized successor | no | as responder only | no | no | yes | as above |
 | no record | no | as responder only | no | no | yes | as above; a request is considered |
 | declined | no | as responder only | no | no | yes | as above |
 | blocked | no | as responder only | no | no | yes | as above |
 
-A responder makes a session for every peer that completes the handshake,
-so that what it sends cannot be told apart by standing (section 12.1);
-every row but the first two is the same session of a stranger. An
-initiator sends message 3, and with it its identity, only for the first
-two rows, so an outbound session is always one with a contact and never
-takes a slot for strangers. A peer whose key is pending or retired, or
-whose record was deleted, declined or blocked while the dial was in
-progress, learns nothing of the initiator from that dial: a change before
-the admission gives no message 3, and one after it withdraws the session,
-which stops the write of message 3 (section 4.4, check 3).
+A responder makes a session for every peer whose credential verifies
+with its log, so that what it sends cannot be told apart by standing
+(section 12.1); every row but the first two is the same session of a
+stranger. An initiator sends message 3, and with it its identity, only
+for the first two rows, so an outbound session is always one with a
+contact and never takes a slot for strangers. A peer whose transport keys
+are pending or retired, or whose record was deleted, declined or blocked
+while the dial was in progress, learns nothing of the initiator from that
+dial: a change before the admission gives no message 3, and one after it
+withdraws the session, which stops the write of message 3 (section 4.4,
+check 3).
 
 Budgets are applied at this point according to the standing for this
 session, not according to the record alone. A session whose standing is
 requested or accepted counts against `MAX_CONTACT_SESSIONS`. Every other
-session, that of a contact with a stale card or a pending key included,
-counts against
-`MAX_UNKNOWN_SESSIONS` and `UNKNOWN_SESSION_RATE`; if the rate is
-exhausted, the local side closes. (Monolith does not enforce that rate:
-`RESOURCE_LIMITS.md` section 6.) Holders of a contact card who are not
-contacts therefore cannot use up the room that contacts need, and the
-holder of a retired key cannot use up the room or the rate of the identity
-it belongs to. They can use up the room for other strangers; see
-`RESOURCE_LIMITS.md` section 12.
+session, that of a contact with a stale credential or pending transport
+keys included, counts against `MAX_UNKNOWN_SESSIONS` and
+`UNKNOWN_SESSION_RATE`; if the rate is exhausted, the local side closes.
+(Monolith does not enforce that rate: `RESOURCE_LIMITS.md` section 6.)
+Holders of a card who are not contacts therefore cannot use up
+the room that contacts need, and the holder of retired transport keys
+cannot use up the room or the rate of the identity they belonged to. They
+can use up the room for other strangers; see `RESOURCE_LIMITS.md` section
+12.
 
 No other check is applied here. In particular a blocked identity is not
 turned away at this point; it is handled like any other identity that is
-not a contact (section 12), so that being blocked cannot be told from being
-unknown.
+not a contact (section 12), so that being blocked cannot be told from
+being unknown.
 
 ### 6.3 Extensions
 
-Version 1 has no optional extensions and no negotiation. An extension that
+Monolith Protocol v1 has no optional extensions and no negotiation. An extension that
 is added later is a new protocol label (section 3). Labels describe
 protocol behavior only and are never used to convey platform, build or
 product information.
@@ -525,7 +811,7 @@ holds locally about the peer's identity, through the standing of section
 | --- | --- |
 | accepted contact | ContactAccept |
 | requested (the user imported the peer's card; no acceptance seen yet) | ContactRequest |
-| none, declined, blocked, or a contact whose card is stale or whose key is pending for this session | nothing |
+| none, declined, blocked, or a contact whose credential is stale or whose transport keys are pending for this session | nothing |
 
 A session becomes `AuthenticatedContact` on a side when both of these are
 true: the side holds the peer as an accepted contact, and it has received
@@ -558,8 +844,8 @@ Receiving, in `AuthenticatedUnknown`:
   or has lost its record. ContactAccept was already sent; nothing more to
   do.
 - Anything from a peer with no record, declined or blocked, or from a
-  contact whose card is stale or whose key is pending for this session:
-  section 12.
+  contact whose credential is stale or whose transport keys are pending
+  for this session: section 12.
 
 Before any of this, a ContactRequest is checked against the proven identity
 (section 8.3). That check does not depend on the record of the peer.
@@ -572,32 +858,42 @@ handshake is closed with Close.
 
 ## 7. Session states
 
-    Connecting -> CryptoHandshake -> IdentityAuth -> AuthenticatedUnknown
-    AuthenticatedUnknown -> AuthenticatedContact
+    Connecting -> Fetch -> CryptoHandshake
+    Connecting -> CryptoHandshake -> LogExchange -> IdentityAuth
+    IdentityAuth -> AuthenticatedUnknown -> AuthenticatedContact
     any state -> Closed
-    AuthenticatedUnknown, AuthenticatedContact -> Closing -> Closed
+    LogExchange, AuthenticatedUnknown, AuthenticatedContact -> Closing -> Closed
 
 | State | Meaning | Messages accepted from the peer |
 | --- | --- | --- |
 | Connecting | Stream being opened | none |
-| CryptoHandshake | Noise handshake messages are exchanged | none (the three fixed-size handshake messages only) |
-| IdentityAuth | Noise handshake complete and the card checks of section 4.4 passed; the identity is being bound to the session and the standing of section 6.2 applied | none |
-| AuthenticatedUnknown | Peer's identity proven; contact relationship not confirmed on this session | ContactRequest, ContactAccept, Close |
+| Fetch | Fetch requests and answers are exchanged (section 18); the initiator does not yet hold the responder's log and credential, or checks them again | none (fetch requests and answers only) |
+| CryptoHandshake | Noise handshake messages are exchanged; on the initiator, the standing of section 6.2 is applied after message 2 | none (the four fixed-size handshake messages only) |
+| LogExchange | Noise handshake complete and the checks of section 4.4 passed; the initiator sends its log in pages (section 4.7) | on the responder, LogPage from the initiator; on the initiator, none |
+| IdentityAuth | The responder checks the initiator's credential with its log (section 11.6), binds the identity to the session and applies the standing of section 6.2; the initiator passes through it at once | none |
+| AuthenticatedUnknown | Peer's identity proven; contact relationship not confirmed on this session | ContactRequest, ContactAccept, Close; on a restoring initiator, LogPage as the first frames from the responder (section 4.8) |
 | AuthenticatedContact | Both sides hold each other as accepted contacts and have said so on this session | every message type |
 | Closing | Close sent; the stream is being shut down | none |
 | Closed | Terminal | none |
 
-A session never moves backwards, and every session passes through
-`AuthenticatedUnknown`. The implementation of this table is
-`MessageType::may_be_received_in` and `SessionState::can_transition_to` in
-`monolith-protocol`; the logic of sections 6.4 and 12 is `session::Session`.
+A session never moves backwards, and every session that delivers
+anything passes through `AuthenticatedUnknown`. The initiator moves from
+`LogExchange` to `AuthenticatedUnknown` once its last page is written. The
+responder moves from `LogExchange` to `IdentityAuth` once it has read the
+number of pages the first one announced (section 4.7); it goes from
+`LogExchange` to `Closing` only to send the pages of section 4.8, and to
+`Closed` on any failure. The implementation of this table in the
+classical baseline was `MessageType::may_be_received_in` and
+`SessionState::can_transition_to` in `monolith-protocol`, with the logic
+of sections 6.4 and 12 in `session::Session`; Stage 2 of
+`IMPLEMENTATION_PLAN.md` brings them to this table.
 
 A session enters `AuthenticatedUnknown` only for the identity that the
-handshake established (section 6.1), and only through a completed
-handshake. The session ends if that identity is the local one, and, on a
-session the local side opened, if it is any identity other than the one
-that was dialed. An implementation does not let a caller move a session
-into `AuthenticatedUnknown` by any other route.
+handshake and the log established (section 6.1), and only through a
+completed handshake. The session ends if that identity is the local one,
+and, on a session the local side opened, if it is any identity other than
+the one that was dialed. An implementation does not let a caller move a
+session into `AuthenticatedUnknown` by any other route.
 
 A Close that is received ends the session at once: the receiver goes to
 `Closed`. After a Close was sent or received, a side stops reading from the
@@ -606,10 +902,10 @@ stream. Bytes still in flight are dropped without being decoded.
 A session leaves `AuthenticatedUnknown` within `UNKNOWN_SESSION_TIMEOUT`,
 by confirmation or by closing.
 
-`Session` in `monolith-protocol` is the logic of this table and holds no
-key. The object that exists only for a peer that completed a handshake,
-and the only one that can read or write a frame, is `AuthenticatedSession`
-in `monolith-session`. That is what the rest of an implementation holds.
+The object that holds the logic of this table holds no key. The object
+that exists only for a peer that completed a handshake, and the only one
+that can read or write a frame, is the authenticated session of the
+session layer. That is what the rest of an implementation holds.
 
 ### 7.1 Session limits
 
@@ -663,12 +959,14 @@ All sizes are body sizes. "States" lists where the message may be received.
 | 0x0002 | Close | 0 | Unknown, Contact |
 | 0x0003 | Ping | 8 | Contact |
 | 0x0004 | Pong | 8 | Contact |
-| 0x0010 | ContactRequest | 176 to 832 | Unknown, Contact |
+| 0x0010 | ContactRequest | 150 to 806 | Unknown, Contact |
 | 0x0011 | ContactAccept | 0 | Unknown, Contact |
 | 0x0020 | ChatMessage | 19 to 16402 | Contact |
 | 0x0021 | MessageAck | 16 | Contact |
 | 0x0030 | Profile | 4 to 1156 | Contact |
-| 0x0031 | EndpointUpdate | 171 | Contact |
+| 0x0031 | EndpointUpdate | 10551 to 48785 | Contact |
+| 0x0032 | LogRequest | 8 | Contact |
+| 0x0033 | LogPage | 5472 to 43706 | Log, Unknown, Contact (section 8.11) |
 | 0x0040 | FileOffer | 27 to 281 | Contact |
 | 0x0041 | FileAccept | 24 | Contact |
 | 0x0042 | FileReject | 16 | Contact |
@@ -676,11 +974,13 @@ All sizes are body sizes. "States" lists where the message may be received.
 | 0x0044 | FileComplete | 48 | Contact |
 | 0x0045 | FileAbort | 16 | Contact |
 
-Code 0x0001 is not assigned.
+Code 0x0001 is not assigned. "Log" is `LogExchange`, "Unknown"
+`AuthenticatedUnknown`, "Contact" `AuthenticatedContact`.
 
-No message has a field that names a third party. The only identities and
-endpoints on the wire are the sender's own, inside structures the sender
-signed.
+No message has a field that names a third party. The only identities,
+endpoints and key events on the wire are the sender's own, inside
+structures the sender's identity signed, with the one exception of the
+pages of section 4.8, which are the receiver's own.
 
 ### 8.1 Close (0x0002)
 
@@ -728,18 +1028,19 @@ barrier is one more use of the one Ping outstanding.
 
 ### 8.3 ContactRequest (0x0010)
 
-    [171]        card           the sender's contact card, no capability
+    [145]        card           the sender's card, no capability
     u8           has_capability 0x00 or 0x01
     [16]         capability     present only if has_capability is 0x01
     text<0..128> display_name
     text<0..512> introduction
 
-`card` must be a valid contact card (section 11) whose identity key and
-transport key are those the sender authenticated in the handshake of this
-session, and it must not carry a capability of its own. If the sender is
-the initiator, the card is byte for byte the card of message 3. A request
-whose card fails these checks is a protocol violation: the stream is
-closed and nothing is sent. The receiver makes this check before it looks
+`card` must be a valid card (section 11.2) that carries no capability of
+its own, and its identity, key state, transport commitment, epoch and
+endpoint must be those of the credential that authenticated the sender on
+this session: for an initiator, the credential of message 3, so that the
+card is byte for byte the card of message 3; for a responder, the
+credential the initiator dialed. A request whose card fails these checks
+is a protocol violation: the stream is closed and nothing is sent. The receiver makes this check before it looks
 at what it holds about the sender, so the outcome is the same for a
 stranger, a blocked identity and a contact.
 
@@ -827,38 +1128,64 @@ raised (`DESIGN_QUESTIONS.md` P7-4).
 
 ### 8.8 EndpointUpdate (0x0031)
 
-    [171] card   the sender's contact card, no capability
+    [5079] credential   the sender's credential (section 11.5)
+    page                the last events of the sender's log (section 17.1)
 
-`card` must be a valid contact card whose identity key equals the sender's
-proven identity; a card of another identity is a protocol violation. The
-card may state another transport key than the one this session was
-authenticated with: that is how a successor key is announced.
+The page carries the sender's last events, at most 8, ending at the head
+of its log; the credential is under that head. A page that is not the
+sender's own log (another identity), that does not end at its count, or a
+credential of another identity, is a protocol violation.
 
-Only a session that was authenticated with the active key of the contact
-carries continuity (section 11.4). On any other the update proves nothing
-and is ignored; such a session is normally withdrawn already. On a session
-of the active key the receiver compares the card with its credentials:
+The receiver takes the page as section 17.2 says, from the log it holds
+of the sender. If the page does not join what it holds, it asks for the
+missing pages with LogRequest (section 8.10), within the limits of
+section 17.4, and keeps the credential until its log reaches the
+credential's key state or the session ends. Once it holds the log up to
+the credential's key state, it checks the credential: the credential
+names the sender's identity and the head of the log, its composite
+signature verifies with the head's authority keys, and its keys are
+separate (section 11.6, rules 1 and 3 to 6). A credential that fails is a
+protocol violation. A page that
+shows a second history marks the record in conflict (section 16.3), and
+the session is withdrawn.
 
-- greater epoch, the active key: the card becomes the active card. The
-  transport credential is unchanged; a new endpoint set takes effect for
-  dialing after the user confirms it;
-- greater epoch, another key: the card becomes the authorized successor,
-  in place of an older one. The active key stays active until the holder
-  of the successor key proves it in a handshake;
-- the epoch of the active card, or of the authorized successor for its
-  key, with the same endpoint set and transport key: nothing to do. This
-  is the normal case;
-- the same epoch with a different endpoint set or transport key: the owner
+The credential may state other transport keys than the ones this session
+was authenticated with: that is how a successor is announced. Only a
+session that was authenticated with the active transport keys of the
+contact carries continuity (section 11.4). On any other the update
+proves nothing and is ignored; such a session is normally withdrawn
+already. On a session of the active transport keys the receiver compares
+the credential with its credentials:
+
+- greater epoch, the active transport keys: the credential becomes the
+  active credential. The transport keys are unchanged; a new endpoint
+  takes effect for dialing after the user confirms it;
+- greater epoch, other transport keys: the credential becomes the
+  authorized successor, in place of an older one. The active transport
+  keys stay active until the holder of the successor's transport keys
+  proves them in a handshake;
+- the epoch of the active credential, or of the authorized successor for
+  its transport keys, with the same endpoint and transport keys: nothing
+  to do. This is the normal case;
+- the same epoch with another endpoint or other transport keys: the owner
   signed two statements with one epoch. Ignored, and reported to the user
   as an anomaly;
 - a lower epoch, an epoch below the authorized successor, or the retired
-  key: ignored and counted.
+  transport keys: ignored and counted.
 
-A responder sends its current card once after a session is confirmed. The
-initiator's card was presented in the handshake. Either side sends its
-card again if it changes during the session, and sends its successor card
-while it rotates its transport key. This is how a contact learns a new
-endpoint, and how a successor key is authorized before it is used.
+If the page made the receiver follow a rotation of the sender (section
+16.3), the credential is taken first, as above, and then every session of
+the sender, this one included, is withdrawn (section 11.4): they were
+authenticated under a key state that is no longer the head. The next
+session is made under the new head.
+
+A responder sends its current credential, with the last page of its log,
+once after a session is confirmed. The initiator's credential and log were
+presented in the handshake. Either side sends an EndpointUpdate again if
+its credential or its log changes during the session, and sends its
+successor credential while it changes its transport keys. This is how a
+contact learns of a rotation, a new endpoint, and a successor before it
+is used.
 
 ### 8.9 File transfer (0x0040 to 0x0045)
 
@@ -870,6 +1197,49 @@ endpoint, and how a successor key is authorized before it is used.
     FileAbort     [16] transfer_id
 
 Section 13 defines the exchange.
+
+### 8.10 LogRequest (0x0032)
+
+    u64 from
+
+Asks the peer for the page of the peer's own log that starts at sequence
+number `from`. A side sends it when a page from the peer did not join
+what it holds (section 17.2): `from` is its head, or where section 17.2
+asks.
+
+- Only in `AuthenticatedContact`, so only after both identities were
+  authenticated and the contact confirmed.
+- At most one outstanding: a side sends a LogRequest only once the
+  LogPage of its previous one was received. A second while one is
+  outstanding is a violation.
+- At most 8 on one session (`MAX_LOG_REQUESTS_PER_SESSION`), the limit of
+  a connection in pages of 8. A ninth is a violation.
+
+The receiver answers with a LogPage of its own log that starts at `from`,
+or at its last event if `from` is past it, with up to 8 events. It answers
+every LogRequest that the rules above allow, whatever it holds of the
+requester.
+
+### 8.11 LogPage (0x0033)
+
+    page    a page of a log (section 17.1)
+
+A LogPage is received in exactly three places:
+
+- in `LogExchange`, on the responder: the initiator's pages after message
+  4 (section 4.7). The frame length is the padded size of the page.
+- in `AuthenticatedUnknown`, on an initiator that is restoring its
+  identity from a backup: the pages of section 4.8, before any other
+  frame from the responder. Anywhere else in this state it is a
+  violation.
+- in `AuthenticatedContact`: the answer to the receiver's outstanding
+  LogRequest. A LogPage without an outstanding request is a violation.
+
+A page must be of the log of the identity it concerns (the peer's own, or
+in section 4.8 the receiver's own), and is taken by section 17.2. The
+events a side takes on one session count against
+`MAX_EVENTS_PER_CONNECTION` (section 17.4), those of EndpointUpdate
+included.
 
 ## 9. Text rules
 
@@ -939,7 +1309,7 @@ triggers them.
 
 A display name is not a security identity. It is never used for identity,
 authentication, contact equality, authorization, duplicate detection or
-protocol state; those use the identity key (section 10). A front end may
+protocol state; those use the identity (section 10). A front end may
 normalize a copy of a name for drawing or for searching. That copy is never
 signed, sent or used in a decision of the protocol.
 
@@ -954,11 +1324,14 @@ Protocol validation does not make text safe to draw. A front end must also:
 - escape control and format characters when writing to a terminal;
 - never treat a URL in text as anything but text.
 
-## 10. Identity fingerprint
+## 10. Identity, keys and signatures
 
-    fingerprint = SHA-256("MONOLITH-FINGERPRINT-V1" || 0x01 || identity_public_key)
+The identity is the digest of the first event of its key event log, the
+inception (section 16.1): 32 bytes. Every later key of the identity is
+reached from the inception by the commitments of the log, so the
+identity stands for the whole history of its keys.
 
-The byte 0x01 names the key type (Ed25519).
+The fingerprint is the identity:
 
 - Full form: the 32 bytes in base32 (RFC 4648 alphabet, upper case, no
   padding), 52 characters, shown in 13 groups of 4.
@@ -966,9 +1339,10 @@ The byte 0x01 names the key type (Ed25519).
   groups of 4. It has 120 bits and is used where space is short. The full
   form is always available next to it in verification screens.
 
-Fingerprints are compared out of band. A display name is never a substitute.
+Fingerprints are compared out of band. A display name is never a
+substitute. A rotation does not change the fingerprint.
 
-### 10.1 Valid keys and signatures
+### 10.1 Valid Ed25519 keys and signatures
 
 A 32-byte string is a valid Monolith Ed25519 public key only when all of
 these hold:
@@ -991,27 +1365,25 @@ A valid key has exactly one encoding: every non-canonical encoding of a
 point of this curve is a point of small order or one with a torsion
 component, so the conditions reject it.
 
-This is deliberately stricter than Ed25519 signature verification, which
-accepts every point that decompresses. Monolith generates its identity
-keys itself and does not need to accept identity keys made by other
-software.
-
-The same rule is used for identity keys and for the Ed25519 master public
-key of an Onion Service, as it appears in a contact card and in a v3 onion
-address. Condition 2 is the test Tor applies to that key.
+The rule applies to the Ed25519 component of every authority key in a key
+event (section 16.1) and to the Ed25519 master public key of an Onion
+Service, as it appears in a credential and a card and in a v3 onion
+address. Condition 2 is the test Tor applies to that key. It is stricter
+than Ed25519 signature verification, which accepts every point that
+decompresses; Monolith generates its keys itself and does not need to
+accept keys made by other software.
 
 Honest key generation never produces a point with a torsion component. If
 such points were accepted, the holder of one secret could present up to
 eight public keys, the honest one plus each point of small order, and
-produce signatures that verify under each of them: with a few attempts
-under strict verification, and with none under rules that multiply by the
-cofactor. Refusing them keeps one secret from standing behind several
-pinned identities, whatever verification rules a later implementation
-uses.
+produce signatures that verify under each of them. Refusing them keeps
+one secret from standing behind several keys, whatever verification
+rules a later implementation uses.
 
-A signature is valid if it verifies under the strict rules of the Ed25519
-implementation: the scalar is canonical and the R component is not of small
-order.
+An Ed25519 signature is valid if it verifies under the strict rules: the
+scalar S is canonical (below the group order), R decodes canonically and
+is not of small order, and the equation holds without the cofactor. The
+Ed25519 component of a composite signature is checked this way.
 
 ### 10.2 Valid X25519 keys
 
@@ -1029,62 +1401,165 @@ of these hold:
        5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157
        ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f
 
-The rule applies to the transport key in a contact card, to the transport
-key an initiator sends in message 3, and to the ephemeral keys in messages
-1 and 2.
+The rule applies to the X25519 transport key in a credential, to the
+X25519 transport key an initiator sends in message 3, and to the
+ephemeral X25519 keys in messages 1 and 2.
 
 RFC 7748 accepts any 32 bytes as a public key: it ignores the top bit and
 reduces the rest. Monolith requires the canonical form so that a key, and
-with it a contact card, has exactly one encoding. With a point of small
+with it a credential, has exactly one encoding. With a point of small
 order the shared secret is zero whatever the private key is, so such a
 point proves nothing about who holds it. Whether a point lies on the curve
 or on its twist is not checked; X25519 is safe for both, and RFC 7748 asks
 for no such check.
 
-A transport key is generated from 32 bytes of CSPRNG output of its own. It
-is not derived from the identity key, and it is used for nothing but the
-handshake of section 4.
+### 10.3 Valid ML-KEM-1024 keys and ciphertexts
 
-## 11. Contact card
+- An encapsulation key is 1568 bytes and passes the modulus check of FIPS
+  203 section 7.2: each of its 1024 coefficients, read as 12 bits, is
+  below q = 3329, so that decoding and encoding it again gives the same
+  bytes. The last 32 bytes (the seed rho) are not checked. A key that
+  fails is refused before it is used or stored. The rule applies to the
+  ML-KEM transport key in a credential and in message 3, and to the
+  ephemeral ML-KEM keys in messages 1 and 2.
+- A ciphertext is 1568 bytes (the check of FIPS 203 section 7.3).
+- Decapsulation uses implicit rejection (FIPS 203, ML-KEM.Decaps): a wrong
+  ciphertext gives a pseudorandom shared secret. An implementation does
+  not branch on whether the ciphertext was valid, and nothing it sends or
+  stores depends on it except through the handshake keys.
+- A side keeps the 64-byte seed `d || z` of each of its own ML-KEM key
+  pairs and expands the keys from it (FIPS 203, ML-KEM.KeyGen_internal).
+  It never loads a decapsulation key from anywhere else, so the
+  decapsulation key check of FIPS 203 section 7.3 does not arise.
 
-A contact card is a signed statement by an identity: "as of this epoch, my
-sessions are authenticated by this transport key, and I can be reached at
-this set of endpoints".
+### 10.4 ML-DSA-65 keys and signatures
+
+- A public key is 1952 bytes; every string of that length decodes (FIPS
+  204, pkDecode). A signature is 3309 bytes.
+- A side keeps the 32-byte seed xi of each of its own key pairs and
+  expands the keys from it (FIPS 204, ML-DSA.KeyGen_internal).
+- Signing is pure ML-DSA (FIPS 204, ML-DSA.Sign), not HashML-DSA, with
+  the context string of section 10.5, and hedged: 32 fresh random bytes
+  for each signature (FIPS 204 section 3.4).
+- Verification is ML-DSA.Verify of FIPS 204 with the same context
+  string. A signature that does not decode (a malformed hint) or whose
+  `z` is out of bounds is invalid.
+
+### 10.5 Composite signatures
+
+Every signature of the protocol is a composite signature of RFC 10073,
+`id-MLDSA65-Ed25519-SHA512`, without change. The signer computes, over a
+message M and a context string ctx of at most 255 bytes:
+
+    M'     = Prefix || Label || len(ctx) || ctx || SHA-512(M)
+    Prefix = "CompositeAlgorithmSignatures2025"            32 bytes
+    Label  = "COMPSIG-MLDSA65-Ed25519-SHA512"              30 bytes
+    len(ctx)                                               1 byte
+
+    signature = ML-DSA-65.Sign(sk_pq, M', context = Label)
+                || Ed25519.Sign(sk_ed, M')
+
+| Item | Encoding | Size |
+| --- | --- | --- |
+| Composite public key | ML-DSA-65 public key, then Ed25519 public key | 1984 |
+| Composite signature | ML-DSA-65 signature, then Ed25519 signature | 3373 |
+| Composite private key, as kept | the 32-byte ML-DSA-65 seed, then the 32-byte Ed25519 private key | 64 |
+
+The contexts of the protocol are the ASCII strings `key-event` (key
+events, section 16.1) and `credential` (credentials, section 11.5).
+
+- A composite signature is valid only if both components are: the
+  ML-DSA-65 signature over M' with the Label as its context (section
+  10.4) and the Ed25519 signature over M' (section 10.1), each under its
+  component of the public key. There is no mode that checks one. A
+  signature that is not 3373 bytes is invalid.
+- The Ed25519 component of the public key must be a valid key (section
+  10.1); a key event that states another is invalid.
+- The two component keys are made for the composite and are used for
+  nothing else (RFC 10073 section 3.1).
+- RFC 10073 claims EUF-CMA if either component is EUF-CMA and does not
+  claim strong unforgeability. The protocol therefore never identifies
+  anything by the bytes of a signature, never compares signatures, and
+  computes every digest over signed bytes, never over a signature.
+
+### 10.6 The keys of an identity
+
+An identity has these keys, each pair for one role only:
+
+| Keys | Primitives | Role | Where | Lifetime |
+| --- | --- | --- | --- | --- |
+| Authority keys | ML-DSA-65 + Ed25519, composite | sign key events and credentials | the device | one key state; replaced at the next rotation |
+| Next authority keys | ML-DSA-65 + Ed25519, composite | committed to by the current state; become the authority keys at the next rotation | the recovery kit only, once the user has confirmed it (section 19) | until that rotation |
+| Transport keys | X25519 + ML-KEM-1024 | the Noise static keys of section 4 | the device | one credential epoch; replaced by the rules of section 11.4 |
+| Onion service key | Ed25519 (Tor's) | reachability | the device | until the endpoint changes |
+
+- The authority keys of the inception, the transport keys and the onion
+  service key are generated from the operating system's random source,
+  each from bytes of its own. The next authority keys are derived from
+  the recovery kit's secret (section 19). No key is derived from another.
+- What a side keeps of a key pair is its seed: 32 bytes per X25519 key,
+  64 bytes per ML-KEM key (`d || z`), 64 bytes per composite authority key
+  pair. FIPS 203 and 204 allow keeping the seed and require it to be
+  protected like the private key.
+- Key separation (S33): no key, and no component of a composite or of a
+  pair of transport keys, serves two roles or two identities. A credential
+  shows the endpoint and the transport keys next to the authority keys of
+  the head, so it can show a violation: section 11.6 refuses an endpoint
+  that is the Ed25519 component of the head's authority keys, and an
+  X25519 transport key that is the Montgomery form of that component or
+  of the endpoint. The Montgomery form of an Ed25519 public key with
+  coordinate y is u = (1 + y) / (1 - y) modulo 2^255 - 19, encoded in 32
+  bytes, little-endian. An implementation refuses to sign such a
+  credential. The rule catches a key that is reused on purpose or by a
+  bug in key handling. It cannot catch keys derived from one secret by
+  other means; `CRYPTOGRAPHY.md` requires the keys to be generated
+  independently.
+
+## 11. Card and credentials
+
+A credential is a signed statement by an identity, under one key state:
+"as of this epoch, my sessions are authenticated by these transport keys,
+and I can be reached at this endpoint" (section 11.5). A card is the
+anchor a user hands over: the identity, and commitments to the key state
+and the transport keys of one credential, with where to reach them
+(section 11.1). A card is not signed; everything in it is checked against
+the identity's log and a signed credential before anything is used
+(section 11.6).
 
 There is one card format. A card is the same bytes however the user
 distributes it: handed to one person, shown as a QR code, put on a website
 or listed in a directory. The channel is the user's decision and is not
-part of the protocol. An identity may issue several cards at the same
-time that differ only in their invitation capability (section 12.2).
+part of the protocol. An identity may issue several cards for one
+credential that differ only in their invitation capability (section
+12.2).
 
-### 11.1 Binary form
-
-With n = `endpoint_count`:
+### 11.1 Binary form of a card
 
 | Offset | Size | Field |
 | --- | --- | --- |
 | 0 | 1 | version = 0x01 |
-| 1 | 32 | identity_public_key (Ed25519) |
-| 33 | 32 | transport_public_key (X25519) |
-| 65 | 8 | epoch (`u64`, at least 1) |
-| 73 | 1 | endpoint_count (n) |
-| 74 | 32 x n | endpoints: one onion_service_key each |
-| 74 + 32n | 1 | flags |
-| 75 + 32n | 0 or 16 | invitation_capability |
-| then | 64 | signature |
+| 1 | 1 | suite = 0x01 |
+| 2 | 32 | identity |
+| 34 | 32 | key state: the digest of the event the credential is under |
+| 66 | 32 | transport commitment of the credential |
+| 98 | 8 | epoch of the credential (`u64`, at least 1) |
+| 106 | 1 | endpoint type = 0x03 (Onion Service v3) |
+| 107 | 1 | endpoint length = 32 |
+| 108 | 32 | endpoint: the onion service key |
+| 140 | 1 | flags |
+| 141 | 0 or 16 | invitation capability |
+| then | 4 | check bytes |
 
-`endpoint_count` is at least 1 and at most `MAX_ACTIVE_ENDPOINTS`. In
-version 1 that maximum is 1, so every valid card has exactly one endpoint
-and is 171 bytes long without a capability, 187 with one. The endpoints in
-a card are distinct.
+145 bytes long without a capability, 161 with one. `flags` bit 0 set means
+the capability is present; bits 1 to 7 are zero. The check bytes are the
+first 4 bytes of `H("MONOLITH-V1-CARD-CHECK", card before the check
+bytes)`.
 
-`transport_public_key` is the X25519 key with which the identity
-authenticates its sessions (section 4).
+The transport commitment of a pair of transport keys is
 
-`flags`: bit 0 set means `invitation_capability` is present. Bits 1 to 7 are
-zero; a card with any of them set is invalid.
+    H("MONOLITH-V1-TRANSPORT", suite, X25519 key, ML-KEM-1024 key)
 
-An `onion_service_key` is the 32-byte Ed25519 public key of an Onion
+An endpoint of type 3 is the 32-byte Ed25519 public key of an Onion
 Service v3. The address is derived from it as the Tor specification
 defines:
 
@@ -1092,339 +1567,402 @@ defines:
     address  = base32(onion_service_key || checksum || 0x03) || ".onion"
 
 Storing the key instead of the address means a card cannot carry a wrong
-checksum or version byte. Only version 3 services can be expressed.
+checksum or version byte. Endpoints are typed so that another kind of
+endpoint needs a new type, not a new layout; type 3 with length 32 is the
+only one of this version.
 
-The version byte is 0x01. Drafts of this document before the session layer
-was decided described a card without the transport key, 139 or 155 bytes
-long. No release produced such cards, and they are not valid.
+The card of the classical baseline had the same version byte and text
+prefix, and 171 or 187 bytes. It is refused as malformed by its length;
+nothing else handles it.
 
-### 11.1.1 Signed bytes
-
-`signature` is an Ed25519 signature by `identity_public_key` over the
-signed bytes of the card. The signed bytes are defined here, field by
-field, and not by reference to the transport layout:
-
-    "MONOLITH-CONTACT-CARD-V1"   24 bytes
-    version                       1 byte
-    identity_public_key          32 bytes
-    transport_public_key         32 bytes
-    epoch                         8 bytes, big-endian
-    endpoint_count                1 byte
-    endpoints                    32 bytes each, in card order
-    flags                         1 byte
-    invitation_capability         0 or 16 bytes
-
-In version 1 these are the bytes of the binary form up to the signature,
-after the prefix. An implementation still builds them with a function of
-its own, separate from the transport encoder, so that a later change to
-the transport layout cannot change what a signature means. With one
-endpoint the signed bytes are 131 or 147 bytes long.
-
-This is the only signature the identity key makes.
-
-### 11.2 Validation
+### 11.2 Validation of a card
 
 In this order; the first failure rejects the card:
 
-1. Length is at least the size of the fixed fields.
-2. `version` is 0x01.
-3. `epoch` is at least 1.
-4. `endpoint_count` is between 1 and `MAX_ACTIVE_ENDPOINTS`.
-5. `flags` has no reserved bit set.
-6. The length is exactly what `endpoint_count` and `flags` imply. There are
-   no trailing bytes.
-7. `identity_public_key` is a valid key (section 10.1).
-8. `transport_public_key` is a valid X25519 key (section 10.2), and it is
-   not the Montgomery form of `identity_public_key` or of an endpoint.
-9. Every endpoint is a valid onion service key (section 10.1), no two are
-   equal, and none is byte for byte equal to `identity_public_key`.
-10. The signature is valid (section 10.1) over the signed bytes built from
-    the decoded fields.
+1. The length is 145 or 161 bytes.
+2. `version` is 0x01 and `suite` is 0x01.
+3. The endpoint type is 0x03 and its length 32.
+4. The check bytes match.
+5. `flags` is 0x00 with a length of 145, or 0x01 with a length of 161.
+6. `epoch` is at least 1.
+7. The endpoint is a valid onion service key (section 10.1).
 
-The decoder accepts exactly one encoding of a card, so the signed bytes
-built from the decoded fields are determined by the received bytes and by
-nothing else.
+A failure of rule 4 is reported to the user as a card that was copied or
+typed wrongly. The check bytes catch typing and copying errors; they are
+not a security check. A card that passes is an unverified claim: the
+identity, key state, transport commitment, epoch and endpoint are taken
+as true only when a credential that matches them verified with the
+identity's log (section 11.6).
 
-Key separation. A Monolith identity has three keys with three jobs:
-
-    identity key    Ed25519   signs contact cards and nothing else
-    transport key   X25519    authenticates sessions (section 4)
-    onion key       Ed25519   reachability; used by Tor under Tor's rules
-
-They belong to different cryptographic domains and are generated
-independently. A key must never be used in two of them. A card states the
-three public keys side by side, so it can show a violation: an endpoint
-that is the identity key, or a transport key that is the identity key or
-an endpoint key carried over to the other curve form. The Montgomery form
-of an Ed25519 public key with coordinate y is u = (1 + y) / (1 - y) modulo
-2^255 - 19, encoded in 32 bytes, little-endian. A card with such a
-coincidence is invalid, and an implementation refuses to sign one. This is
-invariant S33 in `SECURITY_INVARIANTS.md`.
-
-The rule catches a key that is reused on purpose or by a bug in key
-handling. It cannot catch keys derived from one secret by other means;
-`CRYPTOGRAPHY.md` section 3 requires the keys to be generated
-independently.
-
-### 11.3 Text form
+### 11.3 Text form of a card
 
     "MONOLITH1:" || base32(card)
 
 Base32 uses the RFC 4648 alphabet without padding. The canonical form is
-upper case, which lets a QR code use alphanumeric mode. A card of version
-1 is 284 characters long, 310 with a capability.
+upper case, which lets a QR code use alphanumeric mode. A card is 242
+characters long, 268 with a capability; its QR code is version 9 or 10
+at error correction M.
 
 Parsing: input longer than `MAX_CONTACT_CARD_TEXT_LEN` bytes is
 rejected. ASCII space, tab, CR and LF are removed wherever they occur.
-Letters are accepted in either case. Any other character, a wrong prefix, or
-unused trailing bits that are not zero reject the input. The decoded bytes
-are then validated as in 11.2.
+Letters are accepted in either case. Any other character, a wrong prefix,
+or unused trailing bits that are not zero reject the input. The decoded
+bytes are then validated as in 11.2.
 
-The "1" in the prefix is the version of the text encoding. A corrupted card
-fails signature verification; no separate checksum is needed.
+The "1" in the prefix and the version byte are the version of the card.
+A card of the classical baseline, 284 or 310 characters, fails rule 1 of
+section 11.2.
 
-A contact card is sensitive: whoever holds it can try to connect to the
-user's Onion Service, and can tell from the attempt whether that endpoint
-is reachable at the moment. Monolith does not hide endpoint availability
-from anyone who holds the card. Cards and QR codes are produced locally,
-and Monolith never uploads, publishes or registers a card anywhere
-itself. The user may hand a card to one person or publish it; a published
-card is known, with its endpoints, its keys and its capability, to
-everyone who can obtain it (section 12.2).
+A card is sensitive: whoever holds it can fetch the identity's log and
+credential (section 18), can try to connect to the user's Onion Service,
+and can tell from the attempt whether that endpoint is reachable at the
+moment. Monolith does not hide endpoint availability from anyone who
+holds the card. Cards and QR codes are produced locally, and Monolith
+never uploads, publishes or registers a card anywhere itself. The user may
+hand a card to one person or publish it; a published card is known, with
+its endpoint, its commitments and its capability, to everyone who can
+obtain it (section 12.2).
 
-### 11.4 Epochs, endpoint sets and transport keys
+Why the card is not signed: a signature that only the full authority
+keys could check would add nothing before the keys are fetched, and every
+field is checked against the log and the signed credential before it is
+used. A signature that could be checked at once would be a check of one
+family; it would catch nothing the check bytes, the log and the
+credential do not, and would offer a path that accepts a card on one
+family, which the protocol has none of (PQ-5). The capability is not in
+the credential: cards that differ only in their capability are one
+statement, and changing it in transit makes a request fail but cannot
+authenticate anything.
 
-A card states the whole of what an identity publishes at one moment: one
-transport key and one set of endpoints. The epoch orders these statements.
+### 11.4 Epochs, endpoints and transport keys
 
-An identity has a set of endpoints, not one endpoint. The model is
+A credential states the whole of what an identity publishes at one
+moment: one pair of transport keys and one endpoint. The epoch orders
+these statements, across key states: the owner keeps one counter for the
+identity, increments it each time its endpoint, its transport keys or its
+key state change, and signs a new credential. A credential always states
+the whole; there is no "add" or "remove".
 
-    identity -> transport key and endpoint set, as of an epoch
-
-and version 1 limits the set to one member (`MAX_ACTIVE_ENDPOINTS` = 1).
-The count field, the signed bytes and the epoch rule are already those of a
-set, so that these can be supported later by raising the maximum, without
-a new identity model or a new signature format:
-
-- rotation, with the old and the new endpoint both valid for a while;
-- endpoints used during a migration;
-- temporary endpoints, which a later statement drops again.
-
-None of these is implemented in version 1, and a version 1 card with more
-than one endpoint is invalid.
-
-Endpoints given to one contact only are not on this list. A version 1 card
-is a bearer statement of the identity: nothing in it names the contact it
-was made for, and every holder compares it with what it holds under one
-epoch per identity. A card made for Carol with epoch 6 is, for Bob who
+Endpoints given to one contact only are not supported. A credential is a
+bearer statement of the identity: nothing in it names the contact it was
+made for, and every holder compares it with what it holds under one epoch
+per identity. A credential made for Carol with epoch 6 is, for Bob who
 holds epoch 5, a newer statement of the same identity, and Bob would take
-it as such if he ever saw it. Per-contact endpoints therefore need a signed
-statement that is bound to its recipient or otherwise namespaced, which is
-a later card version and not part of version 1.
+it as such if he ever saw it. Per-contact endpoints need a signed
+statement that is bound to its recipient or otherwise namespaced, which
+is a later protocol version.
 
-The owner of an identity keeps a counter. Each time its endpoint set or
-its transport key changes it increments the counter and signs a new card.
-A card always states the whole set and the transport key; there is no
-"add" or "remove".
+A credential counts only under the head of the identity's log as the
+receiver holds it (section 11.6). When a receiver follows a rotation of
+the identity, the credentials it holds under the previous head stay as
+the record of what the identity stated, and the rules below go on
+comparing by epoch and transport keys; what opens a session from then on
+is a credential under the new head. An identity that rotates issues its
+current credential again under the new head with the next epoch, and
+announces it with the page of its rotation (section 8.8).
 
 A receiver holds two things per contact, and they change separately.
 
-- Credential standing: which transport key stands for the contact. This
+- Credential standing: which transport keys stand for the contact. This
   decides who is the contact in a session (section 6.2).
-- Dial endpoint standing: the card it dials, which is where Monolith
-  connects to. This is the user's decision.
+- Dial endpoint standing: the credential it dials, which is where
+  Monolith connects to. This is the user's decision.
 
 Credentials. A receiver holds, per contact:
 
-- the active card: the newest card it accepted for the transport key that
-  stands for the contact. The key is the active key; there is exactly one;
-- at most one authorized successor: a newer card with another key that the
-  identity announced through the active key;
-- at most one pending successor: a newer card with another key that
-  arrived any other way;
-- the retired key: the key that was active before the last change.
+- the active credential: the newest credential it accepted for the
+  transport keys that stand for the contact. Those are the active
+  transport keys; there is exactly one pair;
+- at most one authorized successor: a newer credential with other
+  transport keys that the identity announced through the active transport
+  keys;
+- at most one pending successor: a newer credential with other transport
+  keys that arrived any other way;
+- the retired transport keys: the pair that was active before the last
+  change.
 
-A valid signature by the identity shows that the identity issued a card.
-It is necessary for a card to count, and it is not sufficient to replace
-the active key. The rules, rule F4 of `CRYPTOGRAPHY.md` section 5.2:
+A valid signature by the identity shows that the identity issued a
+credential. It is necessary for a credential to count, and it is not
+sufficient to replace the active transport keys. The rules, rule F4 of
+`CRYPTOGRAPHY.md`:
 
-1. Rollback. A card older than the active card, a card of another key
-   that is not newer than the authorized successor, a card with the epoch
-   of the active card or of the authorized successor that states
-   something else, a card of the authorized key older than the announced
-   one, and a card that states the retired key change nothing, whatever
-   path they took. They open no contact session, except an older card of
-   the active key presented in a handshake: its holder holds the key that
-   stands for the contact and is the contact, and the card is not taken.
-2. Endpoints. A newer card with the active key becomes the active card at
-   once, from any source: presented by the key holder in a handshake,
-   received in an EndpointUpdate on a session of the active key, or
-   imported by the user. The transport credential has not changed.
-3. Continuity. A newer card with another key, received in an
-   EndpointUpdate on a session that was authenticated with the active key,
-   becomes the authorized successor. The active key stays active and its
-   sessions keep working.
-4. Promotion. When a handshake proves the key of the authorized successor,
-   with a card not older than the announced one, the successor becomes the
-   active card and the previous key is retired.
-5. No continuity. A card with another key, newer than the active card
-   and than the authorized successor if there is one, that is presented
-   in a handshake without an announcement, or imported by hand for an
-   accepted contact, becomes the pending successor. An imported card replaces the
-   pending one whatever its epoch; a presented card replaces it only with
-   a greater epoch and never replaces a card the user imported. So a card
-   planted by whoever copied the identity key can neither keep out nor
+1. Rollback. A credential older than the active credential, a credential
+   of other transport keys that is not newer than the authorized
+   successor, a credential with the epoch of the active credential or of
+   the authorized successor that states something else, a credential of
+   the authorized transport keys older than the announced one, and a
+   credential that states the retired transport keys change nothing,
+   whatever path they took. They open no contact session, except an older
+   credential of the active transport keys under the head presented in a
+   handshake: its holder holds the transport keys that stand for the
+   contact and is the contact, and the credential is not taken.
+2. Endpoints. A newer credential with the active transport keys becomes
+   the active credential at once, from any source: presented by the key
+   holder in a handshake, received in an EndpointUpdate on a session of
+   the active transport keys, fetched with a card the user imported, or
+   brought by a card the user imported. The transport credential has not
+   changed.
+3. Continuity. A newer credential with other transport keys, received in
+   an EndpointUpdate on a session that was authenticated with the active
+   transport keys, becomes the authorized successor. The active
+   transport keys stay active and their sessions keep working.
+4. Promotion. When a handshake proves the transport keys of the
+   authorized successor, with a credential not older than the announced
+   one, the successor becomes the active credential and the previous
+   transport keys are retired.
+5. No continuity. A credential with other transport keys, newer than the
+   active credential and than the authorized successor if there is one,
+   that is presented in a handshake without an announcement, or that
+   comes with a card the user imported for an accepted contact, becomes
+   the pending successor. One the user imported replaces the pending one
+   whatever its epoch; a presented one replaces it only with a greater
+   epoch and never replaces one the user imported. So a credential
+   planted by whoever copied the authority keys can neither keep out nor
    displace the user's own. The session it came with is not a contact
-   session. It becomes the active card only when the user
-   confirms exactly that card; the previous key is then retired as in 4.
+   session. It becomes the active credential only when the user confirms
+   exactly that credential; the previous transport keys are then retired
+   as in 4.
 6. Requests. For an identity held as requested and not yet accepted, a
    card the user imports by hand is the user's choice of the card to use
-   and takes the place of the active one, with its capability; with
-   another key the previous key is retired as in 4.
-7. Retirement. When a key is retired, every session that was
-   authenticated with it loses its standing and is withdrawn before
+   and its credential takes the place of the active one, with its
+   capability; with other transport keys the previous ones are retired as
+   in 4.
+7. Retirement. When transport keys are retired, every session that was
+   authenticated with them loses its standing and is withdrawn before
    anything else is done with the contact, the duplicate rule of section
-   14 included. It ends with Close and delivers nothing more. A card that
-   states the retired key never opens a contact session again, whatever
-   its epoch. Only the key retired last is remembered: a key retired
-   earlier is refused in its old cards by their epochs, and a newer card
-   that states it is a new key without continuity as in 5.
+   14 included. It ends with Close and delivers nothing more. A
+   credential that states the retired transport keys never opens a
+   contact session again, whatever its epoch. Only the pair retired last
+   is remembered: a pair retired earlier is refused in its old
+   credentials by their epochs, and a newer credential that states it is
+   new transport keys without continuity as in 5.
 
-Deleting or blocking the record of an identity withdraws its sessions in
-the same way, a dial in progress included (section 4.4, check 3).
+Following a rotation of the identity (section 16.3), deleting or blocking
+the record of an identity, and marking it in conflict, withdraw its
+sessions in the same way, a dial in progress included (section 4.4,
+check 3).
 
 Withdrawal concerns sessions that were admitted as a contact's. A session
-whose standing was not a contact's, a stale or pending key included, is on
-the path of a stranger from the start and is left to it (section 12.1):
-ending it early would tell the peer that its identity is held as a
-contact.
+whose standing was not a contact's, a stale or pending credential
+included, is on the path of a stranger from the start and is left to it
+(section 12.1): ending it early would tell the peer that its identity is
+held as a contact.
 
-The state is bounded: one active card, one authorized and one pending
-successor, one retired key per contact. A newer announcement replaces the
-authorized successor and drops a pending card that is not newer than it; a
-pending card is replaced as rule 5 says. Promotion clears the authorized
-successor and drops a pending card that is not newer than the new active
-card. A key dropped that way cannot be confirmed into place.
+The state is bounded: one active credential, one authorized and one
+pending successor, one pair of retired transport keys per contact. A
+newer announcement replaces the authorized successor and drops a pending
+credential that is not newer than it; a pending credential is replaced as
+rule 5 says. Promotion clears the authorized successor and drops a pending
+credential that is not newer than the new active credential. Transport
+keys dropped that way cannot be confirmed into place.
 
 Every rule of this section is applied by one decision, whatever path the
-card took: a handshake in either direction, an EndpointUpdate, an import,
-a confirmation. Its outcome depends only on how the card relates to the
-credentials (the same statement, an older or newer card of the active
-key, the authorized successor's key, a new key, a conflict, stale) and
-on that path, never on two separate checks that could disagree. An authorized successor does not
-expire: whoever holds its key can make it the active one at any time
-until a newer announcement replaces it, so an identity protects a new key
-from the moment it announces it.
+credential took: a handshake in either direction, an EndpointUpdate, a
+fetch, an import, a confirmation. Its outcome depends only on how the
+credential relates to the credentials held (the same statement, an older
+or newer credential of the active transport keys, the authorized
+successor's transport keys, new transport keys, a conflict, stale) and on
+that path, never on two separate checks that could disagree. An
+authorized successor does not expire: whoever holds its transport keys
+can make it the active one at any time until a newer announcement
+replaces it, so an identity protects new transport keys from the moment
+it announces them.
 
-Dialing. A receiver dials a card that states the active key. While it
-holds an authorized successor that states the endpoint set the user
-confirmed, it dials that card first and the active one if the successor
-does not answer. A pending successor and the retired key are never
-dialed; a successor that does not answer is not
-reported as an identity mismatch, because the identity may not use it yet.
-A handshake in which the successor answers promotes it as in rule 4. A
-newer active card with another endpoint set takes effect for dialing when
-the user confirms it; a card the user imports by hand is confirmed by
-that.
-Until then the contact is not dialed. When a promotion leaves the endpoint
-set that the user confirmed unchanged, the promoted card is dialed from
-then on. Confirming where to connect never changes which key stands for
-the contact: a card whose key is pending or retired cannot be confirmed
-for dialing.
+Dialing. A receiver dials a credential that states the active transport
+keys, under the head of the log it holds. While it holds an authorized
+successor that states the endpoint the user confirmed, it dials that
+credential first and the active one if the successor does not answer. A
+pending successor and the retired transport keys are never dialed; a
+successor that does not answer is not reported as an identity mismatch,
+because the identity may not use it yet. A handshake in which the
+successor answers promotes it as in rule 4. A newer active credential
+with another endpoint takes effect for dialing when the user confirms it;
+a card the user imports by hand is confirmed by that. Until then the
+contact is not dialed. When a promotion leaves the endpoint that the user
+confirmed unchanged, the promoted credential is dialed from then on.
+Confirming where to connect never changes which transport keys stand for
+the contact: a credential whose transport keys are pending or retired
+cannot be confirmed for dialing.
 
-A card with a different identity key is a different contact, whatever
-display name comes with it.
+A credential of another identity is a different contact, whatever display
+name comes with it.
 
-Two cards of one identity with the same epoch must be identical in
-transport key and endpoint set. If they are not, the identity has signed
-two statements for one epoch; the receiver keeps what it has and reports
-the conflict. They may differ in their invitation capability, and then in
-their signature: an identity may issue several cards for one epoch, one
-per capability (section 12.2). Such cards are not a conflict, and the
-capability plays no part in the credentials of a contact.
+Two credentials of one identity with the same epoch must be identical in
+transport keys and endpoint. If they are not, the identity has signed two
+statements for one epoch; the receiver keeps what it has and reports the
+conflict. A credential issued again under a new key state has the next
+epoch (section 16.4), so it is newer than the one it repeats. Cards may
+differ in their invitation
+capability; such cards are not a conflict, and the capability plays no
+part in the credentials of a contact.
 
-A receiver that has no record of the identity cannot know that a card is
-stale: it has nothing to compare it with.
+A receiver that has no record of the identity cannot know that a
+credential is stale: it has nothing to compare it with.
 
-Changing the transport key. An identity replaces its transport key by
-signing a card with a greater epoch that states the new key. It does not
-give up the old key first:
+Changing the transport keys. An identity replaces its transport keys by
+signing a credential with a greater epoch that states the new keys. It
+does not give up the old keys first:
 
-1. The identity generates the new key and signs the successor card.
-2. It keeps the old key and goes on answering handshakes with it.
-3. On every confirmed session made with the old key it sends the
-   successor card in an EndpointUpdate. Each contact that receives it
-   holds the new key as authorized successor and dials it first from then
-   on.
-4. When it begins to open sessions with the new key, it also answers with
-   the new key. It dials each contact's authorized successor first, if it
-   holds one, and the contact's active card otherwise. Each contact
-   promotes the new key in the first handshake that proves it, in either
-   direction; the old key is retired there, and the contact's sessions of
-   the old key end.
-5. It keeps the old key for opening sessions to contacts that have not
-   promoted the new one, and announces the successor to them there. A
-   contact has promoted the key once a session made with the new key was
-   confirmed. When all have, or when local policy says so, it drops the
-   old key.
+1. The identity generates the new transport keys and signs the successor
+   credential.
+2. It keeps the old keys and goes on answering handshakes with them.
+3. On every confirmed session made with the old keys it sends the
+   successor credential in an EndpointUpdate. Each contact that receives
+   it holds the new keys as authorized successor and dials them first
+   from then on.
+4. When it begins to open sessions with the new keys, it also answers with
+   the new keys. It dials each contact's authorized successor first, if it
+   holds one, and the contact's active credential otherwise. Each contact
+   promotes the new keys in the first handshake that proves them, in
+   either direction; the old keys are retired there, and the contact's
+   sessions of the old keys end.
+5. It keeps the old keys for opening sessions to contacts that have not
+   promoted the new ones, and announces the successor to them there. A
+   contact has promoted the keys once a session made with the new keys
+   was confirmed. When all have, or when local policy says so, it drops
+   the old keys.
 
-The switch of step 4 does not wait for any confirmation. That matters when
-two identities rotate at the same time and their first dials with the new
-keys cross: each side promotes the other's new key in the handshake it
-answers, withdraws the session it opened to the other's old key, and must
-then be reachable at its own new key. Answering with the new key from
-step 4 on, and dialing a known successor first, gives exactly that. As
-long as each side kept its old key until the successors were exchanged on
-a session of the old keys, both rotations complete in either order.
+The switch of step 4 does not wait for any confirmation. That matters
+when two identities change their transport keys at the same time and
+their first dials with the new keys cross: each side promotes the other's
+new keys in the handshake it answers, withdraws the session it opened to
+the other's old keys, and must then be reachable at its own new keys.
+Answering with the new keys from step 4 on, and dialing a known successor
+first, gives exactly that. As long as each side kept its old keys until
+the successors were exchanged on a session of the old keys, both changes
+complete in either order.
 
-Between steps 1 and 5 the identity holds two keys, and each contact holds
-the old key active and the new one authorized until it promotes it. After
-a promotion only the new key stands for the identity at that contact. A
-responder of version 1 answers with one key at a time (section 17, P8):
-from step 4 on, a contact that never received the successor card cannot
-dial the identity, which reaches it with the old key as in step 5.
+Between steps 1 and 5 the identity holds two pairs, and each contact holds
+the old pair active and the new one authorized until it promotes it. After
+a promotion only the new pair stands for the identity at that contact. A
+responder answers with one pair at a time (section 21, P8): from step 4
+on, a contact that never received the successor credential cannot dial
+the identity, which reaches it with the old keys as in step 5.
 
-The timing Monolith uses (`DESIGN_QUESTIONS.md` P4-10): one change of key
-at a time; step 1 stores the new key and the successor card before
-anything is announced; step 4 is due once every accepted contact was sent
-the successor, or when the user says so; the old key is dropped once
-every accepted contact confirmed a session made with the new key, or when
-the user says so. The switch therefore never leaves an accepted contact
-without the successor card unless the user forces it. Each step reaches
-a peer only once it is stored: the successor is announced, and the new
-key answers, dials and is handed out, only after the write that holds the
-step, so that a crash never leaves a contact holding a key the identity
-lost.
+The timing Monolith uses (`DESIGN_QUESTIONS.md` P4-10): one change of
+transport keys at a time; step 1 stores the new keys and the successor
+credential before anything is announced; step 4 is due once every
+accepted contact was sent the successor, or when the user says so; the
+old keys are dropped once every accepted contact confirmed a session made
+with the new keys, or when the user says so. The switch therefore never
+leaves an accepted contact without the successor credential unless the
+user forces it. Each step reaches a peer only once it is stored: the
+successor is announced, and the new keys answer, dial and are handed out,
+only after the write that holds the step, so that a crash never leaves a
+contact holding keys the identity lost.
 
 If both identities of a contact give up their old keys before the
-successor cards were exchanged, neither can reach the other: each dials a
-key the other no longer answers, and a new key presented without
-announcement is only pending. Nothing is taken over and no session is a
-contact session. In version 1 the recovery is a card handed over out of
+successor credentials were exchanged, neither can reach the other: each
+dials keys the other no longer answers with, and new keys presented
+without announcement are only pending. Nothing is taken over and no
+session is a contact session. The recovery is a card handed over out of
 band, which the user imports and confirms.
 
-An identity that changes its endpoints during a rotation signs the new
-endpoints into a successor card with a greater epoch and announces it
-again: a card with the old key and an epoch not below the announced
-successor's drops or contradicts it (rules 1 and 2).
+An identity that changes its endpoint during a change of transport keys
+signs the new endpoint into a successor credential with a greater epoch
+and announces it again: a credential with the old keys and an epoch not
+below the announced successor's drops or contradicts it (rules 1 and 2).
 
-There is no revocation. Against a contact that has promoted the successor,
-the old key is retired and useless. Against a party that has never seen
-the identity, or still holds the old key active, it still authenticates
-as the identity.
+Against a contact that has promoted the successor, the old transport keys
+are retired and useless. Against a party that has never seen the
+identity, or still holds the old keys active, they still authenticate as
+the identity, as long as a credential of them is under the head of the
+identity's log as that party holds it. A rotation of the identity
+(section 16.4) is what ends the authority of every credential under the
+previous key state, at each contact it reaches.
 
-Whoever copies the identity key alone can sign cards with keys of its own
-and any epoch. Such a card reaches a contact only as a pending successor:
-it gives no standing, does not lock the holder of the active key out, and
-takes over only if the user confirms it. Whoever holds both the identity
-key and the active transport key can announce a successor through the
-active key and is indistinguishable from the identity; no rule here can
-tell the two apart (`THREAT_MODEL.md`). The identity key itself cannot be
+Whoever copies the authority keys alone can sign credentials with
+transport keys of its own and any epoch. Such a credential reaches a
+contact only as a pending successor: it gives no standing, does not lock
+the holder of the active transport keys out, and takes over only if the
+user confirms it. Whoever holds both the authority keys and the active
+transport keys can announce a successor through the active transport keys
+and is indistinguishable from the identity; no rule here can tell the two
+apart, until the owner rotates with the recovery kit
+(`IDENTITY_LIFECYCLE.md` section 6). The identity itself cannot be
 replaced without becoming a new identity.
 
 If every endpoint a contact knows has disappeared before an update reached
 it, there is no way for the contact to learn the new endpoint from the
 network. The user has to hand over a new card out of band.
+
+### 11.5 Credentials
+
+| Offset | Size | Field |
+| --- | --- | --- |
+| 0 | 32 | identity |
+| 32 | 32 | key state: the digest of the event the credential is under |
+| 64 | 8 | epoch (`u64`, at least 1) |
+| 72 | 32 | X25519 transport key |
+| 104 | 1568 | ML-KEM-1024 transport key |
+| 1672 | 1 | endpoint type = 0x03 |
+| 1673 | 1 | endpoint length = 32 |
+| 1674 | 32 | endpoint: the onion service key |
+| 1706 | 3373 | composite signature (section 10.5), context `credential` |
+
+5079 bytes, one encoding. The signed bytes are built field by field and
+not by reference to the layout:
+
+    "MONOLITH-V1-CREDENTIAL"     22 bytes
+    suite (0x01)                  1 byte
+    identity                     32 bytes
+    key state                    32 bytes
+    epoch                         8 bytes, big-endian
+    transport commitment         32 bytes (section 11.1)
+    endpoint type, length         2 bytes
+    endpoint                     32 bytes
+
+The transport keys enter the signed bytes through their commitment, so
+that a card can be checked against the credential by its 32 bytes.
+
+Decoding, in this order; the first failure rejects the credential:
+
+1. The length is 5079 bytes.
+2. The endpoint type is 0x03 and its length 32.
+3. The epoch is at least 1.
+4. The X25519 transport key is valid (section 10.2), the ML-KEM transport
+   key is valid (section 10.3), and the endpoint is a valid onion service
+   key (section 10.1).
+
+A credential that decodes is still an unverified claim until section
+11.6 has checked it.
+
+### 11.6 Checking a credential
+
+A credential is checked with the log the receiver holds of the identity,
+complete up to the head the sender stated (section 17), and, where it
+came with a card or was fetched or dialed with one, against that card. In
+this order, before anything of it is used or stored; the first failure
+refuses it:
+
+1. The record of the identity is not in conflict (section 16.3).
+2. With a card: the log is of the card's identity, and the card's key
+   state is the digest of one of its events.
+3. The identity is not abandoned: the head's commitment to the next keys
+   is not zero.
+4. The credential names the identity of the log, and as its key state the
+   digest of the head of the log.
+5. Its composite signature, context `credential`, verifies over its
+   signed bytes with the authority keys of the head.
+6. Key separation (section 10.6): the endpoint is not the Ed25519
+   component of the head's authority keys, and the X25519 transport key
+   is not the Montgomery form of that component or of the endpoint.
+7. With a card: if the credential has the card's key state and epoch, its
+   transport commitment and endpoint are the card's. A credential of the
+   card's key state with a lower epoch than the card's is refused.
+8. A credential with a newer key state or a greater epoch than the
+   card's is a successor of the card, and the rules of section 11.4
+   judge it like any successor.
+
+A log of another identity, a credential signed by other keys, transport
+keys or an endpoint substituted under a valid signature, a credential of
+a superseded key state, and a credential under a head the receiver has
+not reached are each refused.
+
+A credential refused by rule 4 alone, because it names an event of the
+log other than the head and verifies with that event's authority keys, is
+the credential of a device behind its own log; a responder that receives
+one in message 3 answers as section 4.8 says.
 
 ## 12. Contact requests and invitations
 
@@ -1453,8 +1991,8 @@ carry one are used, section 12.3 what revoking one does.
 
 Processing of the first message received in `AuthenticatedUnknown` from a
 peer that is not a contact for this session: one the local side neither
-requested nor accepted, or a contact whose card is stale or whose key is
-pending (section 6.2).
+requested nor accepted, or a contact whose credential is stale or whose
+transport keys are pending (section 6.2).
 Peers whose standing is requested or accepted are handled by section 6.4.
 
 1. Validate the body, including that the card in a ContactRequest is the
@@ -1464,8 +2002,8 @@ Peers whose standing is requested or accepted are handled by section 6.4.
    blocked sender sees exactly what a stranger with a bad invitation sees.
 3. If the message is a ContactRequest, decide whether to queue it. The
    request is dropped if the sender is on the block list or the declined
-   list, if the sender is a contact whose card is stale or whose key is
-   pending, if the policy
+   list, if the sender is a contact whose credential is stale or whose
+   transport keys are pending, if the policy
    mode does not admit it, if it carries a capability that is not in the
    active set (compared in constant time with every member), if a request
    from this identity is already pending, if
@@ -1490,12 +2028,13 @@ filling the whole queue: requests that carry it occupy at most
 `MAX_PENDING_REQUESTS_PER_INVITATION` entries at a time, however many
 identities hold it.
 
-A queued request holds the sender's identity, card, display name and
+A queued request holds the sender's identity, card, key event log and
+credential, verified in the handshake (section 4.7), display name and
 introduction. Nothing is written to the contact store. The user then
 accepts, declines or blocks:
 
-- accept: a contact is created from the card in the request, with the
-  identity pinned. The next session with that identity, in either direction,
+- accept: a contact is created from the card, the log and the credential
+  of the request, with the identity pinned. The next session with that identity, in either direction,
   delivers ContactAccept (section 6.4).
 - decline: the identity goes on the declined list and later requests from
   it are dropped. Nothing is sent. The list holds
@@ -1532,7 +2071,7 @@ identity, by the local record of that identity.
 | blocked | nothing | Close | Close | Close at `UNKNOWN_FIRST_MESSAGE_TIMEOUT` | never |
 | deleted former contact | nothing | Close | Close | Close at `UNKNOWN_FIRST_MESSAGE_TIMEOUT` | never |
 | declined | nothing | Close | Close | Close at `UNKNOWN_FIRST_MESSAGE_TIMEOUT` | never |
-| a contact that presented a stale or conflicting card, or a new key without continuity (section 6.2) | nothing | Close | Close | Close at `UNKNOWN_FIRST_MESSAGE_TIMEOUT` | never |
+| a contact that presented a stale or conflicting credential, or new transport keys without continuity (section 6.2) | nothing | Close | Close | Close at `UNKNOWN_FIRST_MESSAGE_TIMEOUT` | never |
 | requested by the local user | ContactRequest | ContactAccept | ContactAccept | Close at `UNKNOWN_SESSION_TIMEOUT` | after confirmation |
 | accepted, verified out of band | ContactAccept | nothing more | confirmed | Close at `UNKNOWN_SESSION_TIMEOUT` | after confirmation |
 | accepted, not verified | ContactAccept | nothing more | confirmed | Close at `UNKNOWN_SESSION_TIMEOUT` | after confirmation |
@@ -1605,7 +2144,7 @@ enough; without the card a caller does not even get a handshake reply
 
 Reuse. A card is not a one-time invitation. A capability is valid for any
 number of requests from any number of identities until it is revoked; it
-is not consumed by use. Version 1 has no use counter, no single-use
+is not consumed by use. This version has no use counter, no single-use
 capability and no expiry time. Any of them would need a later protocol
 version. What bounds the use of one capability is the quota per
 capability, the budgets and the rates (`RESOURCE_LIMITS.md` sections 5 and
@@ -1613,8 +2152,8 @@ capability, the budgets and the rates (`RESOURCE_LIMITS.md` sections 5 and
 
 Several cards for one identity. An identity may issue several cards at the
 same time that differ only in their capability, and therefore in their
-signature. They state the same identity key, transport key, endpoint set
-and epoch, and each is a valid card on its own:
+check bytes. They state the same identity, key state, transport
+commitment, endpoint and epoch, and each is a valid card on its own:
 
     identity
       +-- card A   capability A   published in directory A
@@ -1628,11 +2167,13 @@ what it pins.
 
 Importing another card of the same identity. If the user imports by hand
 a valid card of an identity that is not an accepted contact, and the card
-states the same transport key, endpoint set and epoch as the card held
+states the same key state, transport commitment, endpoint and epoch as
+the card held
 but carries a different capability (including none instead of one, or one
 instead of none), the imported card replaces the held card, and later
 requests carry its capability. A difference only in the capability is not
-an identity, endpoint, transport key or epoch change, and not a conflict.
+an identity, endpoint, transport keys or epoch change, and not a
+conflict.
 For an accepted contact such a card changes nothing: the contact
 relationship does not depend on a capability, and changing or revoking
 the capability it was introduced with leaves it as it is.
@@ -1640,7 +2181,7 @@ the capability it was introduced with leaves it as it is.
 Directory cards. A user may make a card for one directory or one website
 only, so that it can be withdrawn on its own later. Withdrawing it, by
 revoking its capability, changes nothing about the identity, the transport
-key, the Onion Service or the accepted contacts. Monolith neither requires
+keys, the Onion Service or the accepted contacts. Monolith neither requires
 nor trusts a directory. A directory is an optional means of discovery
 outside the protocol, and Monolith has no directory client.
 
@@ -1683,7 +2224,7 @@ this distinction; it is local policy.
 Epochs. A capability is not tied to an epoch. A ContactRequest carries the
 capability but not the card it was taken from, so the receiver cannot tell
 which card or which epoch it came from. When the identity changes its
-transport key or its endpoint set, every card it has handed out or
+transport keys or its endpoint, every card it has handed out or
 published states the old ones, and a holder with nothing newer cannot
 reach it with that card (section 11.4). New cards for the new epoch may
 carry the capabilities of the old ones.
@@ -1714,18 +2255,18 @@ request that carries it is dropped like one whose capability was never
 issued. A request is checked against the set as it is when the request is
 decided, which is after the Close (section 12, step 3).
 
-A signature is not an authorization. A card whose capability was revoked
-is still a validly signed card. It proves that the identity issued it,
-and it still states the identity's keys and endpoints, so its holders can
-still connect and complete a handshake. It does not show that its
-capability is accepted today. Only the owner's active set says that, and
+A valid card is not an authorization. A card whose capability was revoked
+is still a valid card, and the credential it leads to still verifies. It
+still states the identity, its commitments and its endpoint, so its
+holders can still fetch, connect and complete a handshake. It does not
+show that its capability is accepted today. Only the owner's active set says that, and
 the owner tells nobody.
 
 Revocation decides about new requests and about nothing else. It does not
 
 - delete or change an accepted contact, or a peer the user requested;
 - end a session, or change how a session proceeds;
-- revoke or change the identity key, the transport key or the Onion
+- rotate the identity, or change the transport keys or the Onion
   Service;
 - remove message history.
 
@@ -1759,7 +2300,7 @@ Inside Monolith the reason a request was dropped may be kept as a typed
 value, for counters and for the user's own view. It carries no capability
 bytes and no data of the peer, is never sent, and is never logged with
 either (S18). Telling "revoked" from "never issued" would need a record of
-revoked capabilities. Nothing in the protocol needs one, and version 1
+revoked capabilities. Nothing in the protocol needs one, and this version
 keeps none.
 
 Local state. Revocation needs the active set: each member with its local
@@ -1777,12 +2318,6 @@ user did not accept. A transfer is durable state of each side, not of a
 session: it goes on over the next session after a session ends, and after
 a restart of either side (`docs/adr/0013-file-transfer.md` gives the
 reasons; ADR 0014 how each side stages the file).
-
-Phase 8 amended this section in version 1, before any implementation of
-the earlier exchange existed: FileAccept gained an offset (section 8.9),
-and transfers outlive sessions. A peer that implements only the earlier
-rules of Phase 7 answers every FileOffer with FileReject, never offers,
-and so never receives a message whose layout or meaning changed.
 
 A side writes a FileOffer, FileAccept, FileReject, FileAbort or
 FileComplete only for state it holds durably: a peer may take any of
@@ -1933,15 +2468,16 @@ Both peers may dial each other at the same time. The rule below is applied
 only to sessions in `AuthenticatedContact`; an unauthenticated stream cannot
 affect any other session.
 
-Credential standing comes first. A session whose transport key is no
-longer the active key of the contact has been withdrawn when the key was
-retired (section 11.4) and takes no part. The rule is given, for each
-session, whether its key is still the active one: a session whose key is
-not loses, whatever the preference below, and if neither key is active
-both sessions are closed. Only sessions of the active key are compared by
-preference.
+Credential standing comes first. A session whose transport keys are no
+longer the active transport keys of the contact has been withdrawn when
+they were retired (section 11.4) and takes no part, and so has a session
+made under a key state the contact has since rotated away from. The rule
+is given, for each session, whether its transport keys are still the
+active ones: a session whose keys are not loses, whatever the preference
+below, and if neither pair is active both sessions are closed. Only
+sessions of the active transport keys are compared by preference.
 
-Identity keys are compared as 32-byte strings, lexicographically.
+Identities are compared as 32-byte strings, lexicographically.
 
 When a session with contact C becomes `AuthenticatedContact` and another
 `AuthenticatedContact` session with C already exists:
@@ -1950,7 +2486,7 @@ When a session with contact C becomes `AuthenticatedContact` and another
   A side opens a second session only after it considers the first dead, so
   the older one is stale.
 - If different sides initiated them: the preferred session is the one
-  initiated by the side with the smaller identity key.
+  initiated by the side with the smaller identity.
   - If the preferred session is the newer one, keep it and close the older.
   - If the preferred session is the older one, it may be dead without this
     side having noticed. Send a Ping on it. If the Pong arrives within
@@ -1963,7 +2499,7 @@ already received by identifier. Transfers on the losing session go on over
 the session that stays (section 13).
 
 When both sessions are alive, both ends reach the same result, because the
-preference depends only on the two identity keys and on who initiated. When
+preference depends only on the two identities and on who initiated. When
 one of them is dead, only the side that still holds it has a decision to
 make, and the probe settles it.
 
@@ -1981,11 +2517,11 @@ the inbound ones, `RESOURCE_LIMITS.md` section 6).
 
 These slots and this rate are those of sessions whose standing is
 requested or accepted. A session of a contact that presented a stale or
-conflicting card, or a new key without continuity (section 6.2), is
-counted with the sessions of identities that have no record. It takes no
-slot and no rate from the identity's contact sessions, so neither the
-holder of a retired key nor whoever copied the identity key alone can keep
-the identity itself out.
+conflicting credential, or new transport keys without continuity (section
+6.2), is counted with the sessions of identities that have no record. It
+takes no slot and no rate from the identity's contact sessions, so neither
+the holder of retired transport keys nor whoever copied the authority keys
+alone can keep the identity itself out.
 
 ## 15. Reconnecting
 
@@ -1993,153 +2529,467 @@ Reconnect timing is local policy, given in `RESOURCE_LIMITS.md` section 7.
 The protocol requires only that a peer tolerates the other side
 reconnecting, and that neither side depends on the other's schedule.
 
-## 16. Test vectors
+## 16. Key event log
 
-### 16.1 Vectors
+An identity is a log of key events. The first, the inception, defines
+it; every later one, a rotation, moves the identity to the authority keys
+that the event before it committed to. The authority keys of the last
+event, the head, are the ones that sign credentials. The log has no
+length bound and no trusted party: every holder verifies it from the
+inception, one event at a time.
 
-Every value below was produced by an implementation written independently
-of the Rust code, from this document, RFC 7748, RFC 8032, RFC 8439 and the
-Noise specification. The handshake was also reproduced with a Noise
-library. All keys are test values and must never be used.
+### 16.1 Events
 
-Two parties. R is the responder and I the initiator.
+| Offset | Size | Field |
+| --- | --- | --- |
+| 0 | 1 | kind: 0x00 inception, 0x01 rotation |
+| 1 | 32 | identity (all zero in the inception) |
+| 33 | 8 | sequence number (`u64`, 0 for the inception) |
+| 41 | 32 | digest of the previous event (all zero in the inception) |
+| 73 | 1984 | authority keys: a composite public key (section 10.5) |
+| 2057 | 32 | commitment to the next authority keys (all zero: abandoned) |
+| 2089 | 3373 | composite signature by this event's authority keys, context `key-event` |
 
-    R identity seed     9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60
-    R identity          d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a
-    R transport secret  77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a
-    R transport         8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a
-    R endpoint          8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394
+5462 bytes, one encoding. The signed bytes are
 
-    I identity seed     4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb
-    I identity          3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c
-    I transport secret  5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb
-    I transport         de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f
-    I endpoint          ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1
+    "MONOLITH-V1-KEY-EVENT"      21 bytes
+    suite (0x01)                  1 byte
+    the first six fields       2089 bytes, as in the table
 
-The identity keys are tests 1 and 2 of RFC 8032 section 7.1. The transport
-keys are the two key pairs of RFC 7748 section 6.1. The endpoints are the
-Ed25519 public keys of the seeds that consist of 32 bytes 0x02 and 0x03.
+The event's digest is `H("MONOLITH-V1-EVENT-DIGEST", signed bytes)`. The
+identity is the digest of the inception. The commitment to a composite
+public key is `H("MONOLITH-V1-NEXT-KEYS", suite, composite public key)`.
 
-Fingerprint of R's identity (section 10):
+Decoding, in this order: the length is 5462 bytes; the kind is 0x00 or
+0x01; the Ed25519 component of the authority keys is a valid key (section
+10.1). An event that decodes is still unverified.
 
-    full      YIRR UZHO JELC AIYD AIKQ AHCH XAGT EYDA AX3D VLUH 6WO3 ZSYJ BYYQ
-    compact   YIRR UZHO JELC AIYD AIKQ AHCH
+### 16.2 Validity
 
-Montgomery form of R's identity key (section 11.2), which a card of R must
-not state as its transport key:
+A log is valid if and only if:
 
-    d85e07ec22b0ad881537c2f44d662d1a143cf830c57aca4305d85c7a90f6b62e
+1. the first event is an inception: kind 0x00, sequence number 0, an all
+   zero identity and previous digest, and a composite signature that
+   verifies with its own authority keys;
+2. every later event is a rotation: kind 0x01, the identity of the log,
+   the sequence number one above the event before it, that event's digest
+   as its previous digest, authority keys whose commitment is the one the
+   event before it made, and a composite signature that verifies with
+   those new authority keys;
+3. no event follows an event whose commitment is all zero.
 
-Contact card of R (section 11): epoch 1, one endpoint, no invitation.
+The keys of the previous state play no part in a rotation: whoever holds
+only the current authority keys cannot rotate. A log has no length bound;
+the sequence number is 64 bits, and a sequence number that would pass
+2^64 - 1 is invalid. A verifier checks a log one event at a time from a
+state of fixed size: the identity, the sequence number and digest of the
+head, the head's authority keys and its commitment, 2088 bytes. Checking
+the next event needs nothing else. What bounds the work is the page and
+the connection (section 17.4), not the life of the identity.
 
-    signed bytes (131)
-               4d4f4e4f4c4954482d434f4e544143542d434152442d5631 01
-               d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a
-               8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a
-               0000000000000001 01
-               8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394
-               00
+### 16.3 What a contact holds
 
-    signature  de2f9f4d97b9083972d602de79f255a8824e9400be6e57b841f02f1bd9b3c8fa
-               13b89ba8aae47e229e3e49df1a422f57702d740f578452f1d7643c7321c94c03
+For each identity it holds as a contact, or as requested, a side holds,
+durably (S31): the state at the head; every event it accepted, with its
+digest; a conflict mark; and, while it is following the log over several
+connections, its progress. The events are the evidence of what it
+accepted, to show the user a duplicity, and the identity's own log for a
+device of that identity that is restoring (section 4.8).
 
-    text form  MONOLITH1:AHLVVGABQKYQVN6VJP7NHSLEA45A5YLS6PNKMIZFV4BBU2HXA5IRV
-               BJA6AEYSMFHKR2IW7O4WQ7POWQNX45A2JRYDL2OXJFJR2VJWTTKAAAAAAAAAAAA
-               CAMBHF3Q5KD5C5PVNI2UM3BUY7WMZOGYVENU5Y32EXPWB5NY7SNTSQAN4L47JWL
-               3SCBZOLLAFXTZ6JK2RASOSQAL43SXXBA7ALY33GZ4R6QTXCN2RKXEPYRJ4PSJ34
-               NEEL2XOAWXID2XQRJPDV3EHRZSDSKMAM
+- First seen. The first valid log seen is kept: from a fetch with a card
+  the user imported (section 18), or from the pages of an initiator whose
+  request the user accepted (section 12).
+- Extension. A valid log that agrees with every held event and goes
+  further is taken. The record then follows a rotation of the identity:
+  every session of the identity made under the previous head is withdrawn
+  (section 11.4), and only credentials under the new head open sessions
+  from then on.
+- Older view. A valid log that agrees and stops earlier changes nothing.
+  A side never rolls back.
+- Duplicity. A valid event that differs from the held one at a sequence
+  number is evidence that one key state signed two histories. The record
+  is marked in conflict, every session of the identity is withdrawn, the
+  identity opens no session and no credential of it is taken until the
+  user decides, and the user is shown both events. The mark is not
+  cleared by any later log; the user may only delete the record. The
+  events prove the duplicity whoever brings them, so the mark is set
+  whatever the standing of the peer that brought them (section 4.7).
+- Abandonment. A log whose head commits to nothing is abandoned: the
+  record opens no session again, its credentials are refused (section
+  11.6), and the user is told that the identity was ended by its owner.
 
-The text form is one string of 284 characters; it is wrapped here for the
-page, and the parser ignores the line breaks.
+Section 17 gives the rules page by page.
 
-Contact card of I, as it appears in message 3 (171 bytes): epoch 1, one
-endpoint, no invitation.
+### 16.4 Rotation and abandonment
 
-    013d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af466
-    0cde9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b
-    4f000000000000000101ed4928c628d1c2c6eae90338905995612959273a5c63
-    f93636c14614ac8737d1007c98b9a384ab4a8dd22e7b752249ae282a5d4072de
-    c9c640f2d1d59de1844e5f3192e3263077fd11c77b5afb9f9b80d2e2d77b1648
-    7b43119b9746b95f2e2f0d
+The identity rotates with its recovery kit (section 19). Its device:
 
-Handshake (section 4). I dials R. The ephemeral secret keys are fixed for
-this vector:
+1. checks the kit against the head of its own log: the commitment to the
+   kit's authority keys is the head's commitment, and, for a kit read
+   from its QR code, the kit names the head's sequence number and digest.
+   A kit that fails is refused, and nothing is signed;
+2. makes a new kit and its next authority keys, and signs with the kit's
+   authority keys the rotation: kind 0x01, the identity, the head's
+   sequence number plus one, the head's digest, the kit's authority keys,
+   and the commitment to the new kit's authority keys;
+3. issues its current credential again under the new head with the next
+   epoch (the transport keys and the endpoint may stay), or a successor
+   credential with new transport keys;
+4. stores the event, the new authority keys, the new kit until the user
+   confirms it, and the credential, in one durable write, before any of
+   them answers, dials, is sent or is handed out (S31, S48);
+5. sends the credential with the last page of its log in an EndpointUpdate
+   (section 8.8) on every confirmed session, and presents both on every
+   session it opens (sections 4.4 and 4.7).
 
-    I ephemeral secret  1111111111111111111111111111111111111111111111111111111111111111
-    I ephemeral         7b4e909bbe7ffe44c465a220037d608ee35897d31ef972f07f74892cb0f73f13
-    R ephemeral secret  2222222222222222222222222222222222222222222222222222222222222222
-    R ephemeral         0faa684ed28867b97f4a6a2dee5df8ce974e76b7018e3f22a1c4cf2678570f20
+Abandonment is a rotation, signed with the kit, whose commitment is all
+zero. It needs the kit, so a thief of the current authority keys cannot
+abandon the identity. After it the identity issues no credential.
 
-    prologue (51)
-               4d4f4e4f4c4954482d53455353494f4e2d5631
-               d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a
+A device signs an event only at the sequence number that follows the
+head it holds, and never at a sequence number at which it has seen an
+event signed. A device restored from a backup signs nothing until it
+knows the head of its own log (`IDENTITY_LIFECYCLE.md` section 6.3).
+`IDENTITY_LIFECYCLE.md` gives the user's side of rotation, the kit and
+recovery.
 
-    message 1 (48)
-               7b4e909bbe7ffe44c465a220037d608ee35897d31ef972f07f74892cb0f73f13
-               c4613ae914614af97813408bce932efc
+## 17. Following a log
 
-    message 2 (48)
-               0faa684ed28867b97f4a6a2dee5df8ce974e76b7018e3f22a1c4cf2678570f20
-               04bdc426ae5793c3d04345705141dfbc
+A log travels in pages, never whole: in fetch answers (section 18), after
+handshake message 4 (section 4.7), to a restoring initiator (section
+4.8), in EndpointUpdate (section 8.8) and in LogPage (section 8.11).
 
-    message 3 (235)
-               30daabb09afb8c0ac3ab7397a17abdddbd1e51bb900dde33066249b26217d6e2
-               9d6ab023301792b938bc608f195d252b8ab93333f1347d12417c36b28a88709f
-               9bd9c35fc186e3137e0cf5821cc0fa8ecfed61861537004d0d158d40876abf47
-               5886d070d79c147a6fdd424de135041ea7fb24b233841dc38611edb24427d4c5
-               77d3025b18eba9a5467abb80bc931570f1055817fa7f4ab92d030b47fd845194
-               3b221b2891bbd72e367b943a235f4972838c034bff66d46487e07c51fdb23786
-               77a37b6f62792193522f75c3b4eb9aec237f8daf83e8ae9341f681ed2a618802
-               db7d3684d5fc2968897ac9
+### 17.1 Pages
 
-    handshake hash h after message 3
-               ef8f280b4bc4ccc6f2e5164984de6738f1b467a970841480f6ebdf61a69716a9
+| Offset | Size | Field |
+| --- | --- | --- |
+| 0 | 1 | suite = 0x01 |
+| 1 | 8 | count: the number of events of the sender's log |
+| 9 | 1 | n: the number of events in the page, 1 to 8 |
+| 10 | 5462 x n | n consecutive events of the log |
 
-Frames (section 5). The first frame each side sends is a ContactAccept:
-plaintext `00 11 00 00` and 1020 zero bytes, 1042 bytes on the wire with
-the length prefix `04 10`. SHA-256 of those 1042 bytes:
+At most 43706 bytes. A page is refused before any signature is checked if
+its length is not 10 + 5462 x n, the suite is not 0x01, n is 0 or above 8,
+an event does not decode (section 16.1), the events are not consecutive
+by sequence number, or the last event's sequence number is not below the
+count. The page of a log that starts at a sequence number `from` holds the
+events from `from` on, at most 8; if `from` is past the last event, it
+starts at the last event.
 
-    first frame of I    b11fcacca95b6d25e038cc84eadeea2ede1e5e881fb6aa3a6138f743ec659785
-    first frame of R    d2e82f5edebfb960a8ef4e58c29889a741c481f0990ad048662965c612c7fb19
-    second frame of I,
-    same plaintext      990ee883b76ee5ed77d00281c72569765ad8afdccd36d2736b629fa47cdf7c5a
+### 17.2 Taking a page
 
-Strict verification (section 10.1): a signature whose R component is the
-identity element. Verification by the plain Ed25519 equation accepts it for
-this key and the message `message` (7 ASCII bytes); a conforming
-implementation rejects it.
+A side that holds nothing of the identity takes only a page that starts
+at the inception, and whose inception's digest is the identity it expects
+(the card's, or the one it dialed). It verifies the page as a log (section
+16.2), event by event. A page that starts elsewhere makes it ask for the
+page at 0.
 
-    seed       0707070707070707070707070707070707070707070707070707070707070707
-    key        ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c
-    signature  0100000000000000000000000000000000000000000000000000000000000000
-               d4c5323131ff9683cfb3d30197c786c9043f1052d6c2d5293f19d6f36b911104
+A side that holds the identity offers it every page, which is taken
+whole or not at all. With p the sequence number of an event of the page,
+and the head the last event held:
 
-Key validity (section 10.1), as rules for building the inputs:
+1. If the record is in conflict, nothing is taken.
+2. If the page starts after the head plus one, events are missing: it
+   asks for the page at the head.
+3. An event at a held sequence number whose digest is the held digest
+   must still carry a composite signature that verifies with its own
+   authority keys; otherwise the page is invalid.
+4. An event at a held sequence number p with another digest is checked as
+   a second history. If p is 0, the page is invalid. The keys it must
+   carry are those the event before it committed to: from the page's
+   previous event, if the page has one before it that passed rule 3; at
+   the head, with nothing before it in the page, the commitment to the
+   head's own authority keys, which are the ones the event before the
+   head committed to. With neither, it asks for the page at p - 7 (at 0 if
+   p is below 7). It is a second history if it is a rotation that names
+   the identity, whose previous digest is the held digest at p - 1, whose
+   authority keys have that commitment, and whose composite signature
+   verifies with them: the record is then marked in conflict (section
+   16.3). If it is not a second history: with nothing before it in the
+   page, it asks for the page at p - 7 (at 0 if p is below 7), since the
+   page may come from a history that left this one earlier; otherwise the
+   page is invalid.
+5. An event past the head must follow the state as section 16.2 says. If
+   it does not, and nothing before it in the page was checked, and its
+   previous digest is not the digest of the state it would follow, it
+   asks for the page at the head. Otherwise the page is invalid.
+6. If every event passed, the new events are taken and the head moves to
+   the last of them. A page that adds nothing changes nothing; with a
+   count below the held one it is an older view (section 16.3).
 
-- a string that does not decompress is rejected, for example y = 2
-  (`02` followed by 31 zero bytes);
-- each of the eight points of small order is rejected, the identity
-  element among them;
-- a valid key plus any point of small order other than the identity
-  element is rejected;
-- every 32-byte string whose y coordinate is p + k for k from 0 to 18, with
-  either sign bit, is rejected, and so is the identity element with the
-  sign bit set;
-- a key derived from a seed is accepted.
+Each request of rule 4 starts strictly earlier than the page that caused
+it, and one at the inception settles the question, so a history that
+parted at any depth is found. An invalid page changes nothing and ends the
+connection; a page that is invalid is never the cause of a conflict mark.
 
-Each holds for identity keys and for onion service keys alike.
+The sender's log is complete at the side once the side holds as many
+events as the page's count.
 
-X25519 key validity (section 10.2): the five strings listed there are
-rejected; so is any string whose value is 2^255 - 19 or more, for example
-`ed` followed by 30 bytes `ff` and `7f`, and any string with the top bit
-set; the transport keys above are accepted.
+### 17.3 Asking for pages
 
-### 16.2 Vectors still to be produced
+Where a side asks for a page depends on the path:
 
-- onion address derivation from a key, with the Tor backend;
-- frame encoding of every message type at minimum and maximum size.
+- An initiator that fetches asks with a fetch request (section 18.4),
+  `from` being where section 17.2 asks, or the head it holds.
+- In a confirmed session a side asks with LogRequest (section 8.10).
+- A responder taking the initiator's pages after message 4 does not ask:
+  the initiator's pages are fixed by its own log (section 4.7). A page
+  that would make it ask is not taken, and the next page is offered as
+  any page. If the log is not complete after the last page, the
+  responder ends the connection and keeps nothing but a conflict mark.
+- A restoring initiator taking the pages of section 4.8 connects again
+  for the rest while the count is above what it holds.
 
-## 17. Open questions
+### 17.4 Limits of a page and of a connection
+
+- A page carries at most 8 events (`MAX_PAGE_EVENTS`), 43706 bytes: the
+  most one page makes a side verify is 8 composite signatures.
+- A side takes at most 64 events from one connection
+  (`MAX_EVENTS_PER_CONNECTION`), repeated events included: about 350 KB,
+  and 57 new events when it starts from nothing with one event of
+  overlap per request. Beyond that it takes no more pages on that
+  connection: a fetching initiator ends the stream, a side in a session
+  sends no more LogRequest, and a responder reads at most 8 pages after
+  message 4.
+- Progress of a fetch is kept: what an initiator verified stays with the
+  contact its user is adding, durably (S31), and the next connection goes
+  on from it. A responder keeps nothing of an initiator it has not
+  authenticated (section 4.7). Nothing bounds the length of a log or the
+  life of an identity.
+
+## 18. Fetch
+
+The initiator of a first contact holds a card, and not the log and
+credential behind it. Before the handshake, on the same stream, it
+fetches them from the responder. The same exchange serves a contact whose
+handshake failed because the credential it holds is no longer the
+responder's.
+
+### 18.1 Fetch request
+
+    nonce        [16]   random bytes
+    from         u64    the sequence number the page asked for starts at
+    tag          [32]   HMAC-SHA256(K_mac, nonce || from)
+
+    K_mac = H("MONOLITH-V1-FETCH-MAC", identity, transport commitment)
+
+56 bytes, with the identity and the transport commitment of the card the
+initiator holds. Only a holder of the card, or of its identity and
+transport commitment together, can make a request. The fingerprint alone
+is not enough.
+
+### 18.2 Answer
+
+The responder computes the tag of the request under each credential it
+accepts for fetching, the current one and the one whose transport keys it
+retired last, and compares each in constant time. If one matches:
+
+    K_seal = H("MONOLITH-V1-FETCH-SEAL", identity, transport commitment)
+    salt   = 16 random bytes
+    K      = H("MONOLITH-V1-FETCH-RESPONSE", K_seal, request, salt)
+
+    answer = u32 length || salt || ChaCha20-Poly1305(K, nonce = 12 zero bytes,
+                                                     ad = request,
+                                                     page || credential)
+
+with the identity and transport commitment of the credential that
+matched, the page of its own log that starts at `from` (section 17.1),
+and its current credential. `length` counts the bytes after it: 16 + the
+page + 5079 + 16, so it is 5121 + 5462 x n for a page of n events: from
+10583 to 48817. Every answer has its own key, so no key and nonce pair
+seals two plaintexts.
+
+If no credential matches, the responder answers nothing and closes the
+stream, as on a failed handshake: a request without the card is not told
+apart from a broken one. What the responder answers depends only on the
+request and on its own log and credentials.
+
+### 18.3 Telling a request from a handshake
+
+A stream starts with fetch requests or with handshake message 1, whose
+length is fixed (3184 bytes). The responder reads 56 bytes and checks
+them as a request. If the tag verifies under a credential, it answers and
+reads 56 bytes again; otherwise the 56 bytes are the start of message 1
+and it reads the 3128 bytes that follow. A false match has probability
+2^-256 for a given credential. No type byte is sent. After
+`MAX_FETCH_REQUESTS_PER_STREAM` (8) answers, the next 56 bytes are taken
+as the start of message 1 without a check.
+
+### 18.4 The initiator
+
+The initiator asks from 0 at a first contact, and from the head it holds
+otherwise. After each answer it checks `length` before it reads the rest
+(it must be 5121 + 5462 x n with n from 1 to 8), opens the answer, and
+takes the page (section 17.2). While the page's count is above what it
+holds it asks again from its head (one event of overlap, so that the next
+page is checked against what it holds), or from where section 17.2 asks.
+When it holds the whole log, it checks the credential of the last answer
+against the card (section 11.6), stores the log and the credential with
+the contact durably (S31), and sends handshake message 1 on the same
+stream.
+
+A failure at any step ends the stream and stores nothing but kept
+progress; the user is told that the card and the keys at its endpoint do
+not match. At the limit of a connection (section 17.4) the initiator ends
+the stream, keeps its progress, and goes on at the next connection.
+
+### 18.5 Rate limits
+
+The responder counts fetch answers with the budget of unknown sessions
+(`RESOURCE_LIMITS.md`), and answers at most 8 requests on one stream: the
+limit of a connection, 64 events, in pages of 8. The amplification is an
+answer of at most 48821 bytes, its length included, for a request of 56,
+inside Tor, towards card holders only. The fetch on a stream must end
+within `FETCH_TIMEOUT` of the stream's start; the handshake that follows
+has its own `HANDSHAKE_TIMEOUT` (section 4.5).
+
+## 19. Recovery kit
+
+The recovery kit holds the secret from which the next authority keys of
+the identity are derived. It is made with each key state, shown to the
+user once as a QR code and as typed text, and kept offline. The device
+holds the secret only from the making of a kit until the user confirms
+it, and never in a backup (`IDENTITY_LIFECYCLE.md` section 5).
+
+### 19.1 The next authority keys
+
+The secret is 32 bytes from the operating system's random source. The
+next authority keys are derived from it with HKDF-SHA256 (RFC 5869), the
+label as salt and one 32-byte output per component:
+
+    PRK     = HMAC-SHA256(key = "MONOLITH-V1-KIT-SEED", secret)
+    seed_pq = HMAC-SHA256(PRK, "ML-DSA-65" || 0x01)
+    seed_ed = HMAC-SHA256(PRK, "Ed25519" || 0x01)
+
+`seed_pq` is the ML-DSA-65 seed xi and `seed_ed` the Ed25519 private key:
+together the composite private key of section 10.5. RFC 10073 section
+3.1.1 allows a seed expanded into the seeds of both components. The
+commitment the state makes is to the composite public key of these keys
+(section 16.1).
+
+### 19.2 Forms of the kit
+
+The QR form, 109 bytes:
+
+| Offset | Size | Field |
+| --- | --- | --- |
+| 0 | 1 | version = 0x01 |
+| 1 | 32 | identity |
+| 33 | 8 | sequence number of the event that committed to the kit's keys |
+| 41 | 32 | digest of that event |
+| 73 | 32 | secret |
+| 105 | 4 | check bytes: the first 4 bytes of `H("MONOLITH-V1-KIT-CHECK", identity, secret)` |
+
+The typed form, 58 characters: the secret and the check bytes, 36 bytes,
+in base32 (RFC 4648 alphabet, upper case, no padding). It names no event:
+it is read for the head of the log the device holds, whose identity the
+check bytes bind it to. On input, spaces and hyphens are removed, letters
+are accepted in either case, and the unused trailing bits must be zero.
+
+Decoding a QR form: the length is 109 bytes, the version is 0x01, and the
+check bytes match. Decoding a typed form: 36 bytes after base32, and the
+check bytes match for the identity of the log. A failure of the check
+bytes is reported as a kit read or typed wrongly, or a kit of another
+identity.
+
+### 19.3 Use
+
+A kit is used only to rotate (section 16.4) and only if the commitment to
+its authority keys is the commitment of the head of the log the device
+holds; a QR form must also name the head's sequence number and digest.
+After the rotation the kit's keys are the current authority keys, and the
+sheet that holds it must be destroyed: it is no longer a kit.
+
+A device restored from a backup that is older than the identity's last
+rotation does not hold the head. It obtains the missing events from its
+contacts as section 4.8 says: it dials them with the backup's credential,
+and a contact that holds the identity sends the events that follow the
+backup's log. When it holds a head whose commitment is the kit's, and the
+QR form names that head, it rotates. It never rotates under a head that a
+contact showed to be behind another's: it takes the longest log any
+contact gave, and a kit that names an event it holds that is not the
+head is a used kit and is refused. A device with no backup holds no key
+that a contact accepts and cannot learn the head; it cannot recover the
+identity (`IDENTITY_LIFECYCLE.md` section 6.2).
+
+## 20. Test vectors
+
+The vectors of this version are two files. An implementation must
+reproduce or verify every value in them; a disagreement is a bug of the
+implementation, of the vectors or of this text, to be resolved before
+anything is released.
+
+| File | Written by | SHA-256 |
+| --- | --- | --- |
+| `docs/vectors/protocol-v1.txt` | `research/pq-lab/src/bin/vectors.rs` | `37cccb4a620945f33de642033710e6378e7cf1d34295da3887f56c243a09cd7d` |
+| `docs/vectors/handshake-v1.txt` | `clatter` 2.3.0, through `research/pq-lab/xcheck` in its `v1` mode | `b60796926004b255f8f9595e0cf022258694cf8f495fbcfdf7151d94a969fd1b` |
+
+`protocol-v1.txt` holds two parties, a responder and an initiator, and a
+fetch between them:
+
+- the responder: its inception authority keys and the secrets of two
+  recovery kits; its inception, the rotation made with the first kit, and
+  an abandonment made with the second (not part of its log); its
+  credential under the rotation, with epoch 2; its card without and with
+  a capability, binary and text; both kits, QR and typed; the pages of its
+  log from 0 and from 1;
+- the initiator: its inception, its credential under it with epoch 1, its
+  card, its page from 0, and the payload of its message 3;
+- the fetch: the initiator's request from 0 with the responder's card, and
+  the responder's answer as it is on the wire, its length included.
+
+`handshake-v1.txt` holds the handshake of section 4 between the two
+parties, run by `clatter`, an implementation independent of the lab: the
+prologue, messages 1 to 4, the handshake hash, the initiator's first
+frame (its page, a LogPage) and the responder's (a ContactAccept).
+
+Every input is the stream of a label: SHA-256 of the label and a 64-bit
+big-endian counter, block after block, as many bytes as the input needs.
+The labels are in the files and in `tests/protocol_vectors.rs` of the
+lab. The transport keys are generated by `clatter` and by the lab from
+the same streams, so the credentials state the keys of the handshake.
+ML-DSA-65 signs the vectors with `rnd` all zero, the deterministic variant
+of FIPS 204, so that every signature reproduces; the protocol signs
+hedged (section 10.4), and verification does not depend on `rnd`.
+Ed25519 is deterministic.
+
+Values to check first:
+
+    responder identity    d6aaad96c9768cec1e5aeef7de3d94ca
+                          9c4deebcd0b875976a7060d780af1374
+    responder rotation    ddfed15708aefe8c37b90bcfff1fcca1
+                          8412ef01f381e605bb33760a2d0b74cd
+    responder transport commitment
+                          bc4b3288e44c2368ccc7ee361c99326f
+                          4f8d955c23015465c3493a4b302934f9
+    initiator identity    569dd6a7424ff02ea1413bd9292c109f
+                          66f3bb6d68f378c9427ca10d64c82cf3
+    prologue              4d4f4e4f4c4954482d56312d53455353
+                          494f4e01d6aaad96c9768cec1e5aeef7
+                          de3d94ca9c4deebcd0b875976a7060d7
+                          80af1374
+    handshake hash        af623529629ff4838582d0cffa28a738
+                          3b78a33944648e8bd7cb3250aa0c80b2
+
+The responder's card in text form:
+
+    MONOLITH1:AEA5NKVNS3EXNDHMDZNO5566HWKMVHCN526NBODVS5VHAYGXQCXRG5G
+    573IVOCFO72GDPOILZ77R7TFBQQJO6APTQHTALOZTOYFC2C3UZW6EWMUI4RGCG2GM
+    Y7XDMHEZGJXU7DMVLQRQCVDFYNETUSZQFE2PSAAAAAAAAAAAAIBSBEU5NVXC5UM6K
+    5RXEQ5NLQW53OZM64F7PQOYBOIVFADWS5UWWKG3ACLVYRKG
+
+The lab checks both files in `tests/protocol_vectors.rs`: every
+structure decodes, encodes back to the same bytes and verifies; every
+derived value is derived again from its inputs; the handshake of
+`clatter` gives the same bytes with the lab engine; and this section
+names both files by their SHA-256. The RFC 10073 vector of the composite
+pair, and the Wycheproof and CCTV vectors of ML-DSA-65 and ML-KEM-1024,
+are checked in `tests/composite.rs` and `tests/vectors.rs`.
+
+The vectors of the classical baseline are in its specification at commit
+c9071fc; none of them is a vector of this version.
+
+## 21. Open questions
 
 P1. Padding block size. 1024 bytes is a judgment call between overhead and
     how much length information leaks. Needs review together with the
@@ -2155,14 +3005,16 @@ P2. Whether a session should also be bound to the onion service key the
     only, and any change it makes ends the session.
 
 P3. Epoch after restoring an old backup. A restored identity may hold an
-    epoch lower than one it issued later. Proposed handling: a restore
-    advances the epoch by 2^32 before the next card is signed. Needs review.
+    epoch lower than one it issued later; the pages of section 4.8 bring
+    back its events, not its credentials. Proposed handling: a restore
+    advances the epoch by 2^32 before the next credential is signed.
+    Needs review.
 
 P4. Whether a declined requester should, after all, receive a distinct
     signal. Currently it cannot tell a decline from a pending request, which
     means its client retries indefinitely at the capped interval.
 
-P5. Whether to drop `Profile.profile_text` from version 1.
+P5. Whether to drop `Profile.profile_text` from this version.
 
 P6. Receiver behavior when ChatMessage ordering matters across reconnects.
     The sender keeps one message in flight per contact and resends from
@@ -2178,13 +3030,15 @@ P7. Closed. Display names had to be in Normalization Form C, which is
     out in this document. A front end may normalize for presentation.
 
 P8. A period in which an identity answers handshakes for both its previous
-    and its new transport key. Revisited with the credential review of
-    2026-10-02: a safe rotation does need a bounded overlap, and section
-    11.4 has one. The identity holds both keys, keeps answering with the
-    old one until its contacts promoted the new one, and opens sessions
-    with the new one. What is still not in version 1 is a responder that
-    tries message 1 against two keys, which would remove the window in
-    which a contact on the other side of the switch cannot dial.
+    and its new transport keys. Revisited with the credential review of
+    2026-10-02: a safe change of transport keys does need a bounded
+    overlap, and section 11.4 has one. The identity holds both pairs,
+    keeps answering with the old one until its contacts promoted the new
+    one, and opens sessions with the new one. What is still not in this
+    version is a responder that tries message 1 against two pairs, which
+    would remove the window in which a contact on the other side of the
+    switch cannot dial. With ML-KEM that costs a second decapsulation for
+    every message 1.
 
 P9. Whether the card in a ContactRequest is still needed, now that the
     initiator presents its card in the handshake. It is kept so that a
@@ -2201,3 +3055,13 @@ P11. Closed. Requests in the queue when the capability that admitted them
     is revoked. They stay; revocation decides about new requests only. A
     separate local action may revoke a capability and discard the requests
     it admitted (section 12.3). Decided 2026-10-02.
+
+P12. Recovery without any backup. A device that holds the recovery kit and
+    no backup holds no key that a contact accepts, so it cannot learn the
+    head of its own log, and the typed kit names no event. Section 19.3
+    therefore makes such an identity unrecoverable: the user needs a
+    backup of any age, which the pages of section 4.8 bring up to date.
+    The alternative is a credential signed with the kit's keys under the
+    event the kit names, which a contact would accept as the proof of a
+    kit for a state it holds; it changes what message 3 may carry and is
+    not taken without the owner's decision.

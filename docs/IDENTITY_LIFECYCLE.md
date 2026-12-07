@@ -1,8 +1,13 @@
-# Monolith Protocol v1: the lifecycle of an identity (hybrid design)
+# Monolith Protocol v1: the lifecycle of an identity
 
-Status: design, 2026-12-05, with the decisions that closed Stage 0
-(PQ-9 recovery kit, PQ-13 no bound on the log; `DESIGN_QUESTIONS.md`
-section 17.4, ADR 0017). Not implemented yet. Labels as in `SECURITY.md`.
+Status: specification, Stage 1 of `IMPLEMENTATION_PLAN.md` (2026-12-07),
+on the decisions that closed Stage 0 (PQ-9 recovery kit, PQ-13 no bound
+on the log; `DESIGN_QUESTIONS.md` section 17.4, ADR 0017) and the
+exchange of section 6.2 (ADR 0018). It gives the user's and the device's
+side of `PROTOCOL.md` sections 4.8, 16 and 19, which are normative for
+the bytes. Not implemented yet. "T:" names a test of
+`research/pq-lab/tests/hybrid.rs` that shows the property in the lab
+model.
 
 In the classical baseline, the unreleased design this protocol replaces
 (ADR 0016), the identity is a key that cannot be rotated, revoked or
@@ -15,7 +20,7 @@ state only from the identity itself, in their sessions.
 ## 1. The model
 
 - **Identity.** The digest of the inception event (`PROTOCOL.md` section
-  4). It never changes; the fingerprint is the identity.
+  16). It never changes; the fingerprint is the identity.
 - **Key state.** At any time one pair of authority keys (ML-DSA-65 +
   Ed25519) speaks for the identity, and the state commits to the digest
   of the next pair. A state is identified by the digest of the event that
@@ -49,7 +54,7 @@ For each remote identity, a contact holds (durably, S31, in the vault):
 - a conflict mark;
 - while it is following a log over several connections, its progress.
 
-Rules (`PROTOCOL.md` sections 4.3 and 7; tested in `tests/hybrid.rs`):
+Rules (`PROTOCOL.md` sections 16.3 and 17; tested in `tests/hybrid.rs`):
 
 - **First seen.** The first valid log seen is kept.
 - **Extension.** A valid log that agrees with every held event and is
@@ -73,7 +78,7 @@ The owner scans or types the recovery kit. Its keys sign the rotation and
 become the current keys; the device makes a new kit for the new next
 keys, issues a new credential under the new state with the next epoch
 (the transport keys may stay), and sends the new events and credential
-to each contact in an EndpointUpdate (`PROTOCOL.md` section 10). The
+to each contact in an EndpointUpdate (`PROTOCOL.md` section 8.8). The
 change is durable before the new keys answer, dial or are handed out (as
 S48 requires of transport keys). The new kit is printed and confirmed as
 at the inception (section 5.2); the old sheet now holds the current keys
@@ -118,7 +123,7 @@ protocol limits how many rotations an identity has.
 The recovery kit is the next authority keys, written on paper or another
 medium the user keeps away from the device. It is made from 32 random
 bytes, the kit secret, from which both components of the next keys are
-derived (`PROTOCOL.md` section 3). It has two forms, which carry the same
+derived (`PROTOCOL.md` section 19). It has two forms, which carry the same
 secret:
 
 - **A QR code** of 109 bytes: version, identity, the sequence number and
@@ -175,7 +180,7 @@ settled at Stage 4; what it must convey:
   new sheet. Destroy the old one: it is no longer a recovery sheet, and
   it can still be used to impersonate you."
 - After a theft or a loss: "Recover an identity" asks for the sheet and
-  a backup (section 6).
+  a backup, of any age (section 6).
 
 ## 6. Compromise, recovery and backups
 
@@ -200,13 +205,59 @@ the old current keys stops being the head's (T:
 `a_stolen_device_is_recovered_from_the_kit_and_the_thief_is_left_behind`).
 
 The log comes from a backup (section 6.3). A backup older than the last
-rotation is behind: the events after it are missing. A contact holds
-every event it accepted, but no exchange of the protocol hands a device
-that cannot authenticate itself its own log, and a used kit read by
-mistake must not lead to a second event at a held sequence number (H5).
-How a device behind its kit obtains the missing events is specified at
-Stage 1 (Open). Until then: the user is asked for a new backup after
-every rotation.
+rotation is behind: the events after it are missing, and a used kit read
+by mistake must not lead to a second event at a held sequence number
+(H5). The contacts hold every event they accepted, and give them back
+(`PROTOCOL.md` section 4.8):
+
+1. The device, restored from the backup, marks itself as restoring and
+   signs nothing (section 6.3). It dials its contacts with the backup's
+   credential, which names a key state of the identity that is no longer
+   the head.
+2. A contact that holds the identity, not in conflict and not abandoned,
+   reads the device's pages, finds that they agree with what it holds and
+   stop earlier, and that the credential verifies with the authority keys
+   of the key state it names. That shows the device holds the transport
+   keys a past credential of the identity stated. The contact then sends
+   the events that follow the device's last one, up to 64, and closes. It
+   admits nothing and stores nothing.
+3. The device takes the pages as any page of its own log, and dials again
+   for the rest while a contact's count is above what it holds. It asks
+   several contacts, and keeps the longest log any of them gave.
+4. When it holds a head whose commitment is the kit's, and the kit's QR
+   code names that head's sequence number and digest, it rotates (section
+   3.1) and issues a new credential under the new head. A kit whose keys
+   are those of an event it holds below the head is a used kit and is
+   refused; so is a kit that matches nothing.
+
+What a contact shows, and to whom: the identity's own events, which the
+identity hands to every holder of its card, and that it still holds the
+identity, to a holder of the identity's past keys. A peer that holds no
+such keys gets the end of the connection, as before.
+
+Limits:
+
+- A contact that is itself behind shows the device a head that is not the
+  identity's. A used kit that names that head would then lead to a second
+  event at the next sequence number, which contacts that are up to date
+  take as duplicity. Asking several contacts, and refusing a kit that
+  names any held event below the longest log, makes this rare; it cannot
+  exclude it when every contact the device reaches is behind.
+- A backup whose transport keys were retired at a contact is still
+  enough there: the contact checks the credential with the key state it
+  names, not with its transport keys' standing.
+- After the recovery, the device's transport keys are those of the
+  backup, which a thief of the old device may hold too. The device
+  therefore issues its new credential with new transport keys; contacts
+  that still hold the backup's keys as active take the new ones as
+  authorized successor when the device announces them on a session of
+  the active keys, and as a pending successor, for their user to
+  confirm, otherwise (`PROTOCOL.md` section 11.4).
+- A device with no backup at all holds no key a contact accepts, so it
+  cannot learn the head, and the typed kit names no event. Such an
+  identity cannot be recovered; the user makes a new one. Monolith asks
+  for a backup at the inception and after every rotation; any backup
+  will do, however old (`PROTOCOL.md` section 21, P12).
 
 ### 6.3 Backups and rollback
 
@@ -226,7 +277,8 @@ Restored, the device may be behind the head:
 - **Not behind:** it continues under the head state with the backup's
   keys, and rotates with the current kit when it wants.
 - **Behind:** its current keys are superseded; it needs the current kit
-  and the missing events (section 6.2), or a new identity.
+  and the missing events, which its contacts give it (section 6.2), or a
+  new identity.
 - **Contacts never roll back:** an older log changes nothing (T:
   `a_contact_follows_rotations_and_ignores_older_views`), and a credential
   of a superseded state opens no session (S36 extended).
@@ -255,7 +307,7 @@ Restored, the device may be behind the head:
   from a state of fixed size. A long log costs time and bytes at a first
   contact (5462 bytes and one composite verification an event) and
   nothing after; pages and connections bound the work of each step
-  (`PROTOCOL.md` section 7.4). There are no checkpoints: a contact never
+  (`PROTOCOL.md` section 17.4). There are no checkpoints: a contact never
   takes a state it has not verified from the inception.
 - **Clocks.** Events carry no time. A user cannot tell from the log when a
   rotation happened.

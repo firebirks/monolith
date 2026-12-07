@@ -277,9 +277,18 @@ fn mldsa_sign<P: MlDsaParams>(
     ctx: &[u8],
     msg: &[u8],
 ) -> Vec<u8> {
-    let rnd: [u8; 32] = random();
-    // Hedged signing (FIPS 204 section 3.4) with a context string:
-    // M' = 0 || len(ctx) || ctx || M.
+    mldsa_sign_rnd(sk, ctx, msg, random())
+}
+
+/// ML-DSA signing with a given `rnd`: fresh random bytes are the hedged
+/// signing of FIPS 204 section 3.4, all zero bytes its deterministic
+/// variant, which only the test vectors use. M' = 0 || len(ctx) || ctx || M.
+fn mldsa_sign_rnd<P: MlDsaParams>(
+    sk: &ml_dsa::ExpandedSigningKey<P>,
+    ctx: &[u8],
+    msg: &[u8],
+    rnd: [u8; 32],
+) -> Vec<u8> {
     let sig = sk.sign_internal(&[&[0u8], &[ctx.len() as u8], ctx, msg], &rnd.into());
     sig.encode().to_vec()
 }
@@ -345,6 +354,17 @@ impl SigKeypair {
 }
 
 impl SigKeypair {
+    /// ML-DSA-65 with the deterministic variant of FIPS 204 (`rnd` all
+    /// zero), so that a signature can be written down as a test vector.
+    /// Verification does not depend on `rnd`. Panics for any other
+    /// algorithm.
+    pub fn sign_mldsa65_deterministic(&self, ctx: &[u8], msg: &[u8]) -> Vec<u8> {
+        match &self.sk {
+            SigSecret::D65(sk) => mldsa_sign_rnd(sk, ctx, msg, [0; 32]),
+            _ => panic!("not an ML-DSA-65 key"),
+        }
+    }
+
     /// Ed25519 over `msg` as it is, with no context prefix: the traditional
     /// component of a composite signature (RFC 10073 signs M' directly).
     /// Panics for any other algorithm.
