@@ -143,7 +143,7 @@ primitive separately.
 
 ML-DSA-65 is security category 3 and ML-KEM-1024 category 5. The pair is
 the one RFC 10073 registers with Ed25519; the difference in category is
-a recorded trade-off (`CRYPTOGRAPHY.md`, PQ-4).
+a recorded trade-off (`CRYPTOGRAPHY.md` section 1, PQ-4).
 
 The labels of the protocol:
 
@@ -499,7 +499,7 @@ its own user causes: importing the identity's card and dialing it
 one of the two cases where what a responder does before admission depends
 on what it holds, the other being section 4.8: an initiator whose log is
 longer than 64 events learns whether the responder holds its earlier
-events (`THREAT_MODEL.md`).
+events (`THREAT_MODEL.md` section 10.2).
 
 ### 4.8 Pages for an initiator behind its own log
 
@@ -557,7 +557,7 @@ sent; a passive observer can check a candidate key only by holding it.
 Traffic volume: a first contact adds the fetch to the stream; the
 initiator's log adds 5462 bytes an event, at most 64 events, on every
 connection. A symbolic model of the handshake and its results are in
-`research/pq-lab/formal/` (`CRYPTOGRAPHY.md`).
+`research/pq-lab/formal/` (`CRYPTOGRAPHY.md` section 4.10).
 ## 5. Frames
 
 After the handshake every transmission is a frame:
@@ -633,7 +633,7 @@ and not of the frame decoder.
 
 Padding hides the exact length of short messages from anyone who can see
 ciphertext lengths on the path between the application and Tor. It is not a
-defense against traffic analysis; see `THREAT_MODEL.md`.
+defense against traffic analysis; see `THREAT_MODEL.md`, adversary L.
 
 ## 6. Identity authentication
 
@@ -1683,8 +1683,8 @@ Credentials. A receiver holds, per contact:
 
 A valid signature by the identity shows that the identity issued a
 credential. It is necessary for a credential to count, and it is not
-sufficient to replace the active transport keys. The rules, rule F4 of
-`CRYPTOGRAPHY.md`:
+sufficient to replace the active transport keys. The rules, rule F4
+(`CRYPTOGRAPHY.md` section 5.2):
 
 1. Rollback. A credential older than the active credential, a credential
    of other transport keys that is not newer than the authorized

@@ -52,8 +52,8 @@ it; with the two together every query of `dh` is answered.
 
 - `not attacker(m3)`: the payload of message 3, the initiator's card and
   credential, is never known to the attacker. It stands for the
-  initiator's identity (properties Hp and Ha of `docs/hybrid/SECURITY.md`
-  section 3).
+  initiator's identity (properties Hp and Ha of `docs/THREAT_MODEL.md`
+  section 8).
 - `not attacker(page)`: the initiator's first transport frame, the first
   page of its log, likewise.
 - `not attacker(secretR)`: what the responder sends after it has admitted
