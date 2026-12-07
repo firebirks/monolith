@@ -2858,7 +2858,7 @@ new endpoint for the active transport keys takes effect for dialing only
 when the user confirms it. The owner's next rotation reaches that
 contact as a second history and marks it in conflict. Nothing in this
 version prevents a second history from published keys; section 21, P15,
-puts the alternative to the owner.
+and ADR 0019 put the alternatives to the owner.
 
 ## 17. Following a log
 
@@ -3442,5 +3442,19 @@ P15. A second event at a published state (section 16.5). Rotations are
     longer recovers the identity (section 19.3, P12); and nothing changes
     when both signature families are broken. KERI has the same exposure
     and answers it with witnesses and a first-seen policy, which Monolith
-    does not have. For the owner's decision; nothing is changed until
-    then.
+    does not have;
+    (c) keep authority keys and rotation keys apart for good: authority
+    keys from the random source sign the credentials and the inception
+    only, and rotation keys derived from the kit sign only the event to
+    the next state, which reveals them, states new authority keys and
+    commits to the next kit. Stolen authority keys, current or past, then
+    sign no event, and a used kit signs no credential; a copy of a used
+    kit still makes a second history at the state it made, and a backup
+    of any age still recovers the identity. The costs: 7446 bytes an
+    event (1984 more), an EndpointUpdate of at most 7 events, since 8 do
+    not fit a frame, a new event format and new vectors.
+    The owner accepted neither (a) nor (b) on 2026-12-07 and asked for
+    (c). ADR 0019 is the last revision: the lab's checks, the
+    counterexamples that remain, the exact costs and the comparison of
+    the three; it proposes (c). For the owner's decision; nothing is
+    changed until then.

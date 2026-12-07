@@ -3979,3 +3979,33 @@ Open, for the owner:
 - The acceptance of the specification with these corrections.
 - P15 (`PROTOCOL.md` section 21): whether rotations are signed also by the
   keys of the state before, against a second event at a published state.
+
+### 17.7 P15, the last revision (2026-12-07)
+
+The owner accepted the corrections of section 17.6 on the basis of the
+report, accepted neither option (a) nor option (b) of P15, and asked for
+a third, C: authority keys and rotation keys kept apart for good, with
+the current primitives, and without witnesses, gossip, central
+infrastructure or a mandatory signature by the previous operational
+keys. The specification is frozen once P15 is decided.
+
+Done (ADR 0019, proposed):
+
+- C is modelled in the lab beside A and checked on the owner's seven
+  points (`research/pq-lab/tests/p15.rs`): stolen authority keys, current
+  or past, sign no event; a used kit signs no credential; a copy of a
+  used kit still makes a second history, shown and documented; with both
+  signature families broken there are second histories at published
+  states but no extension past the head; a backup of any age still
+  recovers; abandonment, pages, duplicity and whole pages behave as
+  before; no proof of possession of the new authority keys is needed.
+- The exact costs of A, B and C. Eight events of 7446 bytes with the
+  credential exceed the largest message body by 149 bytes, so under C an
+  EndpointUpdate carries at most 7.
+- The wording on SHA-256 collisions keeps query complexity, about 2^85
+  quantum queries, apart from effective cost, about 2^128.
+
+Open, for the owner:
+
+- P15: A, B or C (ADR 0019 recommends C), then the freeze of the
+  specification.

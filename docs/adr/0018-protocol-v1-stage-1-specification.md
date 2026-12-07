@@ -247,4 +247,6 @@ corrections before Stage 2. Decisions 14 onwards are those corrections.
 - Still to be decided by the owner: the acceptance of the specification
   with the corrections of decisions 14 to 20, which accepts Stage 1, and
   P15, a second event at a published state (`PROTOCOL.md` section 21).
-  Stage 2 does not start before the acceptance.
+  Stage 2 does not start before the acceptance. On 2026-12-07 the owner
+  accepted the corrections on the basis of the report and left the freeze
+  of the specification to P15, whose last revision is ADR 0019.
