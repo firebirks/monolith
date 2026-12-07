@@ -12,3 +12,4 @@ pub mod oracle;
 pub mod patterns;
 pub mod prims;
 pub mod scenario;
+pub mod separated;
