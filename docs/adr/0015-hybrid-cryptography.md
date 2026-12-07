@@ -87,7 +87,7 @@ RustSec advisory-db, Debian ftp-master and Launchpad were read directly):
    vectors of Monolith's own for its uses (the contexts `key-event` and
    `credential`).
 4. **Minimum Rust version of the workspace: 1.87**, from the stage that
-   brings in the hybrid layer (`docs/hybrid/IMPLEMENTATION_PLAN.md`,
+   brings in the hybrid layer (`docs/IMPLEMENTATION_PLAN.md`,
    Stage 2): the lowest that takes the constant-time fixes of the
    primitives. Not higher without a dependency that needs it.
 5. **`snow` leaves the product** with the classical session layer, and

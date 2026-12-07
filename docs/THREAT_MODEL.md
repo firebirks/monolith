@@ -7,7 +7,7 @@ protocol of the first public release, is the hybrid protocol of
 `docs/hybrid/`. It revises the limits here on post-quantum security, key
 rotation and revocation (`docs/hybrid/SECURITY.md`); the rest of this
 model applies to both until the document is rewritten at Stage 1 of
-`docs/hybrid/IMPLEMENTATION_PLAN.md`.
+`docs/IMPLEMENTATION_PLAN.md`.
 
 Status: draft for review. This document says who Monolith defends against,
 how, and where it does not. Section 6 lists the limits. They are part of the

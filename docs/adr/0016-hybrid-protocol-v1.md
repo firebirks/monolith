@@ -2,7 +2,7 @@
 
 Status: decided by the owner, 2026-12-05. Stage 0 of the implementation
 plan closed the same day (ADR 0017); the implementation has not started
-(`docs/hybrid/IMPLEMENTATION_PLAN.md`), and until it lands the product
+(`docs/IMPLEMENTATION_PLAN.md`), and until it lands the product
 crates implement the classical baseline.
 Date: 2026-12-05.
 
@@ -87,7 +87,7 @@ machine, the resource limits other than the new ones.
   design under the name "version 2", in `docs/v2/` and
   `docs/adr/0015-protocol-v2-cryptography.md`. They were renamed by this
   decision to `docs/hybrid/` and `docs/adr/0015-hybrid-cryptography.md`,
-  and the migration plan to `docs/hybrid/IMPLEMENTATION_PLAN.md`.
+  and the migration plan to `docs/IMPLEMENTATION_PLAN.md`.
 - The research of `docs/POST_QUANTUM_RESEARCH.md` (branch
   `research/post-quantum`, unchanged) uses "version 1" for the classical
   baseline and "version 2" for a hybrid successor; it is kept as written.

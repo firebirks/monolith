@@ -3,7 +3,7 @@
 //! how it follows a log page by page, the composite signature, the card,
 //! the credential, the handshake payloads and the fetch exchange. Each test
 //! states a rule of `docs/hybrid/PROTOCOL.md` or
-//! `docs/hybrid/IDENTITY_LIFECYCLE.md` and tries to break it.
+//! `docs/IDENTITY_LIFECYCLE.md` and tries to break it.
 
 use pq_lab::hybrid::*;
 

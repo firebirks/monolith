@@ -3722,7 +3722,7 @@ PQ-8 Decided by the owner: one suite, no negotiation, no fallback to the
 
 PQ-9 Oriented to studying rotation, revocation and recovery without
     authorities; proposed: a key event log with pre-rotation in the manner
-    of KERI, without witnesses (`docs/hybrid/IDENTITY_LIFECYCLE.md`).
+    of KERI, without witnesses (`docs/IDENTITY_LIFECYCLE.md`).
     Open: whether the optional offline recovery kit is offered, and how an
     identity continues after the bound of 16 events.
 
