@@ -3592,7 +3592,8 @@ and "version 2" the hybrid protocol.
 
 Status. The first paragraph describes the research as it began. Since
 17.2 the owner has decided the path and, in 17.4, every question that
-blocked the specification; the decisions are in ADRs 0016 and 0017.
+blocked the specification; the decisions are in ADRs 0016 and 0017. 17.5
+records the specification of Stage 1 (ADR 0018).
 
 ### 17.1 Open questions
 
@@ -3884,3 +3885,48 @@ PQ-17 Decided: a profile of a classical build is recognized by its vault
     nothing is read further, migrated, changed or deleted; no reader of
     the classical formats and no legacy cryptographic code in the
     product (`IMPLEMENTATION_PLAN.md` section 4).
+
+### 17.5 The specification of Stage 1 (2026-12-07)
+
+Authorized by the owner on 2026-12-07; recorded in ADR 0018 (proposed
+until the owner accepts the specification). On the branch
+`implementation/protocol-v1`, made from `baseline-classical`:
+
+- The two CI failures of the baseline are fixed (ADR 0018, decision 1).
+- `docs/PROTOCOL.md` is the specification of Monolith Protocol v1; the
+  classical text is readable at c9071fc. `CRYPTOGRAPHY.md`,
+  `THREAT_MODEL.md`, `SECURITY_INVARIANTS.md` and `RESOURCE_LIMITS.md`
+  are rewritten for it. `IDENTITY_LIFECYCLE.md` and
+  `IMPLEMENTATION_PLAN.md` moved to `docs/`, and `docs/hybrid/` left the
+  tree. Where the sections above cite `docs/hybrid/`, its content is now
+  in: `PROTOCOL.md` (the specification), `CRYPTOGRAPHY.md` (the combiner,
+  the composite, the transcript, the implementation checks, formal
+  verification), `THREAT_MODEL.md` (adversaries, assumptions, properties
+  under compromise, the first contact, probing, Tor, residual risks:
+  adversaries U to W and sections 8 to 12; the scope of the review is
+  section 12.2) and `SECURITY_INVARIANTS.md` (the invariants of the
+  classical baseline in this version; H1 to H9 are S73 to S81).
+- Test vectors for every structure are in `docs/vectors/`, those of the
+  handshake written by `clatter` (`PROTOCOL.md` section 20).
+- The ProVerif model is not rerun: the handshake is the one it runs.
+
+What the design left open, now specified:
+
+PQ-9 (remainder) A device whose log is behind its kit obtains the missing
+    events from its contacts: a contact that refuses the backup's
+    credential only because it names a held state other than the head
+    sends the events after the device's last one, and closes
+    (`PROTOCOL.md` section 4.8, `IDENTITY_LIFECYCLE.md` section 6.2). A
+    device with no backup cannot recover (`PROTOCOL.md` P12).
+
+Open, for the owner:
+
+- The acceptance of the specification, which accepts Stage 1, with
+  decisions 2 and 3 of ADR 0018 (the pages for a device behind its log;
+  no recovery without a backup, P12).
+- PQ-10 (the engine) and PQ-11 (Rust 1.87), before Stage 2.
+- P3 of `PROTOCOL.md` (the epoch after restoring an old backup) is a
+  proposal to review with the specification.
+- P13 (`HANDSHAKE_TIMEOUT` for a log of many pages) and P14 (the storage
+  of logs and the limits of the vault) of `PROTOCOL.md` are set at Stage
+  3.
