@@ -1,12 +1,14 @@
 # Monolith Protocol v1
 
-Status: specification, Stage 1 of `IMPLEMENTATION_PLAN.md`, written from
-the hybrid design of Stage 0 (`DESIGN_QUESTIONS.md` section 17, ADRs
-0015, 0016 and 0017). Monolith Protocol v1 is the protocol of Monolith's
-first public release. It replaces the classical baseline, the unreleased
-design that the product crates still implement until Stages 2 and 3; the
-specification of the classical baseline stays readable at its commit,
-c9071fc (tag `baseline-classical`).
+Status: frozen specification, accepted by the owner on 2026-12-07 as the
+end of Stage 1 of `IMPLEMENTATION_PLAN.md` (ADRs 0015 to 0019), written
+from the hybrid design of Stage 0 (`DESIGN_QUESTIONS.md` section 17). A
+change from here on needs an ADR and the owner's decision; the questions
+still open are those of section 21. Monolith Protocol v1 is the protocol
+of Monolith's first public release. It replaces the classical baseline,
+the unreleased design that the product crates still implement until Stages
+2 and 3; the specification of the classical baseline stays readable at its
+commit, c9071fc (tag `baseline-classical`).
 
 This document defines the intended behavior and was written before the
 code. A disagreement between it and the implementation is a bug to be
@@ -152,7 +154,7 @@ The labels of the protocol:
 | `MONOLITH-V1-SESSION` | the handshake prologue (section 4.1) |
 | `MONOLITH-V1-KEY-EVENT` | the signed bytes of a key event (section 16.1) |
 | `MONOLITH-V1-EVENT-DIGEST` | `H` over those signed bytes: the event's digest; the inception's is the identity |
-| `MONOLITH-V1-NEXT-KEYS` | `H` over the suite and a composite public key: the commitment to the next authority keys |
+| `MONOLITH-V1-NEXT-KEYS` | `H` over the suite and a composite public key: the commitment to the rotation keys of the next kit |
 | `MONOLITH-V1-CREDENTIAL` | the signed bytes of a credential (section 11.5) |
 | `MONOLITH-V1-TRANSPORT` | `H` over the suite, the X25519 key and the ML-KEM-1024 key: the transport commitment |
 | `MONOLITH-V1-CARD-CHECK` | `H` over the card before its check bytes: 4 check bytes (section 11.1) |
@@ -580,7 +582,7 @@ What is not claimed: deniability, as in the classical baseline, none.
 Identity hiding of the responder: as in XK, its transport keys are never
 sent; a passive observer can check a candidate key only by holding it.
 Traffic volume: a first contact adds the fetch to the stream; the
-initiator's log adds 5462 bytes an event, at most 64 events, on every
+initiator's log adds 7446 bytes an event, at most 64 events, on every
 connection. A symbolic model of the handshake and its results are in
 `research/pq-lab/formal/` (`CRYPTOGRAPHY.md` section 4.10).
 ## 5. Frames
@@ -645,7 +647,8 @@ In terms of them:
 A pair of values is usable only if P is larger than the 4-byte message
 header, P + T is at most 65535, and the largest plaintext can hold every
 message other than a FileChunk at its largest size. The largest of those is
-an EndpointUpdate of 48785 bytes. An implementation refuses any other pair.
+a LogPage of 8 events, 59578 bytes; an EndpointUpdate is at most 57211
+(section 8.8). An implementation refuses any other pair.
 
 A FileChunk is cut to the frame: a full chunk carries as much data as the
 largest body holds after the 16-byte transfer identifier and the 2-byte
@@ -992,9 +995,9 @@ All sizes are body sizes. "States" lists where the message may be received.
 | 0x0020 | ChatMessage | 19 to 16402 | Contact |
 | 0x0021 | MessageAck | 16 | Contact |
 | 0x0030 | Profile | 4 to 1156 | Contact |
-| 0x0031 | EndpointUpdate | 10551 to 48785 | Contact |
+| 0x0031 | EndpointUpdate | 12535 to 57211 | Contact |
 | 0x0032 | LogRequest | 8 | Contact |
-| 0x0033 | LogPage | 5472 to 43706 | Log, Unknown, Contact (section 8.11) |
+| 0x0033 | LogPage | 7456 to 59578 | Log, Unknown, Contact (section 8.11) |
 | 0x0040 | FileOffer | 27 to 281 | Contact |
 | 0x0041 | FileAccept | 24 | Contact |
 | 0x0042 | FileReject | 16 | Contact |
@@ -1159,7 +1162,9 @@ raised (`DESIGN_QUESTIONS.md` P7-4).
     [5079] credential   the sender's credential (section 11.5)
     page                the last events of the sender's log (section 17.1)
 
-The page carries the sender's last min(8, count) events, ending at the
+The page carries the sender's last min(7, count) events
+(`MAX_UPDATE_EVENTS`: 8 events of 7446 bytes and the credential exceed
+the largest message body of section 5.1 by 149 bytes), ending at the
 head of its log (section 17.1); the credential is under that head, except after an
 abandonment, when it is the sender's last credential, under an earlier
 key state (section 16.4). A page that is not the
@@ -1533,15 +1538,17 @@ An identity has these keys, each pair for one role only:
 
 | Keys | Primitives | Role | Where | Lifetime |
 | --- | --- | --- | --- | --- |
-| Authority keys | ML-DSA-65 + Ed25519, composite | sign key events and credentials | the device | one key state; replaced at the next rotation |
-| Next authority keys | ML-DSA-65 + Ed25519, composite | committed to by the current state; become the authority keys at the next rotation | the recovery kit only, once the user has confirmed it (section 19) | until that rotation |
+| Authority keys | ML-DSA-65 + Ed25519, composite | sign the credentials of their key state; those of the inception also sign the inception, the one event an authority key signs | the device | one key state; replaced at the next rotation |
+| Rotation keys | ML-DSA-65 + Ed25519, composite | committed to by the current state; sign the one event that leaves it, a rotation or an abandonment, which reveals them; never sign a credential and never become authority keys | the recovery kit only, once the user has confirmed it (section 19) | until that event |
 | Transport keys | X25519 + ML-KEM-1024 | the Noise static keys of section 4 | the device | one credential epoch; replaced by the rules of section 11.4 |
 | Onion service key | Ed25519 (Tor's) | reachability | the device | until the endpoint changes |
 
-- The authority keys of the inception, the transport keys and the onion
-  service key are generated from the operating system's random source,
-  each from bytes of its own. The next authority keys are derived from
-  the recovery kit's secret (section 19). No key is derived from another.
+- The authority keys, of the inception and of every rotation, the
+  transport keys and the onion service key are generated from the
+  operating system's random source, each from bytes of its own. The
+  rotation keys are derived from the recovery kit's secret (section 19).
+  No key is derived from another, and no key is both an authority key and
+  a rotation key (section 16.2).
 - What a side keeps of a key pair is its seed: 32 bytes per X25519 key,
   64 bytes per ML-KEM key (`d || z`), 64 bytes per composite authority key
   pair. FIPS 203 and 204 allow keeping the seed and require it to be
@@ -2057,8 +2064,8 @@ refuses it:
 1. The record of the identity is not in conflict (section 16.3).
 2. With a card: the log is of the card's identity, and the card's key
    state is the digest of one of its events.
-3. The identity is not abandoned: the head's commitment to the next keys
-   is not zero.
+3. The identity is not abandoned: the head's commitment to the next
+   rotation keys is not zero.
 4. The credential names the identity of the log, and as its key state the
    digest of the head of the log.
 5. Its composite signature, context `credential`, verifies over its
@@ -2669,42 +2676,66 @@ inception, one event at a time.
 | 1 | 32 | identity (all zero in the inception) |
 | 33 | 8 | sequence number (`u64`, 0 for the inception) |
 | 41 | 32 | digest of the previous event (all zero in the inception) |
-| 73 | 1984 | authority keys: a composite public key (section 10.5) |
-| 2057 | 32 | commitment to the next authority keys (all zero: abandoned) |
-| 2089 | 3373 | composite signature by this event's authority keys, context `key-event` |
+| 73 | 1984 | authority keys of the key state this event makes: a composite public key (section 10.5); all zero in an abandonment |
+| 2057 | 1984 | rotation keys that the previous event committed to, revealed: a composite public key; all zero in the inception |
+| 4041 | 32 | commitment to the rotation keys of the next kit (all zero: abandoned) |
+| 4073 | 3373 | composite signature, context `key-event`: by the authority keys in the inception, by the revealed rotation keys in every later event |
 
-5462 bytes, one encoding. The signed bytes are
+7446 bytes, one encoding. The signed bytes are
 
     "MONOLITH-V1-KEY-EVENT"      21 bytes
     suite (0x01)                  1 byte
-    the first six fields       2089 bytes, as in the table
+    the first seven fields     4073 bytes, as in the table
+
+Two families of keys sign, and are never mixed (ADR 0019). The authority
+keys of a key state, generated from the random source, sign the
+credentials of that state (section 11.5); those of the inception also
+sign the inception, the one event an authority key signs. The rotation
+keys of a kit (section 19) sign one event only: the event that leaves the
+state that committed to them, a rotation, which states new authority keys
+and commits to the next kit, or an abandonment. That event reveals them.
+They never sign a credential and never become authority keys.
 
 The event's digest is `H("MONOLITH-V1-EVENT-DIGEST", signed bytes)`. The
 identity is the digest of the inception. The commitment to a composite
 public key is `H("MONOLITH-V1-NEXT-KEYS", suite, composite public key)`.
 
-Decoding, in this order: the length is 5462 bytes; the kind is 0x00 or
-0x01; the Ed25519 component of the authority keys is a valid key (section
-10.1). An event that decodes is still unverified.
+Decoding, in this order: the length is 7446 bytes; the kind is 0x00 or
+0x01; each of the two key fields is all zero or has an Ed25519 component
+that is a valid key (section 10.1). An event that decodes is still
+unverified.
 
 ### 16.2 Validity
 
 A log is valid if and only if:
 
 1. the first event is an inception: kind 0x00, sequence number 0, an all
-   zero identity and previous digest, and a composite signature that
-   verifies with its own authority keys;
+   zero identity, previous digest and rotation keys, authority keys that
+   are not all zero and whose commitment is not the event's commitment,
+   and a composite signature that verifies with those authority keys;
 2. every later event is a rotation: kind 0x01, the identity of the log,
    the sequence number one above the event before it, that event's digest
-   as its previous digest, authority keys whose commitment is the one the
-   event before it made, and a composite signature that verifies with
-   those new authority keys;
+   as its previous digest, rotation keys whose commitment is the one the
+   event before it made, a composite signature that verifies with those
+   rotation keys, and the keys kept apart:
+   - the rotation keys share no component, ML-DSA-65 or Ed25519, with the
+     authority keys of the event before it, and their commitment is not
+     the event's commitment (a kit is used once);
+   - the authority keys are all zero if and only if the commitment is all
+     zero (an abandonment);
+   - otherwise the authority keys share no component with the rotation
+     keys or with the authority keys of the event before it, and their
+     commitment is not the event's commitment;
 3. no event follows an event whose commitment is all zero.
 
-The keys of the previous state play no part in a rotation. Whoever holds
-only the current authority keys therefore cannot extend the log past the
-head, and whoever holds the authority keys of a state made by a rotation
-can sign a second event at that state's sequence number (section 16.5).
+The authority keys play no part in a rotation. Whoever holds the
+authority keys of a state, current or past, therefore signs no event:
+neither a rotation past the head nor a second event at any state. Whoever
+holds the rotation keys of a kit can sign the event that leaves the state
+that committed to them, and a second one if that event exists (section
+16.5). The checks need only the event and the state it leaves; reuse of
+keys further back in the log is not checked, and keys from the random
+source and fresh kits avoid it.
 A log has no length bound;
 the sequence number is 64 bits, and a sequence number that would pass
 2^64 - 1 is invalid. A verifier checks a log one event at a time from a
@@ -2755,14 +2786,16 @@ Section 17 gives the rules page by page.
 The identity rotates with its recovery kit (section 19). Its device:
 
 1. checks the kit against the head of its own log: the commitment to the
-   kit's authority keys is the head's commitment, and, for a kit read
+   kit's rotation keys is the head's commitment, and, for a kit read
    from its QR code, the kit names the head's sequence number and digest.
    A kit that fails is refused, and nothing is signed;
-2. makes a new kit and its next authority keys, and signs with the kit's
-   authority keys the rotation: kind 0x01, the identity, the head's
-   sequence number plus one, the head's digest, the kit's authority keys,
-   and the commitment to the new kit's authority keys;
-3. issues its current credential again under the new head, with epoch 1
+2. makes a new kit, and new authority keys from the operating system's
+   random source, never from a kit; and signs with the kit's rotation
+   keys the rotation: kind 0x01, the identity, the head's sequence number
+   plus one, the head's digest, the new authority keys, the kit's
+   rotation keys, and the commitment to the new kit's rotation keys;
+3. issues, signed with the new authority keys, its current credential
+   again under the new head, with epoch 1
    there (the transport keys and the endpoint may stay, except after a
    theft: `IDENTITY_LIFECYCLE.md` section 6.2), or a successor credential
    with new transport keys, also with epoch 1; either is newer than every
@@ -2774,8 +2807,10 @@ The identity rotates with its recovery kit (section 19). Its device:
    (section 8.8) on every confirmed session, and presents both on every
    session it opens (sections 4.4 and 4.7).
 
-Abandonment is a rotation, signed with the kit, whose commitment is all
-zero. It needs the kit. After it the identity signs no credential: the
+Abandonment is an event of kind 0x01 that reveals the kit's rotation
+keys, is signed by them, and states no authority keys and no commitment:
+both are all zero. It needs the kit. After it the identity signs no
+credential: the
 terminal state has no use for one, since section 11.6 refuses every
 credential of an abandoned identity.
 
@@ -2825,23 +2860,23 @@ recovery.
 
 Two properties are kept apart (`THREAT_MODEL.md` section 8, Ro and Hi):
 
-- Extension (Ro). A rotation past the head needs authority keys whose
-  commitment the head made. Those keys are published only by that
-  rotation, so until the owner makes it nobody else holds even the public
-  key to sign for, and finding a key with that commitment is a preimage
-  of SHA-256. A thief of the current authority keys, and an adversary who
-  breaks both signature families, cannot extend the log: a contact that
-  holds the head is moved past it only by the holder of the kit.
-- A second history from published keys (Hi). The authority keys of every
-  state made by a rotation, from state 1 on, are published in the event
-  that made it, and that event is signed by those same keys. Whoever holds
-  them can sign another event at that state's sequence number, with the
-  same previous digest and authority keys and a commitment of its own,
-  and go on from it with keys of its own: a thief of the current keys at
-  the head, a thief of an old device or backup at the state of its time,
-  a thief of a used kit sheet at the state it made, and, once both
-  signature families are broken, anyone who holds the log. The inception
-  cannot be signed again: another inception is another identity.
+- Extension (Ro). A rotation past the head needs the rotation keys whose
+  commitment the head made. Those keys are on the kit and are published
+  only by that rotation, so until the owner makes it nobody else holds
+  even the public key to sign for, and finding a key with that commitment
+  is a preimage of SHA-256. A thief of authority keys, current or past,
+  and an adversary who breaks both signature families cannot extend the
+  log: a contact that holds the head is moved past it only by the holder
+  of the kit.
+- A second history from published keys (Hi). Authority keys sign no
+  event but the inception, so a thief of them, from the device or from a
+  backup of any age, cannot make a second history. The rotation keys of
+  every state before the head are published by the event that left it,
+  and whoever holds their secret can sign another event in its place: a
+  copy of a used kit sheet, at the state that sheet made, and, once both
+  signature families are broken, anyone who holds the log, at every
+  state from 1 to the head. The inception cannot be signed again: another
+  inception is another identity.
 
 What a second history does. A contact that holds the genuine event at
 that sequence number marks the record in conflict (section 16.3): the
@@ -2856,9 +2891,16 @@ follows it, its signer's credentials count; F4 still keeps other
 transport keys pending until the user confirms them (section 11.4), and a
 new endpoint for the active transport keys takes effect for dialing only
 when the user confirms it. The owner's next rotation reaches that
-contact as a second history and marks it in conflict. Nothing in this
-version prevents a second history from published keys; section 21, P15,
-and ADR 0019 put the alternatives to the owner.
+contact as a second history and marks it in conflict.
+
+A copy of a used kit sheet is the one way to make a second history
+without breaking a signature family. With no witness and no gossip it
+cannot be prevented while the kit alone recovers an identity: a contact
+at a state that has not seen the event after it cannot tell that event
+from another that the same rotation keys sign. The owner accepted this,
+with the other counterexamples of ADR 0019, on 2026-12-07 (section 21,
+P15). A used sheet signs no credential, but must still be destroyed
+(section 19.3).
 
 ## 17. Following a log
 
@@ -2873,10 +2915,10 @@ handshake message 4 (section 4.7), to a restoring initiator (section
 | 0 | 1 | suite = 0x01 |
 | 1 | 8 | count: the number of events of the sender's log |
 | 9 | 1 | n: the number of events in the page, 1 to 8 |
-| 10 | 5462 x n | n consecutive events of the log |
+| 10 | 7446 x n | n consecutive events of the log |
 
-At most 43706 bytes. A page is refused before any signature is checked if
-its length is not 10 + 5462 x n, the suite is not 0x01, n is 0 or above 8,
+At most 59578 bytes. A page is refused before any signature is checked if
+its length is not 10 + 7446 x n, the suite is not 0x01, n is 0 or above 8,
 an event does not decode (section 16.1), the events are not consecutive
 by sequence number, or the last event's sequence number is not below the
 count.
@@ -2896,7 +2938,8 @@ is a violation that ends the connection:
 - the pages of section 4.8: the pages of the responder's log at the
   sequence number that follows the last event of the initiator's pages,
   then at each 8 events after it, at most 64 events;
-- an EndpointUpdate (section 8.8): the last min(8, count) events.
+- an EndpointUpdate (section 8.8): the last min(7, count) events
+  (`MAX_UPDATE_EVENTS`).
 
 Because a page holds every event it can, a page asked for at the head a
 side holds, from a sender whose count is above what the side holds,
@@ -2908,12 +2951,12 @@ pages that add nothing.
 
 Two checks are different, and a page needs both:
 
-- The composite signature of an event shows that the holder of that
-  event's authority keys signed it. It does not show that the event is
-  in the identity's history: whoever holds the keys of a key state, the
-  owner twice, a thief, or an adversary who broke both signature
-  families, can sign any number of different events with valid
-  signatures (section 16.4).
+- The composite signature of an event shows that the holder of the keys
+  that sign it (section 16.1) signed it. It does not show that the event
+  is in the identity's history: whoever holds the rotation keys of a kit,
+  the owner twice, a thief of the kit, or an adversary who broke both
+  signature families, can sign any number of different events with valid
+  signatures (section 16.5).
 - Membership in a history is shown only by the chain from the inception:
   the identity is the digest of the inception, and every later event
   names the digest of the event before it and carries the keys that
@@ -2945,7 +2988,9 @@ event held:
    side asks for the page at the head.
 3. An event at a held sequence number whose digest is the held digest is
    the held event, in the history by its digest. Its composite signature
-   must still verify with its own authority keys, so that a page carries
+   must still verify with the keys that sign it (section 16.1: the
+   authority keys of the inception, the revealed rotation keys of a later
+   event), so that a page carries
    only valid events; otherwise the page is invalid.
 4. An event at a held sequence number p with another digest is checked as
    a second history. If p is 0, the page is invalid. If its previous
@@ -2954,12 +2999,14 @@ event held:
    this one before p, and the side asks for the page at p - 7 (at 0 if p
    is below 7); otherwise the page is invalid. If its previous digest is
    that digest, it is a second history if it is a rotation that names the
-   identity, whose authority keys have the commitment the held event at
-   p - 1 made, and whose composite signature verifies with them;
-   otherwise the page is invalid. For a second history the side marks the
-   record in conflict and stores the event with the mark as its
-   evidence, in one durable write (S31): the held event and this one are
-   what the user is shown (section 16.3). Nothing of the page is taken.
+   identity and leaves the held event at p - 1 as section 16.2, rule 2,
+   says: rotation keys with the commitment that event made, the keys kept
+   apart from that event's authority keys, and a composite signature that
+   verifies with the rotation keys; otherwise the page is invalid. For a
+   second history the side marks the record in conflict and stores the
+   event with the mark as its evidence, in one durable write (S31): the
+   held event and this one are what the user is shown (section 16.3).
+   Nothing of the page is taken.
 5. An event past the head must follow, as section 16.2 says, the event
    before it: the head, or the event of the page before it once that one
    passed. If it does not, and it is the first event of the page, and its
@@ -3010,12 +3057,14 @@ session needs: an initiator whose log has 64 events or more fills the
 first budget in every handshake, and must still be able to announce a
 rotation or a successor on the session that follows.
 
-- A page carries at most 8 events (`MAX_PAGE_EVENTS`), 43706 bytes: the
-  most one page makes a side verify is 8 composite signatures.
+- A page carries at most 8 events (`MAX_PAGE_EVENTS`), 59578 bytes: the
+  most one page makes a side verify is 8 composite signatures. The page
+  of an EndpointUpdate carries at most 7 (`MAX_UPDATE_EVENTS`), so that
+  with the credential it fits the largest message body (section 5.1).
 - Before its session is confirmed, a side takes at most 64 events from
   one connection (`MAX_EVENTS_PER_CONNECTION`), repeated events included:
   fetch answers, the initiator's pages after message 4 and the pages of
-  section 4.8. About 350 KB, and 57 new events when it starts from
+  section 4.8. About 477 KB, and 57 new events when it starts from
   nothing with one event of overlap per request. Beyond it the side takes
   no more pages before the session is confirmed: a fetching initiator
   ends the stream, a responder reads at most 8 pages after message 4 (the
@@ -3080,7 +3129,7 @@ with the identity and transport commitment of the credential that matched,
 the page of its own log that starts at `from` (section 17.1), and its
 current credential (after an abandonment, its last one, section 16.4).
 `length` counts the bytes after it: 16 + the page + 5079 + 16, so it is
-5121 + 5462 x n for a page of n events: from 10583 to 48817. Every answer
+5121 + 7446 x n for a page of n events: from 12567 to 64689. Every answer
 has its own key, so no key and nonce pair seals two plaintexts.
 
 If no credential matches, the responder answers nothing and closes the
@@ -3103,7 +3152,7 @@ as the start of message 1 without a check.
 
 The initiator asks from 0 at a first contact, and from the head it holds
 otherwise. After each answer it checks `length` before it reads the rest
-(it must be 5121 + 5462 x n with n from 1 to 8), opens the answer, and
+(it must be 5121 + 7446 x n with n from 1 to 8), opens the answer, and
 takes the page (section 17.2). While the page's count is above what it
 holds it asks again from its head (one event of overlap, so that the next
 page is checked against what it holds), or from where section 17.2 asks.
@@ -3128,7 +3177,7 @@ its start, as every stream that is not yet authenticated does; the fetch
 has no budget of its own (`RESOURCE_LIMITS.md` section 14.3). The
 responder answers at most 8 requests on one stream: the limit of a
 connection before admission, 64 events, in pages of 8. The amplification
-is an answer of at most 48821 bytes, its length included, for a request of
+is an answer of at most 64693 bytes, its length included, for a request of
 56, inside Tor, towards card holders only. The fetch on a stream must end
 within `FETCH_TIMEOUT` of the stream's start; `HANDSHAKE_TIMEOUT` then
 runs from the end of the last answer (section 4.5), so a stream holds its
@@ -3136,16 +3185,17 @@ slot for at most the sum of the two before the initiator is authenticated.
 
 ## 19. Recovery kit
 
-The recovery kit holds the secret from which the next authority keys of
-the identity are derived. It is made with each key state, shown to the
-user once as a QR code and as typed text, and kept offline. The device
-holds the secret only from the making of a kit until the user confirms
-it, and never in a backup (`IDENTITY_LIFECYCLE.md` section 5).
+The recovery kit holds the secret from which the rotation keys of a key
+state are derived: the keys that sign the one event that leaves that state
+(section 16.1), and nothing else. It is made with each key state, shown to
+the user once as a QR code and as typed text, and kept offline. The device
+holds the secret only from the making of a kit until the user confirms it,
+and never in a backup (`IDENTITY_LIFECYCLE.md` section 5).
 
-### 19.1 The next authority keys
+### 19.1 The rotation keys
 
 The secret is 32 bytes from the operating system's random source. The
-next authority keys are derived from it with HKDF-SHA256 (RFC 5869), the
+rotation keys are derived from it with HKDF-SHA256 (RFC 5869), the
 label as salt and one 32-byte output per component:
 
     PRK     = HMAC-SHA256(key = "MONOLITH-V1-KIT-SEED", secret)
@@ -3185,11 +3235,13 @@ identity.
 
 ### 19.3 Use
 
-A kit is used only to rotate (section 16.4) and only if the commitment to
-its authority keys is the commitment of the head of the log the device
-holds; a QR form must also name the head's sequence number and digest.
-After the rotation the kit's keys are the current authority keys, and the
-sheet that holds it must be destroyed: it is no longer a kit.
+A kit is used only to rotate or to abandon (section 16.4), and only if
+the commitment to its rotation keys is the commitment of the head of the
+log the device holds; a QR form must also name the head's sequence number
+and digest. The event reveals the kit's rotation keys, which sign nothing
+more: they never become authority keys and never sign a credential. The
+sheet must still be destroyed, since whoever copies it can sign a second
+event at the state it made (section 16.5); it is no longer a kit.
 
 Recovery from a backup. A device restored from a backup does not know
 whether the identity rotated after the backup. It obtains the events it
@@ -3213,7 +3265,7 @@ are still not sufficient, for the reason above.
 3. No contact it reached showed a second history of the identity
    (section 17.2). If one did, it rotates nothing and the user is shown
    both events.
-4. The commitment of its head is the commitment to the kit's authority
+4. The commitment of its head is the commitment to the kit's rotation
    keys, and a QR form names that head's sequence number and digest. A
    kit whose keys have the commitment of an event below the head is a
    used kit and is refused. A kit that matches no event it holds was
@@ -3398,11 +3450,14 @@ P12. Closed. Recovery without any backup. A device that holds the
     without any backup, and message 3 is not changed to introduce it.
 
 P13. `HANDSHAKE_TIMEOUT` for a log of many pages. The value of 30 s was
-    set for the classical handshake. A connection with the initiator's
-    log of 8 events is about 59 KB, which takes about 6 s at the
-    throughput floor of `RESOURCE_LIMITS.md`; one of 64 events is about
-    367 KB, which takes about 37 s there, so an identity with that many
-    events on a slow circuit fails at every attempt. The choices: keep 30
+    set for the classical handshake. With events of 7446 bytes, a
+    connection with the initiator's log of 8 events is about 75 KB, which
+    takes about 7.5 s at the throughput floor of `RESOURCE_LIMITS.md`;
+    one of 64 events is about 498 KB, which takes about 50 s there, and
+    the longest log that fits 30 s at the floor has 37 events, so an
+    identity with more events on a slow circuit fails at every attempt.
+    A full fetch, 8 answers of up to 64693 bytes, takes about 52 s at the
+    floor against a `FETCH_TIMEOUT` of 30 s. The choices: keep 30
     s, let the deadline grow with the number of pages the first page
     announces, or restart it per page; a longer deadline lets a flood
     hold the handshake slots longer, and `SESSION_CLOSE_GRACE` counts on a
@@ -3412,51 +3467,34 @@ P13. `HANDSHAKE_TIMEOUT` for a log of many pages. The value of 30 s was
     that grows with the volume of the log, under an absolute limit.
 
 P14. Storage of logs. Every contact holds the events of its identity
-    (section 16.3), 5494 bytes each with its digest, and a queued request
+    (section 16.3), 7478 bytes each with its digest, and a queued request
     holds the requester's log, up to 64 events. Nothing bounds the events
     of an identity (PQ-13), and an identity can make events offline at
     the cost of one signature each. Where logs are kept, whether a
     queued request keeps the whole log, and the limits of the vault
     (`MAX_VAULT_FILE_LEN`, which 1000 contacts of one event already
-    bring to about 12.7 MB of 16 MiB) are decided with the storage of
+    bring to about 14.6 MB of 16 MiB, 87 %; 1145 such contacts fit, and
+    758 with two events each) are decided with the storage of
     Stage 3 (`RESOURCE_LIMITS.md` sections 14.3 and 14.4). The owner
     assigned it to Stage 3 on 2026-12-07 and is weighing a dedicated
     encrypted store with explicit quotas.
 
-P15. A second event at a published state (section 16.5). Rotations are
-    signed only by the keys they introduce, so the holder of a state's
-    authority keys can sign a second event at that state: the thief of a
-    device at the head, of an old backup or of a used kit sheet at the
-    state of its time, or anyone once both signature families are broken.
-    Contacts at or past that state mark the conflict; contacts behind
-    it, and new contacts with an older card, may follow the second
-    history. Options:
-    (a) accept it and keep it documented, as this version does;
-    (b) sign each rotation also with the authority keys of the state
-    before it, so that a second event at state j needs the keys of states
-    j - 1 and j together, and devices erase the keys of a state once they
-    rotate from it. A theft of the current keys alone, of one backup, or
-    of the kit alone would then no longer be enough, neither for a second
-    event nor for a rotation. The costs: 3373 bytes more an event (8835
-    instead of 5462), a new event format, new vectors and new lab tests;
-    a rotation needs the current keys as well as the kit, so a recovery
-    needs a backup made after the last rotation, and an older backup no
-    longer recovers the identity (section 19.3, P12); and nothing changes
-    when both signature families are broken. KERI has the same exposure
-    and answers it with witnesses and a first-seen policy, which Monolith
-    does not have;
-    (c) keep authority keys and rotation keys apart for good: authority
-    keys from the random source sign the credentials and the inception
-    only, and rotation keys derived from the kit sign only the event to
-    the next state, which reveals them, states new authority keys and
-    commits to the next kit. Stolen authority keys, current or past, then
-    sign no event, and a used kit signs no credential; a copy of a used
-    kit still makes a second history at the state it made, and a backup
-    of any age still recovers the identity. The costs: 7446 bytes an
-    event (1984 more), an EndpointUpdate of at most 7 events, since 8 do
-    not fit a frame, a new event format and new vectors.
-    The owner accepted neither (a) nor (b) on 2026-12-07 and asked for
-    (c). ADR 0019 is the last revision: the lab's checks, the
-    counterexamples that remain, the exact costs and the comparison of
-    the three; it proposes (c). For the owner's decision; nothing is
-    changed until then.
+P15. Closed. A second event at a published state (section 16.5). In the
+    first text of this version a rotation was signed only by the keys it
+    introduced, which the kit derived and which then signed credentials,
+    so the holder of a state's authority keys could sign a second event
+    at that state. The options were (a) to keep it, (b) to sign each
+    rotation also with the authority keys of the state before, and (c) to
+    keep authority keys and rotation keys apart for good. Decided by the
+    owner on 2026-12-07: (c), as sections 16.1, 16.2 and 16.4 specify,
+    with the inception signed by its authority keys as the one
+    exception, the checks of the keys kept apart, no proof of possession
+    of new authority keys, `MAX_PAGE_EVENTS` 8 and `MAX_UPDATE_EVENTS` 7
+    (ADR 0019). The owner accepted the counterexamples that remain, R1 to
+    R6 of ADR 0019: a copy of a used kit sheet still makes a second
+    history at the state it made; a copy of the current kit, or a device
+    taken before its kit is confirmed, takes the identity over; stolen
+    authority keys sign credentials under their state until the owner
+    rotates; with both signature families broken, second histories and
+    credentials at published states, but no extension past the head;
+    and first seen stays local.
