@@ -407,7 +407,10 @@ checked only with the initiator's log, which follows message 4 (section
   nothing more before message 4 is complete. The pages of section 4.7
   are frames, read under the rules of section 5.
 - The handshake, with the initiator's pages, must complete within
-  `HANDSHAKE_TIMEOUT`.
+  `HANDSHAKE_TIMEOUT`, counted from the end of the last fetch answer on
+  the stream, or from the start of the stream when there was none
+  (section 18.5). The value for a log of many pages is open (section 21,
+  P13).
 - Any failure ends the handshake by closing the stream. Nothing is sent:
   Noise has no error messages and Monolith adds none. Every failure looks
   the same to the peer, whichever check failed. The one exception is
@@ -2747,10 +2750,15 @@ Where a side asks for a page depends on the path:
 - A side takes at most 64 events from one connection
   (`MAX_EVENTS_PER_CONNECTION`), repeated events included: about 350 KB,
   and 57 new events when it starts from nothing with one event of
-  overlap per request. Beyond that it takes no more pages on that
-  connection: a fetching initiator ends the stream, a side in a session
-  sends no more LogRequest, and a responder reads at most 8 pages after
-  message 4.
+  overlap per request. One count covers every page the side takes on the
+  connection: fetch answers, the initiator's pages after message 4, the
+  pages of section 4.8, EndpointUpdate and LogPage. Beyond it the side
+  takes no more pages on that connection: a fetching initiator ends the
+  stream, a responder reads at most 8 pages after message 4, a side in a
+  session sends no more LogRequest, and a side that receives an
+  EndpointUpdate whose page would take its count above 64 does not take
+  it and ends the session with Close. The next connection starts a new
+  count.
 - Progress of a fetch is kept: what an initiator verified stays with the
   contact its user is adding, durably (S31), and the next connection goes
   on from it. A responder keeps nothing of an initiator it has not
@@ -2835,13 +2843,16 @@ the stream, keeps its progress, and goes on at the next connection.
 
 ### 18.5 Rate limits
 
-The responder counts fetch answers with the budget of unknown sessions
-(`RESOURCE_LIMITS.md`), and answers at most 8 requests on one stream: the
-limit of a connection, 64 events, in pages of 8. The amplification is an
-answer of at most 48821 bytes, its length included, for a request of 56,
-inside Tor, towards card holders only. The fetch on a stream must end
-within `FETCH_TIMEOUT` of the stream's start; the handshake that follows
-has its own `HANDSHAKE_TIMEOUT` (section 4.5).
+A stream that fetches holds one of the `MAX_INBOUND_HANDSHAKES` slots
+from its start, as every stream that is not yet authenticated does; the
+fetch has no budget of its own (`RESOURCE_LIMITS.md` section 14.3). The
+responder answers at most 8 requests on one stream: the limit of a
+connection, 64 events, in pages of 8. The amplification is an answer of
+at most 48821 bytes, its length included, for a request of 56, inside
+Tor, towards card holders only. The fetch on a stream must end within
+`FETCH_TIMEOUT` of the stream's start; `HANDSHAKE_TIMEOUT` then runs
+from the end of the last answer (section 4.5), so a stream holds its slot
+for at most the sum of the two before the initiator is authenticated.
 
 ## 19. Recovery kit
 
@@ -3065,3 +3076,25 @@ P12. Recovery without any backup. A device that holds the recovery kit and
     event the kit names, which a contact would accept as the proof of a
     kit for a state it holds; it changes what message 3 may carry and is
     not taken without the owner's decision.
+
+P13. `HANDSHAKE_TIMEOUT` for a log of many pages. The value of 30 s was
+    set for the classical handshake. A connection with the initiator's
+    log of 8 events is about 59 KB, which takes about 6 s at the
+    throughput floor of `RESOURCE_LIMITS.md`; one of 64 events is about
+    367 KB, which takes about 37 s there, so an identity with that many
+    events on a slow circuit fails at every attempt. The choices: keep 30
+    s, let the deadline grow with the number of pages the first page
+    announces, or restart it per page; a longer deadline lets a flood
+    hold the handshake slots longer, and `SESSION_CLOSE_GRACE` counts on a
+    handshake of at most 30 s (`RESOURCE_LIMITS.md` section 14.2). Set at
+    Stage 3 and measured across the private Tor network at Stage 5.
+
+P14. Storage of logs. Every contact holds the events of its identity
+    (section 16.3), 5494 bytes each with its digest, and a queued request
+    holds the requester's log, up to 64 events. Nothing bounds the events
+    of an identity (PQ-13), and an identity can make events offline at
+    the cost of one signature each. Where logs are kept, whether a
+    queued request keeps the whole log, and the limits of the vault
+    (`MAX_VAULT_FILE_LEN`, which 1000 contacts of one event already
+    bring to about 12.7 MB of 16 MiB) are decided with the storage of
+    Stage 3 (`RESOURCE_LIMITS.md` sections 14.3 and 14.4).
