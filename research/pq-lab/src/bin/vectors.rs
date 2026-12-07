@@ -18,7 +18,7 @@
 use pq_lab::card::text_form;
 use pq_lab::hybrid::{
     Authority, AuthorityPublic, Card, Credential, EventKind, KeyEvent, LogPage, RecoveryKit,
-    answer_fetch_with, composite_message, fetch_request_with, transport_commitment,
+    answer_fetch_with, composite_message, fetch_request_with, no_keys, transport_commitment,
 };
 use pq_lab::prims::{DhKeypair, KemAlg, KemKeypair, SigAlg, SigKeypair};
 use sha2::{Digest, Sha256};
@@ -54,22 +54,28 @@ fn line(key: &str, bytes: &[u8]) {
 const CTX_EVENT: &[u8] = b"key-event";
 const CTX_CREDENTIAL: &[u8] = b"credential";
 
+/// An event that states `keys` (None: an abandonment), reveals
+/// `rotation` (None: the inception) and commits to `next` (None: to
+/// nothing), signed by `signer`.
+#[allow(clippy::too_many_arguments)]
 fn event(
     kind: EventKind,
     identity: [u8; 32],
     sn: u64,
     prev: [u8; 32],
+    keys: Option<&AuthorityPublic>,
+    rotation: Option<&AuthorityPublic>,
+    next: Option<&AuthorityPublic>,
     signer: &Authority,
-    next: &AuthorityPublic,
-    abandon: bool,
 ) -> KeyEvent {
     let mut ev = KeyEvent {
         kind,
         identity,
         sn,
         prev,
-        keys: signer.public(),
-        next: if abandon { [0; 32] } else { next.commitment() },
+        keys: keys.cloned().unwrap_or_else(no_keys),
+        rotation: rotation.cloned().unwrap_or_else(no_keys),
+        next: next.map_or([0; 32], AuthorityPublic::commitment),
         sig: Vec::new(),
     };
     ev.sig = signer.sign_deterministic(CTX_EVENT, &ev.signed_bytes());
@@ -115,10 +121,16 @@ fn main() {
     println!();
 
     // ------------------------------------------------------------ responder
+    // The authority keys A_0 and A_1, and the rotation keys R_0 and R_1 of
+    // kits 0 and 1. The inception states A_0 and commits to R_0; the
+    // rotation reveals R_0, which signs it, states A_1 and commits to R_1;
+    // the abandonment reveals R_1, which signs it.
     let r_a0 = arr::<64>("vector responder authority 0");
+    let r_a1 = arr::<64>("vector responder authority 1");
     let r_k0 = arr::<32>("vector responder kit 0");
     let r_k1 = arr::<32>("vector responder kit 1");
     let a0 = Authority::from_private(&r_a0);
+    let a1 = Authority::from_private(&r_a1);
     let kit0_keys = RecoveryKit::new([0; 32], 0, [0; 32], r_k0).authority();
     let kit1_keys = RecoveryKit::new([0; 32], 0, [0; 32], r_k1).authority();
 
@@ -127,9 +139,10 @@ fn main() {
         [0; 32],
         0,
         [0; 32],
+        Some(&a0.public()),
+        None,
+        Some(&kit0_keys.public()),
         &a0,
-        &kit0_keys.public(),
-        false,
     );
     let r_id = r_inception.digest();
     let r_rotation = event(
@@ -137,22 +150,24 @@ fn main() {
         r_id,
         1,
         r_id,
+        Some(&a1.public()),
+        Some(&kit0_keys.public()),
+        Some(&kit1_keys.public()),
         &kit0_keys,
-        &kit1_keys.public(),
-        false,
     );
     let r_abandonment = event(
         EventKind::Rotation,
         r_id,
         2,
         r_rotation.digest(),
+        None,
+        Some(&kit1_keys.public()),
+        None,
         &kit1_keys,
-        &kit1_keys.public(),
-        true,
     );
     let r = Party {
         log: vec![r_inception.clone(), r_rotation.clone()],
-        credential: credential(r_id, r_rotation.digest(), 1, "responder", &kit0_keys),
+        credential: credential(r_id, r_rotation.digest(), 1, "responder", &a1),
     };
     let r_capability = arr::<16>("vector responder capability");
     let r_card = Card::of(&r.credential, None);
@@ -163,6 +178,8 @@ fn main() {
     println!("[responder]");
     line("authority0_private", &r_a0);
     line("authority0_public", &a0.public().encode());
+    line("authority1_private", &r_a1);
+    line("authority1_public", &a1.public().encode());
     line("kit0_secret", &r_k0);
     line("kit0_public", &kit0_keys.public().encode());
     line("kit1_secret", &r_k1);
@@ -175,6 +192,7 @@ fn main() {
     line("inception", &r_inception.encode());
     line("identity", &r_id);
     line("next_commitment0", &kit0_keys.public().commitment());
+    line("rotation_signed", &r_rotation.signed_bytes());
     line("rotation", &r_rotation.encode());
     line("rotation_digest", &r_rotation.digest());
     line("abandonment", &r_abandonment.encode());
@@ -210,9 +228,10 @@ fn main() {
         [0; 32],
         0,
         [0; 32],
+        Some(&ia0.public()),
+        None,
+        Some(&ikit0_keys.public()),
         &ia0,
-        &ikit0_keys.public(),
-        false,
     );
     let i_id = i_inception.digest();
     let i = Party {

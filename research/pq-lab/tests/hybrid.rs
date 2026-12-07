@@ -71,7 +71,7 @@ fn a_log_verifies_from_its_inception_and_the_identity_is_its_digest() {
         assert_eq!(KeyEvent::decode(&ev.encode()).unwrap(), *ev);
         assert_eq!(ev.encode().len(), EVENT_LEN);
     }
-    assert_eq!(EVENT_LEN, 5462);
+    assert_eq!(EVENT_LEN, 7446);
 }
 
 #[test]
@@ -84,7 +84,7 @@ fn a_thief_of_the_current_keys_cannot_rotate() {
     assert_eq!(
         verify_log(&log),
         Err(HybridError::Chain),
-        "the current keys are not the committed next keys"
+        "the current authority keys are not the committed rotation keys"
     );
     // Nor to fresh keys that sign for themselves.
     let mut log = ctl.log.clone();
@@ -93,27 +93,37 @@ fn a_thief_of_the_current_keys_cannot_rotate() {
 }
 
 #[test]
-fn the_keys_of_a_published_state_can_sign_a_second_event_at_that_state() {
-    // State 1 was made by a rotation that its own keys signed. A thief of
-    // those keys, the current keys, cannot go past the head, but it can
-    // sign another event at sequence number 1, committing to keys of its
-    // own: a second history that needs no kit.
+fn the_authority_keys_of_a_state_sign_no_event_but_a_used_kit_signs_a_second_one() {
+    // State 1 was made by a rotation that the rotation keys of kit 0
+    // signed. A thief of the authority keys of state 1, the current keys,
+    // signs no event: neither a second event at 1 nor one past the head.
     let state0 = Controller::incept();
     let mut ctl = state0.clone();
-    rotate(&mut ctl);
+    let used = keep_kit(&mut ctl);
+    ctl.rotate(&used).unwrap();
     let theirs = Authority::generate();
     let then = Authority::generate();
+    for at in [&state0, &ctl] {
+        let mut log = at.log.clone();
+        log.push(at.rotation_event(ctl.current(), Some(&then)));
+        assert_eq!(verify_log(&log), Err(HybridError::Chain));
+    }
+    // A copy of the used sheet still signs a second event at state 1, with
+    // authority keys of its own, and goes on from it (ADR 0019, R1).
     let mut fork = state0.log.clone();
-    fork.push(state0.rotation_event(ctl.current(), Some(&theirs)));
-    // The forged event is a valid log by itself, and the thief goes on
-    // from it with its own keys.
+    fork.push(state0.transition(
+        &used.authority(),
+        Some(&theirs.public()),
+        Some(&then.public()),
+    ));
     let s1 = verify_log(&fork).unwrap();
     let mut next = fork[1].clone();
     next.sn = 2;
     next.prev = s1.head;
-    next.keys = theirs.public();
-    next.next = then.public().commitment();
-    next.sig = theirs.sign(b"key-event", &next.signed_bytes());
+    next.keys = Authority::generate().public();
+    next.rotation = then.public();
+    next.next = Authority::generate().public().commitment();
+    next.sign_with(&then);
     fork.push(next);
     assert!(verify_log(&fork).is_ok());
     // A contact that holds the genuine event 1 marks the conflict.
@@ -129,6 +139,16 @@ fn the_keys_of_a_published_state_can_sign_a_second_event_at_that_state() {
     let card = Card::of(&Credential::issue(&ctl, &t, 1, endpoint()), None);
     let forked = follow_all(&fork);
     assert!(!forked.contains(&card.state));
+    // The used sheet signs no credential of the genuine state 1.
+    let forged = Credential::sign_by(
+        ctl.identity(),
+        ctl.state().head,
+        &used.authority(),
+        &t,
+        2,
+        card.endpoint,
+    );
+    assert!(follow_all(&ctl.log).verify_against(&card, &forged).is_err());
 }
 
 #[test]
@@ -157,7 +177,7 @@ fn nothing_follows_an_abandonment_and_its_credential_is_refused() {
     );
     ctl.abandon(&kit).unwrap();
     assert!(ctl.state().abandoned());
-    assert!(!ctl.holds_next_keys() && ctl.kit().is_none());
+    assert!(!ctl.holds_rotation_keys() && ctl.kit().is_none());
     let c = Credential::issue(&ctl, &TransportPair::generate(), 2, card.endpoint);
     let known = first(&ctl.log);
     assert_eq!(known.verify_against(&card, &c), Err(HybridError::Abandoned));
@@ -296,18 +316,19 @@ fn the_kit_gives_the_committed_keys_and_its_forms_catch_typing_errors() {
 }
 
 #[test]
-fn the_device_erases_the_next_keys_once_the_kit_is_confirmed() {
+fn the_device_erases_the_rotation_keys_once_the_kit_is_confirmed() {
     let mut ctl = Controller::incept();
-    assert!(ctl.holds_next_keys());
+    assert!(ctl.holds_rotation_keys());
     let kit = ctl.kit().unwrap().clone();
     let other = Controller::incept().kit().unwrap().clone();
     assert_eq!(ctl.confirm_kit(&other), Err(HybridError::Kit));
-    assert!(ctl.holds_next_keys());
+    assert!(ctl.holds_rotation_keys());
     ctl.confirm_kit(&kit).unwrap();
-    assert!(!ctl.holds_next_keys() && ctl.kit().is_none());
-    // A backup holds the log and the current keys, never the next keys.
+    assert!(!ctl.holds_rotation_keys() && ctl.kit().is_none());
+    // A backup holds the log and the current authority keys, never
+    // rotation keys.
     let restored = Controller::restore(&ctl.backup());
-    assert!(!restored.holds_next_keys());
+    assert!(!restored.holds_rotation_keys());
     assert_eq!(restored.state(), ctl.state());
     // Rotating takes the sheet; another identity's sheet does nothing.
     assert_eq!(ctl.rotate(&other), Err(HybridError::Kit));
@@ -315,11 +336,21 @@ fn the_device_erases_the_next_keys_once_the_kit_is_confirmed() {
 }
 
 #[test]
-fn a_rotation_consumes_the_kit_and_its_sheet_then_holds_the_current_keys() {
+fn a_rotation_reveals_the_kit_and_never_makes_its_keys_authority_keys() {
     let mut ctl = Controller::incept();
     let old = keep_kit(&mut ctl);
+    let before = ctl.current().public();
     ctl.rotate(&old).unwrap();
-    assert_eq!(old.authority().public(), ctl.current().public());
+    // The event reveals the kit's rotation keys; the new authority keys
+    // come from the random source and share nothing with them or with the
+    // keys of the state left.
+    assert_eq!(ctl.log[1].rotation, old.authority().public());
+    assert_eq!(ctl.log[1].keys, ctl.current().public());
+    assert!(!shares_component(
+        &ctl.current().public(),
+        &old.authority().public()
+    ));
+    assert!(!shares_component(&ctl.current().public(), &before));
     assert_eq!(
         ctl.rotate(&old),
         Err(HybridError::Kit),
@@ -335,7 +366,7 @@ fn a_rotation_consumes_the_kit_and_its_sheet_then_holds_the_current_keys() {
 fn without_a_kit_the_identity_cannot_rotate_recover_or_be_abandoned() {
     let mut ctl = Controller::incept();
     ctl.skip_kit();
-    assert!(!ctl.holds_next_keys());
+    assert!(!ctl.holds_rotation_keys());
     // Nothing the device or anyone else holds gives the committed keys.
     let any = Controller::incept().kit().unwrap().clone();
     assert_eq!(ctl.rotate(&any), Err(HybridError::Kit));
@@ -353,12 +384,12 @@ fn a_stolen_device_is_recovered_from_the_kit_and_the_thief_is_left_behind() {
     let card = Card::of(&Credential::issue(&owner, &t, 1, endpoint()), None);
     // The thief takes the device: the log and the current keys.
     let thief = Controller::restore(&owner.backup());
-    assert!(!thief.holds_next_keys());
+    assert!(!thief.holds_rotation_keys());
     // The owner, on a new device, has the kit and the log a contact holds.
     let contact_view = follow_all(&owner.log).log().to_vec();
-    let recovered = Controller::recover(contact_view, &kit).unwrap();
+    let recovered = Controller::recover(&owner.backup(), contact_view, &kit).unwrap();
     assert_eq!(recovered.state().sn, 2);
-    assert!(recovered.holds_next_keys(), "a new kit to print");
+    assert!(recovered.holds_rotation_keys(), "a new kit to print");
     // A contact that follows the new log refuses what the thief signs with
     // the old current keys.
     let mut known = first(&owner.log);
@@ -379,7 +410,7 @@ fn a_stolen_device_is_recovered_from_the_kit_and_the_thief_is_left_behind() {
     assert_eq!(verify_log(&log), Err(HybridError::Chain));
     // A kit older than the log's head recovers nothing.
     assert_eq!(
-        Controller::recover(recovered.log.clone(), &kit).err(),
+        Controller::recover(&owner.backup(), recovered.log.clone(), &kit).err(),
         Some(HybridError::Kit)
     );
 }
@@ -556,7 +587,7 @@ fn a_page_of_another_identity_or_a_forged_event_is_refused() {
 
 #[test]
 fn a_device_restored_from_an_old_backup_must_not_rotate_with_a_used_kit() {
-    // The backup at state 0 holds no next keys. The live device rotates
+    // The backup at state 0 holds no rotation keys. The live device rotates
     // with the kit; the device is lost and the old backup restored.
     let mut live = Controller::incept();
     let kit = keep_kit(&mut live);
@@ -577,7 +608,10 @@ fn a_device_restored_from_an_old_backup_must_not_rotate_with_a_used_kit() {
     // it is behind, and that the used kit no longer matches the head.
     let own = contact.log().to_vec();
     assert!(own.len() > backup.log.len());
-    assert_eq!(Controller::recover(own, &kit).err(), Some(HybridError::Kit));
+    assert_eq!(
+        Controller::recover(&backup, own, &kit).err(),
+        Some(HybridError::Kit)
+    );
 }
 
 // ------------------------------------------------------------ pages and limits

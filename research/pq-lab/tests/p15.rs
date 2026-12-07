@@ -1,16 +1,18 @@
-//! P15: a second event at a published state. The protocol's log (A, rotations
-//! signed only by the keys they introduce, `src/hybrid.rs`) against P15-C
-//! (authority keys and rotation keys apart, `src/separated.rs`), with the
-//! same page, follow and fetch code. Each test is one point of the review
-//! of 2026-12-07 (`docs/adr/0019-p15-separate-rotation-keys.md`).
+//! P15: a second event at a published state. Option C, which the owner
+//! adopted on 2026-12-07 (authority keys and rotation keys apart, the
+//! protocol's log of `src/hybrid.rs`), against option A, the log as Stage 1
+//! first specified it (`src/option_a.rs`), with the same page, follow and
+//! fetch code. Each test is one point of the owner's review
+//! (`docs/adr/0019-p15-separate-rotation-keys.md`).
 
 use pq_lab::hybrid::{
-    self as a, Accept, Authority, AuthorityPublic, Card, Fetched, Follow, HybridError, Known,
-    LogEvent, LogPage, MAX_EVENTS_PER_CONNECTION, MAX_PAGE_EVENTS, RecoveryKit, Step,
-    TransportPair, answer_fetch, composite_verify, fetch_of, page_len,
+    self as c, Accept, Authority, AuthorityPublic, Card, Credential, Fetched, Follow, HybridError,
+    KeyEvent as Event, Known, LogEvent, LogPage, MAX_EVENTS_PER_CONNECTION, MAX_MESSAGE_BODY_LEN,
+    MAX_PAGE_EVENTS, MAX_UPDATE_EVENTS, RecoveryKit, Step, TransportPair, answer_fetch,
+    composite_verify, fetch_of, page_len,
 };
+use pq_lab::option_a as a;
 use pq_lab::oracle::{self, Family};
-use pq_lab::separated::{self as c, Event, MAX_MESSAGE_BODY_LEN, MAX_UPDATE_EVENTS};
 
 fn endpoint() -> [u8; 32] {
     pq_lab::prims::random()
@@ -208,7 +210,7 @@ fn p2_a_used_kit_signs_no_credential_of_the_state_it_made() {
     // Under the state the kit made, and under the state before it.
     let id = owner.identity();
     for state in [owner.state().head, states[0].state().head] {
-        let forged = c::sign_credential(id, state, &used, &t, 2, card.endpoint);
+        let forged = Credential::sign_by(id, state, &used, &t, 2, card.endpoint);
         assert!(contact.verify_against(&card, &forged).is_err());
         let keys = if state == owner.state().head {
             owner.current().public()
@@ -229,9 +231,9 @@ fn p2_a_used_kit_signs_no_credential_of_the_state_it_made() {
     let a_kit = &a_kits[0];
     let a_owner = &a_states[1];
     assert_eq!(a_kit.authority().public(), a_owner.current().public());
-    let a_genuine = a::Credential::issue(a_owner, &t, 1, endpoint());
+    let a_genuine = a_owner.credential(&t, 1, endpoint());
     let a_card = Card::of(&a_genuine, None);
-    let a_forged = c::sign_credential(
+    let a_forged = Credential::sign_by(
         a_owner.identity(),
         a_owner.state().head,
         &a_kit.authority(),
@@ -352,7 +354,7 @@ fn p4_both_signature_families_broken_fork_published_states_but_cannot_open_the_h
         }
         // Credentials under the head (F is lost).
         let a3 = break_keys(&owner.state().keys).unwrap();
-        let forged = c::sign_credential(
+        let forged = Credential::sign_by(
             owner.identity(),
             owner.state().head,
             &a3,
@@ -564,7 +566,7 @@ fn p6_the_fetch_and_the_budgets_take_the_new_events_as_the_old() {
     };
     assert_eq!((known.state.count(), used), (70, cred.clone()));
     assert_eq!(known.state, *ctl.state());
-    let pages = a::initiator_pages(&ctl.log);
+    let pages = c::initiator_pages(&ctl.log);
     assert_eq!(
         pages.iter().map(|p| p.events.len()).sum::<usize>(),
         MAX_EVENTS_PER_CONNECTION
@@ -648,7 +650,7 @@ fn p7_a_rotation_needs_no_proof_of_possession_of_its_authority_keys() {
     let t = TransportPair::generate();
     let theirs = victim.credential(&t, 1, endpoint());
     let card = Card::of(
-        &c::sign_credential(
+        &Credential::sign_by(
             state.identity,
             state.head,
             &Authority::generate(),
@@ -743,7 +745,7 @@ fn connection(k: usize, event_len: usize) -> usize {
 
 #[test]
 fn the_costs_of_p15_c_in_bytes() {
-    let credential = a::CREDENTIAL_LEN;
+    let credential = c::CREDENTIAL_LEN;
     assert_eq!(credential, 5079);
     for (event, page8, answer8, update8, update_max, frame8, conn64, stored) in [
         // A, the protocol: everything as specified.
@@ -770,7 +772,7 @@ fn the_costs_of_p15_c_in_bytes() {
     assert_eq!(frame(update.len()), 57360);
     // B, rotations signed also by the previous keys: 3373 bytes more, and a
     // page of 8 no longer fits a frame at all.
-    let b_event = a::EVENT_LEN + a::COMPOSITE_SIG_LEN;
+    let b_event = a::EVENT_LEN + c::COMPOSITE_SIG_LEN;
     assert_eq!(b_event, 8835);
     assert!(10 + 8 * b_event > MAX_MESSAGE_BODY_LEN);
     assert!(credential + 10 + 6 * b_event <= MAX_MESSAGE_BODY_LEN);

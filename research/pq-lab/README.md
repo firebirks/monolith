@@ -46,13 +46,18 @@ replaced by an oracle that gives out secrets.
   and card forgery; the constructions and scenarios of the study.
 - `src/hybrid.rs`: the model of Monolith Protocol v1: its labels, the
   composite signature `id-MLDSA65-Ed25519-SHA512` of RFC 10073, the key
-  event log with pre-rotation, the recovery kit, what a contact keeps,
+  event log with authority keys apart from the rotation keys of the
+  recovery kit (ADR 0019), the recovery kit, what a contact keeps,
   log pages and how a contact follows them, the credential, the compact
   card, the fetch exchange, the payload of message 3 and the pages the
   initiator sends after message 4; `tests/hybrid.rs` and
   `tests/hybrid_transcript.rs` test its rules and the handshake's
   negative cases, `tests/composite.rs` checks the composite against the
   RFC's test vector.
+- `src/option_a.rs`: the log as Stage 1 first specified it, rotations
+  signed only by the keys they introduce, which P15 replaced;
+  `tests/p15.rs` runs it beside the protocol's log to show what option C
+  changes, point by point.
 - `src/bin/matrix.rs`: the compromise matrix.
 - `src/bin/bench.rs`: primitive costs, handshake sizes, CPU time and heap,
   card sizes and QR versions (the research).

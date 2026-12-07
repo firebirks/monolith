@@ -157,12 +157,18 @@ fn the_inputs_are_the_streams_of_their_labels() {
 fn the_composite_keys_and_signatures_reproduce() {
     let r = V::of(PROTOCOL, "responder");
     let a0 = Authority::from_private(&r.a("authority0_private"));
+    let a1 = Authority::from_private(&r.a("authority1_private"));
     let k0 = kit_keys(r.a("kit0_secret"));
     let k1 = kit_keys(r.a("kit1_secret"));
     assert_eq!(a0.public().encode(), r.b("authority0_public"));
+    assert_eq!(a1.public().encode(), r.b("authority1_public"));
     assert_eq!(k0.public().encode(), r.b("kit0_public"));
     assert_eq!(k1.public().encode(), r.b("kit1_public"));
-    for (key, keys) in [("authority0_public", &a0), ("kit0_public", &k0)] {
+    for (key, keys) in [
+        ("authority0_public", &a0),
+        ("authority1_public", &a1),
+        ("kit0_public", &k0),
+    ] {
         assert_eq!(AuthorityPublic::decode(&r.b(key)).unwrap(), keys.public());
     }
 
@@ -225,17 +231,31 @@ fn the_events_form_a_valid_log_that_the_kits_rotate_and_abandon() {
     assert_eq!(inception.digest().to_vec(), r.b("identity"));
     assert_eq!(inception.next, k0.public().commitment());
     assert_eq!(inception.next.to_vec(), r.b("next_commitment0"));
+    assert!(inception.rotation.is_none());
+    // The rotation reveals the rotation keys of kit 0, which sign it,
+    // states the authority keys A_1 and commits to kit 1.
+    let a1 = Authority::from_private(&r.a("authority1_private"));
     let s1 = s0.apply(&rotation).unwrap();
     assert_eq!(s1.head.to_vec(), r.b("rotation_digest"));
-    assert_eq!(rotation.keys, k0.public());
+    assert_eq!(rotation.signed_bytes(), r.b("rotation_signed"));
+    assert_eq!(rotation.rotation, k0.public());
+    assert_eq!(rotation.keys, a1.public());
+    assert_eq!(s1.keys, a1.public());
     assert_eq!(rotation.next, k1.public().commitment());
     assert_eq!(
         k0.sign_deterministic(b"key-event", &rotation.signed_bytes()),
         rotation.sig
     );
+    // The abandonment reveals the rotation keys of kit 1, which sign it,
+    // and states no authority keys and no commitment.
     let s2 = s1.apply(&abandonment).unwrap();
     assert!(s2.abandoned());
-    assert_eq!(abandonment.keys, k1.public());
+    assert_eq!(abandonment.rotation, k1.public());
+    assert!(abandonment.keys.is_none());
+    assert_eq!(
+        k1.sign_deterministic(b"key-event", &abandonment.signed_bytes()),
+        abandonment.sig
+    );
     assert_eq!(
         verify_log(&[inception.clone(), rotation.clone()]).unwrap(),
         s1
@@ -248,6 +268,7 @@ fn the_events_form_a_valid_log_that_the_kits_rotate_and_abandon() {
     let ia = Authority::from_private(&i.a("authority0_private"));
     let i_inception = event(&i, "inception");
     assert_eq!(i_inception.keys, ia.public());
+    assert!(i_inception.rotation.is_none());
     assert_eq!(
         i_inception.next,
         kit_keys(i.a("kit0_secret")).public().commitment()
@@ -261,7 +282,7 @@ fn the_events_form_a_valid_log_that_the_kits_rotate_and_abandon() {
 #[test]
 fn the_credentials_and_cards_verify_with_their_logs() {
     for (name, signer_key, state_key, epoch) in [
-        ("responder", "kit0", "rotation_digest", 1),
+        ("responder", "authority1", "rotation_digest", 1),
         ("initiator", "authority0", "identity", 1),
     ] {
         let v = V::of(PROTOCOL, name);
@@ -284,15 +305,20 @@ fn the_credentials_and_cards_verify_with_their_logs() {
             c.endpoint.to_vec(),
             SigKeypair::from_seed(SigAlg::Ed25519, v.a("onion_seed")).public
         );
-        let signer = if signer_key == "kit0" {
-            kit_keys(v.a("kit0_secret"))
-        } else {
-            Authority::from_private(&v.a("authority0_private"))
-        };
+        // Credentials are signed by the authority keys of their state,
+        // never by the rotation keys of a kit.
+        let signer = Authority::from_private(&v.a(&format!("{signer_key}_private")));
         assert_eq!(
             signer.sign_deterministic(b"credential", &c.signed_bytes()),
             c.sig
         );
+        let kit0 = kit_keys(v.a("kit0_secret")).public();
+        assert!(!composite_verify(
+            &kit0,
+            b"credential",
+            &c.signed_bytes(),
+            &c.sig
+        ));
         if name == "responder" {
             assert_eq!(c.signed_bytes(), v.b("credential_signed"));
             assert_eq!(
@@ -366,7 +392,7 @@ fn the_pages_hold_the_logs() {
     let log = vec![event(&r, "inception"), event(&r, "rotation")];
     for (key, from, n) in [("page0", 0, 2), ("page1", 1, 1)] {
         let bytes = r.b(key);
-        assert_eq!(bytes.len(), 10 + 5462 * n);
+        assert_eq!(bytes.len(), 10 + 7446 * n);
         let page = LogPage::decode(&bytes).unwrap();
         assert_eq!(page.count, 2);
         assert_eq!(page.from(), from);
@@ -391,7 +417,7 @@ fn the_fetch_request_and_answer_reproduce_and_open() {
     let answer = f.b("answer");
     let length = u32::from_be_bytes(answer[..4].try_into().unwrap()) as usize;
     assert_eq!(length, answer.len() - 4);
-    assert_eq!(length, 5121 + 5462 * 2);
+    assert_eq!(length, 5121 + 7446 * 2);
     let sealed = &answer[4..];
     assert_eq!(sealed[..16], f.b("salt"));
     assert_eq!(
@@ -513,7 +539,7 @@ fn the_handshake_of_clatter_replays_with_the_lab_engine() {
     let first_r = frame(&mut tr.send, 0x0011, b"");
     assert_eq!(first_i, h.b("first_frame_of_initiator"));
     assert_eq!(first_r, h.b("first_frame_of_responder"));
-    assert_eq!(first_i.len(), 2 + 6160);
+    assert_eq!(first_i.len(), 2 + 8208);
     assert_eq!(first_r.len(), 2 + 1040);
 
     // What the responder then does with message 3 and the page: the card
@@ -522,8 +548,10 @@ fn the_handshake_of_clatter_replays_with_the_lab_engine() {
     let (card, credential) = read_message3(&received[2]).unwrap();
     assert_eq!(credential.dh, got_dh);
     assert_eq!(credential.kem, got_kem);
-    let page = LogPage::decode(&tr.recv.decrypt_with_ad(&[], &first_i[2..]).unwrap()[4..][..5472])
-        .unwrap();
+    let page = LogPage::decode(
+        &tr.recv.decrypt_with_ad(&[], &first_i[2..]).unwrap()[4..][..10 + EVENT_LEN],
+    )
+    .unwrap();
     let known = Known::first(&page, &card.identity).unwrap();
     known.verify_against(&card, &credential).unwrap();
 }

@@ -1,6 +1,6 @@
 //! A model of Monolith Protocol v1, the protocol of `docs/PROTOCOL.md`:
 //! the composite authority keys of an identity and its key event log, the
-//! offline recovery kit that holds the next keys, the signed credential,
+//! offline recovery kit that holds the rotation keys, the signed credential,
 //! the compact card, log pages and how a contact follows a log page by
 //! page, and the fetch exchange that delivers pages and the credential to
 //! a holder of the card.
@@ -45,7 +45,7 @@ pub const LABEL_SESSION: &[u8] = b"MONOLITH-V1-SESSION";
 pub const LABEL_KEY_EVENT: &[u8] = b"MONOLITH-V1-KEY-EVENT";
 /// The digest of a key event.
 pub const LABEL_EVENT_DIGEST: &[u8] = b"MONOLITH-V1-EVENT-DIGEST";
-/// The commitment to the next authority keys.
+/// The commitment to the rotation keys of the next kit.
 pub const LABEL_NEXT_KEYS: &[u8] = b"MONOLITH-V1-NEXT-KEYS";
 /// Signed bytes of a credential start with it.
 pub const LABEL_CREDENTIAL: &[u8] = b"MONOLITH-V1-CREDENTIAL";
@@ -60,7 +60,7 @@ pub const LABEL_FETCH_SEAL: &[u8] = b"MONOLITH-V1-FETCH-SEAL";
 /// The key of one fetch answer.
 pub const LABEL_FETCH_RESPONSE: &[u8] = b"MONOLITH-V1-FETCH-RESPONSE";
 /// The HKDF salt that expands a recovery kit's secret into the seeds of
-/// the next authority keys.
+/// its rotation keys.
 pub const LABEL_KIT_SEED: &[u8] = b"MONOLITH-V1-KIT-SEED";
 /// The check bytes of a recovery kit.
 pub const LABEL_KIT_CHECK: &[u8] = b"MONOLITH-V1-KIT-CHECK";
@@ -181,6 +181,12 @@ impl AuthorityPublic {
     pub fn commitment(&self) -> [u8; 32] {
         h(LABEL_NEXT_KEYS, &[&[SUITE], &self.encode()])
     }
+
+    /// Whether these are no keys: all zero, as the authority keys of an
+    /// abandonment and the rotation keys of an inception are.
+    pub fn is_none(&self) -> bool {
+        self.pq.iter().chain(&self.ed).all(|&b| b == 0)
+    }
 }
 
 /// An authority key pair: ML-DSA-65 and Ed25519, made for the composite and
@@ -267,11 +273,14 @@ pub fn composite_verify(public: &AuthorityPublic, ctx: &[u8], msg: &[u8], sig: &
 pub enum EventKind {
     /// The first event; its digest is the identity.
     Inception = 0,
-    /// A rotation to the keys the previous event committed to.
+    /// The event that leaves a key state: a rotation, or an abandonment.
     Rotation = 1,
 }
 
-/// One key event.
+/// One key event (`docs/PROTOCOL.md` section 16.1). Two families of keys,
+/// never mixed: the authority keys of a key state sign its credentials, and
+/// in the inception the inception; the rotation keys of a kit sign the one
+/// event that leaves the state, which reveals them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyEvent {
     /// Kind.
@@ -282,16 +291,38 @@ pub struct KeyEvent {
     pub sn: u64,
     /// Digest of the previous event (all zero for the inception).
     pub prev: [u8; 32],
-    /// The authority keys from this event on.
+    /// A_i, the authority keys of the state this event makes, from the
+    /// random source. All zero in an abandonment.
     pub keys: AuthorityPublic,
-    /// Commitment to the next authority keys; all zero abandons the identity.
+    /// R_{i-1}, the rotation keys the previous event committed to,
+    /// revealed: they sign this event. All zero in the inception.
+    pub rotation: AuthorityPublic,
+    /// Commitment to the rotation keys of the next kit; all zero abandons
+    /// the identity.
     pub next: [u8; 32],
-    /// Composite signature by `keys`.
+    /// Composite signature: by `keys` in the inception, by `rotation` in
+    /// every later event.
     pub sig: Vec<u8>,
 }
 
-/// Length of an encoded key event.
-pub const EVENT_LEN: usize = 1 + 32 + 8 + 32 + COMPOSITE_PK_LEN + 32 + COMPOSITE_SIG_LEN;
+/// Length of an encoded key event: kind, identity, sequence number,
+/// previous digest, authority keys, revealed rotation keys, commitment,
+/// signature.
+pub const EVENT_LEN: usize =
+    1 + 32 + 8 + 32 + COMPOSITE_PK_LEN + COMPOSITE_PK_LEN + 32 + COMPOSITE_SIG_LEN;
+
+/// The composite key of all zero bytes: no keys.
+pub fn no_keys() -> AuthorityPublic {
+    AuthorityPublic {
+        pq: vec![0; PQ_LEN],
+        ed: vec![0; ED_LEN],
+    }
+}
+
+/// Whether two composite keys share a component.
+pub fn shares_component(a: &AuthorityPublic, b: &AuthorityPublic) -> bool {
+    a.pq == b.pq || a.ed == b.ed
+}
 
 impl KeyEvent {
     fn body(&self) -> Vec<u8> {
@@ -301,6 +332,7 @@ impl KeyEvent {
         b.extend_from_slice(&self.sn.to_be_bytes());
         b.extend_from_slice(&self.prev);
         b.extend(self.keys.encode());
+        b.extend(self.rotation.encode());
         b.extend_from_slice(&self.next);
         b
     }
@@ -349,21 +381,73 @@ impl KeyEvent {
             sn: u64::from_be_bytes(take(8).try_into().unwrap()),
             prev: take(32).try_into().unwrap(),
             keys: AuthorityPublic::decode(&take(COMPOSITE_PK_LEN))?,
+            rotation: AuthorityPublic::decode(&take(COMPOSITE_PK_LEN))?,
             next: take(32).try_into().unwrap(),
             sig: take(COMPOSITE_SIG_LEN),
         })
     }
 
+    /// Signs the event with `signer`, whoever that is.
+    pub fn sign_with(&mut self, signer: &Authority) {
+        self.sig = signer.sign(CTX_EVENT, &self.signed_bytes());
+    }
+
+    /// The keys that must sign the event: the authority keys of the
+    /// inception, the revealed rotation keys of any later event.
+    pub fn signer(&self) -> &AuthorityPublic {
+        match self.kind {
+            EventKind::Inception => &self.keys,
+            EventKind::Rotation => &self.rotation,
+        }
+    }
+
     fn signature_verifies(&self) -> bool {
-        composite_verify(&self.keys, CTX_EVENT, &self.signed_bytes(), &self.sig)
+        composite_verify(self.signer(), CTX_EVENT, &self.signed_bytes(), &self.sig)
+    }
+
+    /// Whether this event leaves a state with authority keys `keys_before`
+    /// and commitment `next_before` as section 16.2 says: signed by the
+    /// rotation keys that state committed to, with the keys kept apart.
+    /// The checks need only the event and the state it leaves.
+    fn authorized(
+        &self,
+        keys_before: &AuthorityPublic,
+        next_before: &[u8; 32],
+    ) -> Result<(), HybridError> {
+        if self.kind != EventKind::Rotation || self.rotation.commitment() != *next_before {
+            return Err(HybridError::Chain);
+        }
+        // The rotation keys are not the authority keys of the state they
+        // leave, and a kit is used once.
+        if shares_component(&self.rotation, keys_before) || self.rotation.commitment() == self.next
+        {
+            return Err(HybridError::Chain);
+        }
+        let abandons = self.next == [0; 32];
+        if abandons != self.keys.is_none() {
+            return Err(HybridError::Chain);
+        }
+        // New authority keys are neither rotation keys nor the authority
+        // keys of the state left, and never the next rotation keys.
+        if !abandons
+            && (shares_component(&self.keys, &self.rotation)
+                || shares_component(&self.keys, keys_before)
+                || self.keys.commitment() == self.next)
+        {
+            return Err(HybridError::Chain);
+        }
+        if !self.signature_verifies() {
+            return Err(HybridError::Signature);
+        }
+        Ok(())
     }
 }
 
 /// What the rules of pages need of a key event (`docs/PROTOCOL.md`
 /// section 17): its place in the chain, its encoding, and which keys must
-/// sign it. The protocol has one format, `KeyEvent`. The lab implements a
-/// second, `separated::Event` (P15-C), and checks it with the same page,
-/// follow and fetch code.
+/// sign it. The protocol has one format, `KeyEvent`. The lab keeps a
+/// second, `option_a::KeyEvent`, the format that P15 replaced, and checks
+/// it with the same page, follow and fetch code.
 pub trait LogEvent: Clone + std::fmt::Debug + PartialEq + Eq {
     /// Length of an encoded event.
     const LEN: usize;
@@ -425,10 +509,7 @@ impl LogEvent for KeyEvent {
     }
 
     fn second_after(&self, identity: &[u8; 32], before: &Self) -> bool {
-        self.kind == EventKind::Rotation
-            && self.identity == *identity
-            && self.keys.commitment() == before.next
-            && KeyEvent::signature_verifies(self)
+        self.identity == *identity && self.authorized(&before.keys, &before.next).is_ok()
     }
 }
 
@@ -443,20 +524,25 @@ pub struct KeyState {
     pub sn: u64,
     /// Digest of the last event.
     pub head: [u8; 32],
-    /// The current authority keys.
+    /// The authority keys of the head, which sign its credentials.
     pub keys: AuthorityPublic,
-    /// The commitment to the next keys (all zero once abandoned).
+    /// The commitment to the rotation keys of the next kit (all zero once
+    /// abandoned).
     pub next: [u8; 32],
 }
 
 impl KeyState {
-    /// The state after an inception: sequence number 0, a zero identity
-    /// and a zero previous digest, signed by its own keys.
+    /// The state after an inception: sequence number 0, a zero identity,
+    /// previous digest and rotation keys, authority keys that are not the
+    /// keys it commits to, signed by those authority keys.
     pub fn incept(ev: &KeyEvent) -> Result<Self, HybridError> {
         if ev.kind != EventKind::Inception
             || ev.sn != 0
             || ev.identity != [0; 32]
             || ev.prev != [0; 32]
+            || !ev.rotation.is_none()
+            || ev.keys.is_none()
+            || ev.keys.commitment() == ev.next
         {
             return Err(HybridError::Chain);
         }
@@ -474,25 +560,21 @@ impl KeyState {
     }
 
     /// The state after one more event: a rotation that names the identity,
-    /// follows the head by number and digest, states keys whose commitment
-    /// the head made, and is signed by those new keys. The old keys play no
-    /// part, so a thief of the current keys cannot rotate. Nothing follows
-    /// an abandonment.
+    /// follows the head by number and digest, reveals the rotation keys the
+    /// head committed to and is signed by them, with the keys kept apart.
+    /// The authority keys play no part, so a thief of them, current or
+    /// past, signs no event. Nothing follows an abandonment.
     pub fn apply(&self, ev: &KeyEvent) -> Result<Self, HybridError> {
         if self.abandoned() {
             return Err(HybridError::Abandoned);
         }
-        if ev.kind != EventKind::Rotation
-            || ev.identity != self.identity
+        if ev.identity != self.identity
             || Some(ev.sn) != self.sn.checked_add(1)
             || ev.prev != self.head
-            || ev.keys.commitment() != self.next
         {
             return Err(HybridError::Chain);
         }
-        if !ev.signature_verifies() {
-            return Err(HybridError::Signature);
-        }
+        ev.authorized(&self.keys, &self.next)?;
         Ok(Self {
             identity: self.identity,
             sn: ev.sn,
@@ -534,10 +616,10 @@ pub const KIT_LEN: usize = 1 + 32 + 8 + 32 + 32 + 4;
 /// base32.
 pub const KIT_TEXT_LEN: usize = 58;
 
-/// The offline recovery kit: the secret from which the next authority keys
-/// are derived, and which event committed to them. Only the kit holds the
-/// next keys; the device and its backups never do once the user has
-/// confirmed the kit.
+/// The offline recovery kit: the secret from which the rotation keys are
+/// derived, and which event committed to them. Only the kit holds the
+/// rotation keys; the device and its backups never do once the user has
+/// confirmed the kit. Rotation keys sign one event and never a credential.
 #[derive(Clone, PartialEq, Eq)]
 pub struct RecoveryKit {
     /// The identity.
@@ -557,10 +639,10 @@ impl std::fmt::Debug for RecoveryKit {
     }
 }
 
-/// The next authority keys of a kit secret: HKDF-SHA256 with the label as
-/// salt expands it into one seed per component (RFC 10073 section 3.1.1
-/// allows a seed expanded into the seeds of both components).
-fn kit_authority(secret: &[u8; 32]) -> Authority {
+/// The rotation keys of a kit secret: HKDF-SHA256 with the label as salt
+/// expands it into one seed per component (RFC 10073 section 3.1.1 allows a
+/// seed expanded into the seeds of both components).
+pub(crate) fn kit_authority(secret: &[u8; 32]) -> Authority {
     let prk = hmac(LABEL_KIT_SEED, &[secret]);
     let pq = hmac(&prk, &[b"ML-DSA-65", &[1]]);
     let ed = hmac(&prk, &[b"Ed25519", &[1]]);
@@ -613,7 +695,7 @@ impl RecoveryKit {
         }
     }
 
-    /// The next authority keys.
+    /// The rotation keys.
     pub fn authority(&self) -> Authority {
         kit_authority(&self.secret)
     }
@@ -676,8 +758,8 @@ impl RecoveryKit {
 
 // ------------------------------------------------------------ controller
 
-/// What a backup of the device holds: the log and the current keys, never
-/// the next keys.
+/// What a backup of the device holds: the log and the current authority
+/// keys, never a kit or rotation keys.
 #[derive(Clone)]
 pub struct Backup {
     /// The log.
@@ -685,8 +767,8 @@ pub struct Backup {
     current: Authority,
 }
 
-/// The controller of an identity, on its device: its log, its current keys
-/// and, only until the user confirms the kit, the kit.
+/// The controller of an identity, on its device: its log, its current
+/// authority keys and, only until the user confirms the kit, the kit.
 #[derive(Clone)]
 pub struct Controller {
     /// The log.
@@ -697,8 +779,9 @@ pub struct Controller {
 }
 
 impl Controller {
-    /// A new identity: an inception with fresh current keys and a fresh
-    /// kit, which waits on the device until the user confirms it.
+    /// A new identity: fresh authority keys, which sign the inception, and
+    /// a fresh kit, whose rotation keys the inception commits to and which
+    /// waits on the device until the user confirms it.
     pub fn incept() -> Self {
         let current = Authority::generate();
         let secret: [u8; 32] = prims::random();
@@ -708,10 +791,11 @@ impl Controller {
             sn: 0,
             prev: [0; 32],
             keys: current.public(),
+            rotation: no_keys(),
             next: kit_authority(&secret).public().commitment(),
             sig: Vec::new(),
         };
-        ev.sig = current.sign(CTX_EVENT, &ev.signed_bytes());
+        ev.sign_with(&current);
         let state = KeyState::incept(&ev).expect("a fresh inception is valid");
         let identity = state.identity;
         Self {
@@ -750,14 +834,14 @@ impl Controller {
         self.pending.as_ref()
     }
 
-    /// Whether the device holds the next keys (only between the making of
-    /// a kit and its confirmation).
-    pub fn holds_next_keys(&self) -> bool {
+    /// Whether the device holds rotation keys (only between the making of a
+    /// kit and its confirmation).
+    pub fn holds_rotation_keys(&self) -> bool {
         self.pending.is_some()
     }
 
-    /// The user types back (or scans) the kit; if it gives the keys the
-    /// head committed to, the device erases its copy.
+    /// The user types back (or scans) the kit; if it gives the rotation
+    /// keys the head committed to, the device erases its copy.
     pub fn confirm_kit(&mut self, typed: &RecoveryKit) -> Result<(), HybridError> {
         let pending = self.pending.as_ref().ok_or(HybridError::Kit)?;
         if typed != pending {
@@ -768,17 +852,17 @@ impl Controller {
         Ok(())
     }
 
-    /// The user declines the kit: the device erases the next keys all the
-    /// same. The identity can then never rotate, recover or be abandoned.
+    /// The user declines the kit: the device erases it all the same. The
+    /// identity can then never rotate, recover or be abandoned.
     pub fn skip_kit(&mut self) {
         self.pending = None;
     }
 
-    /// A backup: the log and the current keys.
+    /// A backup: the log and the current authority keys.
     pub fn backup(&self) -> Backup {
         Backup {
             log: self.log.clone(),
-            current: self.current.clone(),
+            current: self.current().clone(),
         }
     }
 
@@ -792,77 +876,126 @@ impl Controller {
         }
     }
 
-    /// The next keys of a kit, if it is the kit the head committed to.
+    /// The rotation keys of a kit, if it is the kit the head committed to.
     fn check_kit(&self, kit: &RecoveryKit) -> Result<Authority, HybridError> {
         let state = &self.state;
         if state.abandoned() {
             return Err(HybridError::Abandoned);
         }
-        let next = kit.authority();
+        let rotation = kit.authority();
         if kit.identity != state.identity
             || kit.sn != state.sn
             || kit.event != state.head
-            || next.public().commitment() != state.next
+            || rotation.public().commitment() != state.next
         {
             return Err(HybridError::Kit);
         }
-        Ok(next)
+        Ok(rotation)
     }
 
-    /// Makes the rotation event that `next` signs, with `then` as the new
-    /// commitment (None abandons). Does not change the controller.
-    pub fn rotation_event(&self, next: &Authority, then: Option<&Authority>) -> KeyEvent {
+    /// The event at the head's next sequence number that `rotation` signs,
+    /// revealing its keys, stating `keys` (None: an abandonment) and
+    /// committing to `then` (None: to nothing). Does not change the
+    /// controller.
+    pub fn transition(
+        &self,
+        rotation: &Authority,
+        keys: Option<&AuthorityPublic>,
+        then: Option<&AuthorityPublic>,
+    ) -> KeyEvent {
         let mut ev = KeyEvent {
             kind: EventKind::Rotation,
             identity: self.state.identity,
             sn: self.state.sn + 1,
             prev: self.state.head,
-            keys: next.public(),
-            next: then.map_or([0; 32], |t| t.public().commitment()),
+            keys: keys.cloned().unwrap_or_else(no_keys),
+            rotation: rotation.public(),
+            next: then.map_or([0; 32], AuthorityPublic::commitment),
             sig: Vec::new(),
         };
-        ev.sig = next.sign(CTX_EVENT, &ev.signed_bytes());
+        ev.sign_with(rotation);
         ev
     }
 
-    /// Rotates with the kit: its keys become current, a new kit is made
-    /// and waits for confirmation. The old kit's sheet now holds the
-    /// current keys and must be destroyed.
+    /// The event that `rotation` signs to leave the head: new authority
+    /// keys from the random source and a commitment to `then`, or, with
+    /// None, an abandonment. Does not change the controller.
+    pub fn rotation_event(&self, rotation: &Authority, then: Option<&Authority>) -> KeyEvent {
+        match then {
+            Some(t) => self.transition(
+                rotation,
+                Some(&Authority::generate().public()),
+                Some(&t.public()),
+            ),
+            None => self.transition(rotation, None, None),
+        }
+    }
+
+    /// Rotates with the kit: its rotation keys sign the event that reveals
+    /// them; the new authority keys come from the random source, not from
+    /// any kit; a new kit is made and waits for confirmation. The used
+    /// sheet must be destroyed: its keys sign no credential, but they can
+    /// sign a second event at the state they made.
     pub fn rotate(&mut self, kit: &RecoveryKit) -> Result<(), HybridError> {
-        let next = self.check_kit(kit)?;
+        let rotation = self.check_kit(kit)?;
+        let current = Authority::generate();
         let secret: [u8; 32] = prims::random();
-        let ev = self.rotation_event(&next, Some(&kit_authority(&secret)));
+        let ev = self.transition(
+            &rotation,
+            Some(&current.public()),
+            Some(&kit_authority(&secret).public()),
+        );
         let (sn, d) = (ev.sn, ev.digest());
         self.push(ev);
-        self.current = next;
+        self.current = current;
         self.pending = Some(RecoveryKit::new(self.identity(), sn, d, secret));
         Ok(())
     }
 
-    /// Abandons the identity with the kit: a rotation to no next keys.
+    /// Abandons the identity with the kit: its rotation keys sign an event
+    /// with no authority keys and no commitment. The last authority keys
+    /// stay, and sign nothing more.
     pub fn abandon(&mut self, kit: &RecoveryKit) -> Result<(), HybridError> {
-        let next = self.check_kit(kit)?;
-        let ev = self.rotation_event(&next, None);
+        let rotation = self.check_kit(kit)?;
+        let ev = self.transition(&rotation, None, None);
         self.push(ev);
-        self.current = next;
         self.pending = None;
         Ok(())
     }
 
-    /// Recovery after the loss or theft of the device: a log of the
-    /// identity (from a backup or from a contact) and the kit, no current
-    /// keys. The kit rotates at once, so whatever a thief holds of the old
-    /// current keys stops being the head's.
-    pub fn recover(log: Vec<KeyEvent>, kit: &RecoveryKit) -> Result<Self, HybridError> {
+    /// Recovery after the loss or theft of the device
+    /// (`docs/PROTOCOL.md` section 19.3): a backup of any age, the log the
+    /// contacts gave, which must extend the backup's, and the kit the head
+    /// committed to. The kit rotates at once to new authority keys, so
+    /// whatever a thief or an old backup holds of earlier authority keys
+    /// stops being the head's.
+    pub fn recover(
+        backup: &Backup,
+        log: Vec<KeyEvent>,
+        kit: &RecoveryKit,
+    ) -> Result<Self, HybridError> {
         let state = verify_log(&log)?;
+        if log.len() < backup.log.len() || log[..backup.log.len()] != backup.log[..] {
+            return Err(HybridError::Mismatch);
+        }
         let mut c = Self {
             log,
             state,
-            current: kit.authority(),
+            current: backup.current.clone(),
             pending: None,
         };
         c.rotate(kit)?;
         Ok(c)
+    }
+
+    /// A credential under the head, signed by the current authority keys.
+    pub fn credential(
+        &self,
+        transport: &TransportPair,
+        epoch: u64,
+        endpoint: [u8; 32],
+    ) -> Credential {
+        Credential::issue(self, transport, epoch, endpoint)
     }
 }
 
@@ -872,6 +1005,26 @@ impl Controller {
 pub const PAGE_HEADER_LEN: usize = 1 + 8 + 1;
 /// The largest page.
 pub const MAX_PAGE_LEN: usize = PAGE_HEADER_LEN + MAX_PAGE_EVENTS * EVENT_LEN;
+
+/// The most events an EndpointUpdate carries with the credential
+/// (`docs/PROTOCOL.md` section 8.8): eight events and a credential exceed
+/// the largest message body, seven do not.
+pub const MAX_UPDATE_EVENTS: usize = 7;
+
+/// The largest message body (`docs/PROTOCOL.md` section 5.1) for P = 1024
+/// and T = 16.
+pub const MAX_MESSAGE_BODY_LEN: usize = 64508;
+
+/// The body of an EndpointUpdate: the credential, then the page of the
+/// sender's last `MAX_UPDATE_EVENTS` events.
+pub fn endpoint_update(c: &Credential, log: &[KeyEvent]) -> Vec<u8> {
+    let from = log.len().saturating_sub(MAX_UPDATE_EVENTS);
+    let page = LogPage {
+        count: log.len() as u64,
+        events: log[from..].to_vec(),
+    };
+    [c.encode(), page.encode()].concat()
+}
 
 /// A page of a log: at most `MAX_PAGE_EVENTS` consecutive events, and how
 /// many events the sender's log has.
@@ -1364,23 +1517,44 @@ impl Credential {
         s
     }
 
-    /// Issues a credential under the controller's current state.
+    /// Issues a credential under the controller's current state, signed
+    /// by its current authority keys.
     pub fn issue(
         ctl: &Controller,
         transport: &TransportPair,
         epoch: u64,
         endpoint: [u8; 32],
     ) -> Self {
+        Self::sign_by(
+            ctl.identity(),
+            ctl.state.head,
+            ctl.current(),
+            transport,
+            epoch,
+            endpoint,
+        )
+    }
+
+    /// A credential of `identity` under the key state `state`, signed by
+    /// `signer`, whoever that is.
+    pub fn sign_by(
+        identity: [u8; 32],
+        state: [u8; 32],
+        signer: &Authority,
+        transport: &TransportPair,
+        epoch: u64,
+        endpoint: [u8; 32],
+    ) -> Self {
         let mut c = Self {
-            identity: ctl.identity(),
-            state: ctl.state.head,
+            identity,
+            state,
             epoch,
             dh: transport.dh.public,
             kem: transport.kem.public.clone(),
             endpoint,
             sig: Vec::new(),
         };
-        c.sig = ctl.current().sign(CTX_CREDENTIAL, &c.signed_bytes());
+        c.sig = signer.sign(CTX_CREDENTIAL, &c.signed_bytes());
         c
     }
 

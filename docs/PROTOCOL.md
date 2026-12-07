@@ -3242,17 +3242,19 @@ anything is released.
 
 | File | Written by | SHA-256 |
 | --- | --- | --- |
-| `docs/vectors/protocol-v1.txt` | `research/pq-lab/src/bin/vectors.rs` | `134b1dfcb9aaa037ac41a95bf79d245cf28a861c13470328aa448c1e65b6dde3` |
-| `docs/vectors/handshake-v1.txt` | `clatter` 2.3.0, through `research/pq-lab/xcheck` in its `v1` mode | `b60796926004b255f8f9595e0cf022258694cf8f495fbcfdf7151d94a969fd1b` |
+| `docs/vectors/protocol-v1.txt` | `research/pq-lab/src/bin/vectors.rs` | `6fc7a3edae071380b6e4e641665fd5576ed58c45e9122aa1317f8fc42d4ae0f1` |
+| `docs/vectors/handshake-v1.txt` | `clatter` 2.3.0, through `research/pq-lab/xcheck` in its `v1` mode | `9f010dc0b7d99c7f89b3d6fa67880b23fa3cdc925b287497387e1b49a316c15e` |
 
 `protocol-v1.txt` holds two parties, a responder and an initiator, and a
 fetch between them:
 
-- the responder: its inception authority keys and the secrets of two
-  recovery kits; its inception, the rotation made with the first kit, and
-  an abandonment made with the second (not part of its log); its
-  credential under the rotation, with epoch 1, the first under that key
-  state; its card without and with
+- the responder: the authority keys of its inception and of its
+  rotation, and the secrets of two recovery kits; its inception, the
+  rotation that reveals the rotation keys of the first kit and is signed
+  by them, and an abandonment that reveals and is signed by those of the
+  second (not part of its log); its credential under the rotation,
+  signed by the rotation's authority keys, with epoch 1, the first under
+  that key state; its card without and with
   a capability, binary and text; both kits, QR and typed; the pages of its
   log from 0 and from 1;
 - the initiator: its inception, its credential under it with epoch 1, its
@@ -3277,28 +3279,28 @@ Ed25519 is deterministic.
 
 Values to check first:
 
-    responder identity    d6aaad96c9768cec1e5aeef7de3d94ca
-                          9c4deebcd0b875976a7060d780af1374
-    responder rotation    ddfed15708aefe8c37b90bcfff1fcca1
-                          8412ef01f381e605bb33760a2d0b74cd
+    responder identity    0a015026ee8d75fe4e9d01b2ecf70a35
+                          633f56a2e1316a6420226a040ad4d943
+    responder rotation    311afcf3b783328b705233fcd2fb7433
+                          54b251995ff5c045d1b224ea065ef59e
     responder transport commitment
                           bc4b3288e44c2368ccc7ee361c99326f
                           4f8d955c23015465c3493a4b302934f9
-    initiator identity    569dd6a7424ff02ea1413bd9292c109f
-                          66f3bb6d68f378c9427ca10d64c82cf3
+    initiator identity    d8e8f127ba347858e6448bb202ffb5b2
+                          400d964ee3af4c056d857024c4d94cd6
     prologue              4d4f4e4f4c4954482d56312d53455353
-                          494f4e01d6aaad96c9768cec1e5aeef7
-                          de3d94ca9c4deebcd0b875976a7060d7
-                          80af1374
-    handshake hash        af623529629ff4838582d0cffa28a738
-                          3b78a33944648e8bd7cb3250aa0c80b2
+                          494f4e010a015026ee8d75fe4e9d01b2
+                          ecf70a35633f56a2e1316a6420226a04
+                          0ad4d943
+    handshake hash        fd6f6c7d6090189ba8efaa30eddd9189
+                          518d699d67bbb57966f51b4fc921957a
 
 The responder's card in text form:
 
-    MONOLITH1:AEA5NKVNS3EXNDHMDZNO5566HWKMVHCN526NBODVS5VHAYGXQCXRG5G
-    573IVOCFO72GDPOILZ77R7TFBQQJO6APTQHTALOZTOYFC2C3UZW6EWMUI4RGCG2GM
+    MONOLITH1:AEAQUAKQE3XI25P6J2OQDMXM64FDKYZ7K2ROCMLKMQQCE2QEBLKNSQZ
+    RDL6PHN4DGKFXAURT7TJPW5BTKSZFDGK76XAELUNSETVAMXXVT26EWMUI4RGCG2GM
     Y7XDMHEZGJXU7DMVLQRQCVDFYNETUSZQFE2PSAAAAAAAAAAAAEBSBEU5NVXC5UM6K
-    5RXEQ5NLQW53OZM64F7PQOYBOIVFADWS5UWWKG3ADLOFWDF
+    5RXEQ5NLQW53OZM64F7PQOYBOIVFADWS5UWWKG3AAPJOEUM
 
 The lab checks both files in `tests/protocol_vectors.rs`: every
 structure decodes, encodes back to the same bytes and verifies; every

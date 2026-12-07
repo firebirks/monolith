@@ -283,7 +283,7 @@ fn main() {
         })
     );
     println!(
-        "| derive the next keys from a recovery kit | {:.0} |",
+        "| derive the rotation keys from a recovery kit | {:.0} |",
         median_us(N, || {
             black_box(kit.authority());
         })

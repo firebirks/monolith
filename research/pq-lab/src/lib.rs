@@ -8,8 +8,8 @@
 pub mod card;
 pub mod hybrid;
 pub mod noise;
+pub mod option_a;
 pub mod oracle;
 pub mod patterns;
 pub mod prims;
 pub mod scenario;
-pub mod separated;
