@@ -939,10 +939,13 @@ Threats that follow, each with its limit:
   (section 10.2). A contact that is itself behind shows the device a head
   that is not the identity's, and a used kit that names that head would
   then lead to a second event at the next sequence number, which contacts
-  that are up to date take as duplicity. Asking several contacts, and
-  refusing a kit that names any held event below the longest log, makes
-  this rare; it cannot exclude it when every contact the device reaches is
-  behind.
+  that are up to date take as duplicity. The furthest log the contacts
+  give is a lower bound of the head, not a proof of it (`PROTOCOL.md`
+  section 19.3). Asking every reachable contact, refusing a kit that
+  matches an event below the head, and the user's confirmation that the
+  kit is the last one make this rare; nothing excludes it when every
+  contact the device reaches is behind, since Monolith has no witnesses
+  and no gossip.
 - A stolen backup gives the current keys of its time. They speak for the
   identity until the owner's next rotation, which the owner then makes
   with the kit. A backup whose transport keys were retired at a contact

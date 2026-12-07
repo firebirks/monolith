@@ -145,6 +145,17 @@ corrections before Stage 2. Decisions 14 onwards are those corrections.
     responder takes even though it admits nothing, and in its fetch
     answers, completing no handshake. A contact that none of these
     reaches is not told; contacts do not pass logs on.
+16. **A recovery from a backup has necessary conditions, not a proof of
+    the head** (`PROTOCOL.md` section 19.3). The furthest head the
+    contacts give a restored device is a lower bound of the identity's
+    head. The device rotates only if its log verifies and extends the
+    backup's, it asked every contact it could reach and holds the
+    furthest head they gave, none showed a second history, the head
+    committed to the kit's keys (and a QR kit names it), and the user
+    confirms that the kit is the last one made. A later event that no
+    reached contact holds makes the rotation a second history, which the
+    contacts that hold that event mark as a conflict. No witness, gossip
+    or central service is added to close this.
 
 ## Consequences
 

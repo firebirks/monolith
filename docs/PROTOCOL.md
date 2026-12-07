@@ -537,7 +537,9 @@ is missing:
   (`IDENTITY_LIFECYCLE.md` section 6.3), and only as the first frames
   from the responder; otherwise a LogPage frame there is a violation. It
   takes them as any page of its own log (section 17.2), and connects
-  again for the rest while the count is ahead of what it holds.
+  again for the rest while the count is ahead of what it holds. The head
+  it reaches is the furthest that contact holds, not necessarily the
+  identity's; section 19.3 says when the device may rotate from it.
 
 Why this is allowed: the initiator proved that it holds the transport
 keys that a credential of the identity, signed under a key state the
@@ -3079,17 +3081,47 @@ holds; a QR form must also name the head's sequence number and digest.
 After the rotation the kit's keys are the current authority keys, and the
 sheet that holds it must be destroyed: it is no longer a kit.
 
-A device restored from a backup that is older than the identity's last
-rotation does not hold the head. It obtains the missing events from its
-contacts as section 4.8 says: it dials them with the backup's credential,
-and a contact that holds the identity sends the events that follow the
-backup's log. When it holds a head whose commitment is the kit's, and the
-QR form names that head, it rotates. It never rotates under a head that a
-contact showed to be behind another's: it takes the longest log any
-contact gave, and a kit that names an event it holds that is not the
-head is a used kit and is refused. A device with no backup holds no key
-that a contact accepts and cannot learn the head; it cannot recover the
-identity (`IDENTITY_LIFECYCLE.md` section 6.2).
+Recovery from a backup. A device restored from a backup does not know
+whether the identity rotated after the backup. It obtains the events it
+misses from its contacts as section 4.8 says: it dials them with the
+backup's credential, and a contact that holds the identity sends the
+events that follow the backup's log. What it learns this way is the
+furthest head that the contacts it reached hold. That is a lower bound
+of the identity's head, not a proof of it: a contact can be behind, a
+rotation can have reached only contacts the device did not reach, and
+this protocol has no witness, no gossip and no service that could show a
+device that it holds the last event of its own log. The device rotates
+only when all of the following hold. They are necessary; together they
+are still not sufficient, for the reason above.
+
+1. Its log verifies from the inception (section 16.2), is the log of the
+   backup's identity, and extends the backup's log.
+2. It asked every contact of the backup that it could reach, and not
+   only the first that answered, and its head is the furthest any of them
+   gave; the user is shown how many contacts it reached and the head
+   each gave.
+3. No contact it reached showed a second history of the identity
+   (section 17.2). If one did, it rotates nothing and the user is shown
+   both events.
+4. The commitment of its head is the commitment to the kit's authority
+   keys, and a QR form names that head's sequence number and digest. A
+   kit whose keys have the commitment of an event below the head is a
+   used kit and is refused. A kit that matches no event it holds was
+   made for a head it has not learned: it keeps asking, and rotates
+   nothing.
+5. The user confirms that the kit is the last one made for the identity.
+   The device cannot tell a used kit for a head that no contact it
+   reached holds from the current kit; only the user knows which sheet
+   is the last.
+
+If an event exists after the head the device reached, the rotation is a
+second event at a sequence number that some contacts hold: those
+contacts mark the identity in conflict (section 16.3) and keep it so
+until their users decide, while the contacts the device reached follow
+the rotation. The conflict is detected, never silent, but the identity is
+lost at those contacts. A device with no backup holds no key that a
+contact accepts and cannot learn the head; it cannot recover the identity
+(`IDENTITY_LIFECYCLE.md` section 6.2).
 
 ## 20. Test vectors
 

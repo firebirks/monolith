@@ -1880,14 +1880,21 @@ tests: Stage 3".
 - Mechanism: a device signs an event only at the sequence number that
   follows the head it holds, and never at one at which it has seen an
   event signed (PROTOCOL.md section 16.4). A device restored from a backup
-  signs nothing until it knows the head of its own log, which it learns
-  from the pages of section 4.8 and takes as the longest log any contact
-  gave; a kit that names an event it holds that is not the head is a used
-  kit and is refused (section 19.3 and `IDENTITY_LIFECYCLE.md` section
-  6.3). A device that marked itself as restoring takes those pages only as
+  signs nothing until it has learned what its contacts hold of its own
+  log, from the pages of section 4.8; it rotates only under the necessary
+  conditions of section 19.3 (every reachable contact asked, no second
+  history shown, the kit matching the furthest head, the user's
+  confirmation that the kit is the last one), and a kit that names an
+  event it holds that is not the head is a used kit and is refused
+  (`IDENTITY_LIFECYCLE.md` sections 6.2 and 6.3). A device that marked itself as restoring takes those pages only as
   the first frames from the responder (section 4.8).
-- Residual: a device with no backup holds no key that a contact accepts
-  and cannot recover the identity (`IDENTITY_LIFECYCLE.md` section 6.2).
+- Residual: the invariant is about events the device has seen. The
+  furthest head its contacts hold is a lower bound of the identity's
+  head; if a later event exists that no reached contact holds, the
+  device's rotation is a second event at that sequence number, and the
+  contacts that hold the later one mark the identity in conflict (S76).
+  A device with no backup holds no key that a contact accepts and cannot
+  recover the identity (`IDENTITY_LIFECYCLE.md` section 6.2).
 - Tests: lab model: `tests/hybrid.rs`
   (`a_device_restored_from_an_old_backup_must_not_rotate_with_a_used_kit`,
   `a_stolen_device_is_recovered_from_the_kit_and_the_thief_is_left_behind`),

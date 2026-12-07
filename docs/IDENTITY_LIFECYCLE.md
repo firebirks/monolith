@@ -231,12 +231,18 @@ by mistake must not lead to a second event at a held sequence number
    admits nothing and stores nothing.
 3. The device takes the pages as any page of its own log, and dials again
    for the rest while a contact's count is above what it holds. It asks
-   several contacts, and keeps the longest log any of them gave.
-4. When it holds a head whose commitment is the kit's, and the kit's QR
-   code names that head's sequence number and digest, it rotates (section
-   3.1) and issues a new credential under the new head. A kit whose keys
-   are those of an event it holds below the head is a used kit and is
-   refused; so is a kit that matches nothing.
+   every contact of the backup it can reach. The furthest log they give
+   is what the device knows of its head: a lower bound, not a proof that
+   no later event exists.
+4. It rotates (section 3.1) and issues a new credential under the new
+   head only under the conditions of `PROTOCOL.md` section 19.3: its log
+   verifies and extends the backup's; it asked every contact it could
+   reach and holds the furthest head they gave; none showed a second
+   history; the head committed to the kit's keys (and the QR code names
+   that head); and the user confirms that the kit is the last one made.
+   A kit whose keys are those of an event it holds below the head is a
+   used kit and is refused; a kit that matches nothing makes it go on
+   asking.
 
 What a contact shows, and to whom: the identity's own events, which the
 identity hands to every holder of its card, and that it still holds the
@@ -245,12 +251,15 @@ such keys gets the end of the connection, as before.
 
 Limits:
 
-- A contact that is itself behind shows the device a head that is not the
-  identity's. A used kit that names that head would then lead to a second
-  event at the next sequence number, which contacts that are up to date
-  take as duplicity. Asking several contacts, and refusing a kit that
-  names any held event below the longest log, makes this rare; it cannot
-  exclude it when every contact the device reaches is behind.
+- The furthest head the reached contacts hold may not be the identity's
+  head. A used kit that matches it would then lead to a second event at
+  the next sequence number, which the contacts that hold the later event
+  take as duplicity: the identity is in conflict there until their users
+  decide. Asking every reachable contact, refusing a kit that matches an
+  event below the head, and the user's confirmation that the kit is the
+  last one make this rare. Without witnesses or gossip, which Monolith
+  does not have, nothing excludes it when every contact the device
+  reaches is behind.
 - A backup whose transport keys were retired at a contact is still
   enough there: the contact checks the credential with the key state it
   names, not with its transport keys' standing.
@@ -273,23 +282,25 @@ A backup holds the log and the current keys of its time, never the kit.
 Restored, the device may be behind the head:
 
 - **The device restored never signs blind.** After a restore it signs no
-  event and no credential until it knows the head of its own log: a
-  session with a contact that completes under the backup's credential
-  shows that the contact's head is the backup's (a contact admits a
-  credential only under the head it holds); otherwise the user states
-  that no rotation happened since the backup. It never signs an event at
-  a sequence number it has seen signed (H5; T:
+  credential under the backup's key state (section 3.1 and `PROTOCOL.md`
+  section 11.4), and no event until the conditions of `PROTOCOL.md`
+  section 19.3 hold. A session with a contact that completes under the
+  backup's credential shows that this contact's head is the backup's (a
+  contact admits a credential only under the head it holds): a lower
+  bound of the identity's head, like every head a contact shows. It never
+  signs an event at a sequence number it has seen signed (H5; T:
   `a_device_restored_from_an_old_backup_must_not_rotate_with_a_used_kit`,
   which shows the conflict this rule avoids and that the used kit does
   not match the head).
-- **Not behind:** it continues under the head state with the backup's
-  keys and presents the backup's credential unchanged. It signs no new
-  credential under that state, because it cannot know which epochs the
-  identity used there after the backup: two statements at one position
-  would be refused or reported as a conflict. To change its endpoint or
-  its transport keys it first rotates with the current kit, and starts at
-  epoch 1 under the new state (`PROTOCOL.md` section 11.4, "Restoring a
-  backup").
+- **Not behind, as far as the contacts it reached show:** it continues
+  under the head state with the backup's keys and presents the backup's
+  credential unchanged. It signs no new credential under that state,
+  because it cannot know which epochs the identity used there after the
+  backup: two statements at one position would be refused or reported as a
+  conflict. To change its endpoint or its transport keys it first rotates
+  with the current kit, under the conditions of `PROTOCOL.md` section
+  19.3, and starts at epoch 1 under the new state (`PROTOCOL.md` section
+  11.4, "Restoring a backup").
 - **Behind:** its current keys are superseded; it needs the current kit
   and the missing events, which its contacts give it (section 6.2), or a
   new identity.
