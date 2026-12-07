@@ -4,10 +4,58 @@ These statements must hold in every build, on every platform, against every
 peer. A change that weakens one of them is a security change and needs the
 review described in `docs/ARCHITECTURE.md` section 9.
 
-The invariants are grouped by topic, so the numbers are not in order.
-S29 to S52 were added after the first list was written.
+Status: the invariants of Monolith Protocol v1, specified in Stage 1 of
+`docs/IMPLEMENTATION_PLAN.md`, before the code of Stages 2 and 3. S1 to S72
+were written for the classical baseline, the unreleased design that the
+product crates still implement. They keep their numbers and their titles
+(adapted only where a term changed). Monolith Protocol v1 leaves some of
+them as they were and extends others; the extension is stated in the entry,
+under "Protocol v1". S73 to S81 are new and have a part of their own at the
+end. The protocol is `docs/PROTOCOL.md`; a section number in an entry is a
+section of that document.
 
-Implemented so far. In the protocol core: the frame and field bounds of
+Terms. The identity is the digest of the inception event of a key event
+log (PROTOCOL.md sections 10 and 16). The authority keys are the composite
+ML-DSA-65 + Ed25519 keys of the head of that log; they sign key events and
+credentials. The transport keys are an X25519 key and an ML-KEM-1024 key.
+A card is the unsigned anchor a user hands over; a credential is the signed
+statement of transport keys and endpoint under a key state (PROTOCOL.md
+section 11).
+
+The mechanisms and tests that the entries name (functions, types, tests,
+fuzz targets, mutation faults, paths in `crates/`) are those of the
+classical baseline. Stages 2 and 3 of `docs/IMPLEMENTATION_PLAN.md`
+replace them; the regression table kept from Stage 2 (section 3 of that
+document) maps each test of the baseline to its test in the product, as
+unchanged, adapted, replaced or removed. Until then a name is the
+reference to the baseline. A test of the lab model in `research/pq-lab`
+that an entry names is evidence of the design, not of the product; where
+an entry has no such test and no product test of Protocol v1 yet, it says
+"product tests: Stage 3".
+
+The invariants are grouped by topic, so the numbers are not in order.
+S29 to S52 were added after the first list was written; S53 to S57 (the
+messaging runtime), S58 to S62 (the desktop client) and S63 to S72 (file
+transfer) with their phases; S73 to S81 are the invariants of Monolith
+Protocol v1.
+
+| Part | Invariants |
+| --- | --- |
+| Network | S1 to S6, S8 |
+| Identity and contacts | S7, S9, S33, S36, S47 to S52, S38 |
+| Local identities | S39 to S46 |
+| Messages | S53 to S57 |
+| Desktop client | S58 to S62 |
+| File transfer | S63 to S72 |
+| Protocol and parsing | S10, S11, S19, S26, S27, S30 |
+| Resources | S12, S13 |
+| Data handling | S14 to S16, S28, S29 |
+| Cryptography and secrets | S17, S18, S34, S35, S37 |
+| Platform | S25, S31, S32 |
+| Monolith Protocol v1 | S73 to S81 |
+
+What the crates implement today, which is the classical baseline. In the
+protocol core: the frame and field bounds of
 S10, S11 and S26, the state gate of S19, the single encoding of S30, the
 text and filename rules behind S14, S15 and S20, the message logic of S7,
 S23 and S24, the card check of S33, the credential rules of S36 and S48
@@ -25,12 +73,15 @@ for the new users of the random source. Since Phase 5, the messaging
 runtime: S53 to S57, and the parts of S12, S18 and S32 named in their
 entries. Since Phase 6, the desktop client: S58 to S62, and the parts of
 S15, S16, S25 and S29 named in their entries. Since Phase 8, file
-transfer: S63 to S72, and S13 and S14 as their entries now say.
+transfer: S63 to S72, and S13 and S14 as their entries now say. None of
+the extensions marked "Protocol v1" and none of S73 to S81 is implemented
+in the product yet.
 
 Each invariant names the mechanism that enforces it and the tests that check
 it. "Mechanism" means a structural property of the code (a type, a single
 choke point, a missing capability), not a convention that reviewers have to
-remember. Where Phase 0 can only plan the mechanism, the entry says so.
+remember. Where the mechanism of Protocol v1 is not written yet, the entry
+names the section of PROTOCOL.md that specifies it.
 
 Test area names refer to `docs/TEST_PLAN.md`.
 
@@ -68,7 +119,9 @@ Test area names refer to `docs/TEST_PLAN.md`.
 
 - Mechanism: same choke point as S1. `connect_onion` takes an
   `OnionServiceKey`, not a hostname or an IP address, so there is no value a
-  caller could pass that names a clearnet host.
+  caller could pass that names a clearnet host. The fetch of PROTOCOL.md
+  section 18 runs on the stream that `connect_onion` returned, before the
+  handshake; it opens no connection of its own.
 - Tests: T-NET-1, API review of `TorBackend`: no function of the trait
   takes a host name, an address or a port; the port is
   `ONION_VIRTUAL_PORT`.
@@ -121,17 +174,27 @@ Test area names refer to `docs/TEST_PLAN.md`.
 
 ### S8. A peer never makes Monolith connect to a third party on unauthenticated input
 
-- Mechanism: outbound connections are made only to the endpoint in a contact
-  record. A contact record is created from a contact card the user imported,
-  or from a contact request the user accepted. Its endpoint changes only
-  through a binding signed by the pinned identity with a greater epoch. No
-  protocol message carries an address that is dialed as a side effect of
-  receiving it. There is no back-connection step in the handshake.
-- Residual: a contact can sign a binding that names an Onion Service it does
-  not control. Monolith will then dial that service; the handshake fails
-  because the service cannot prove the contact's identity. See THREAT_MODEL
-  section 4, adversary B.
+- Mechanism: outbound connections are made only to the endpoint in a
+  contact record. A contact record is created from a contact card the user
+  imported, or from a contact request the user accepted. Its endpoint
+  changes only through a credential of the identity that verifies under
+  the log held of it and that the rules of PROTOCOL.md section 11.4 admit
+  (rule F4: continuity from a session of the active keys, or the user).
+  The fetch of section 18 goes only to the endpoint of a card the user
+  imported, on a dial the user caused. No protocol message carries an
+  address that is dialed as a side effect of receiving it: a responder
+  never dials the endpoint of the card or credential it read in message 3,
+  which nothing has verified (section 4.7). There is no back-connection
+  step in the handshake.
+- Residual: a contact can sign a credential that names an Onion Service it
+  does not control. Monolith will then dial that service; the handshake
+  fails because the service cannot prove the transport keys of the
+  credential. See THREAT_MODEL section 4, adversary B.
 - Tests: T-PROTO-STATE (no message type triggers a dial), T-ENDPOINT-1.
+- Lab model (design evidence, not product tests): `tests/hybrid.rs`
+  (`an_endpoint_that_is_not_the_identity_cannot_answer_for_it`: a stream
+  redirected to another service gives a log or credential that fails the
+  check).
 
 ## Identity and contacts
 
@@ -150,6 +213,16 @@ Test area names refer to `docs/TEST_PLAN.md`.
   can complete the acceptance the user started (`MarkAccepted`, applied
   by `LocalIdentity::apply` under the lock of the contact and only while
   the session stands); it cannot create a record.
+- Protocol v1: unchanged in shape. A log and a credential that a fetch
+  brings are stored only for a contact the user creates by importing a
+  card or accepting a request (PROTOCOL.md sections 16.3 and 18.4). A
+  responder stores nothing of an initiator before its credential verifies
+  with its log; for an identity it does not hold it keeps the verified log
+  in memory with the session, for the request that may be queued, and
+  nothing of it is written to the vault (section 4.7). The one thing a
+  stranger's pages can change in what the responder holds is a conflict
+  mark on a record it already holds, which the events prove whoever brings
+  them (section 16.3, S76).
 - Tests: T-CONTACT-1 (request flood leaves the contact store
   byte-identical), T-PROTO-STATE, `tests/credentials.rs` in the core
   (`a_stranger_request_reaches_the_queue_and_nothing_durable`: the vault
@@ -157,41 +230,77 @@ Test area names refer to `docs/TEST_PLAN.md`.
 
 ### S9. Identity changes for an existing contact are never accepted silently
 
-- Mechanism: an outbound handshake has one input that names the peer, the
-  pinned card. `HandshakeInitiator::start` puts the identity key of that
-  card into the prologue and its transport key into the Noise pre-message.
-  An endpoint that does not hold that transport key, or that is another
-  identity by its own account, cannot produce a message 2 that verifies.
-  The initiator then stops with `IdentityMismatch`. It has sent 48 bytes
-  that carry nothing of its identity, and it sends nothing more. There is
-  no function that continues such a handshake and no parameter that makes
-  the check optional. The session logic holds the dialed identity and
-  refuses to be authenticated as any other, so a session never turns into
-  one with an unknown or a different peer. There is no API that replaces a
-  pinned identity key; the user must delete the contact and add the new
-  identity as a new contact.
+- Mechanism: the identity is the digest of the inception event of a key
+  event log (PROTOCOL.md sections 10 and 16.1) and never changes. No
+  operation replaces the identity of a contact; the user who wants another
+  one deletes the contact and adds the new identity as a new contact. An
+  outbound handshake has one input that names the peer, the credential
+  held of the contact with the log it was verified against (section 11.6).
+  `HandshakeInitiator::start` puts the identity of that credential into
+  the prologue (section 4.1) and its transport keys, an X25519 key and an
+  ML-KEM-1024 key, into the Noise pre-message. An endpoint that does not
+  hold both transport keys, or that is another identity by its own
+  account, cannot produce a message 2 that verifies. The initiator then
+  stops with `IdentityMismatch`. It has sent 3184 bytes that carry nothing
+  of its identity (section 4.4), and it sends nothing more on that stream.
+  There is no function that continues such a handshake and no parameter
+  that makes the check optional. The session logic holds the dialed
+  identity and refuses to be authenticated as any other, so a session
+  never turns into one with an unknown or a different peer. After a failed
+  message 2 the initiator may fetch on a new stream (section 18); what
+  verifies is judged by section 11.4, and a mismatch that remains is
+  reported to the user and never resolved automatically.
+- Protocol v1: a rotation of the authority keys is a change of key state
+  within the identity, not a change of identity. It is accepted only as
+  the log verifies: each event is signed by the keys the event before it
+  committed to (section 16.2), so a holder of the current authority keys
+  alone cannot rotate. A second valid history of one identity, two
+  different events at one sequence number, is duplicity (section 16.3):
+  the contact is marked in conflict, every session of the identity is
+  withdrawn, and nothing of the identity is trusted until the user decides
+  (S76).
 - Tests: T-ID-1 (mismatch is a hard failure), T-ID-2 (no code path updates a
   pinned key), T-HS-PIN (`tests::handshake`: an endpoint without the
   transport key, a second message from another handshake, a card that
   names another party's transport key).
+- Lab model (design evidence, not product tests):
+  `tests/hybrid_transcript.rs`
+  (`another_prologue_or_other_responder_keys_fail_at_the_first_message`,
+  `every_changed_byte_fails_at_its_own_message`), `tests/hybrid.rs`
+  (`a_log_verifies_from_its_inception_and_the_identity_is_its_digest`,
+  `a_thief_of_the_current_keys_cannot_rotate`,
+  `only_the_pre_rotated_keys_rotate_and_their_signature_is_required`,
+  `two_histories_of_one_identity_are_duplicity_and_stay_so`).
+- Product tests: Stage 3.
 
-### S33. The three keys of an identity are never the same key
+### S33. The keys of an identity are never the same key
 
-- Mechanism: key separation. The identity key, the transport key and the
-  Onion Service key are generated independently and held in different
-  types (`IdentityPublicKey`, `TransportPublicKey`, `OnionServiceKey`).
-  The identity key signs contact cards and nothing else; no session code
-  holds it. A contact card in which an endpoint is byte for byte the
-  identity key, or in which the transport key is the Montgomery form of
-  the identity key or of an endpoint key, is rejected by
-  `ContactCard::decode`, and `ContactCard::sign` returns an error instead
-  of signing one, so the protocol never carries a statement that one key
-  serves two domains. The check catches reuse that a card can show; it
-  cannot catch keys derived from one secret by other means.
+- Mechanism: key separation, for every key of PROTOCOL.md section 10.6 and
+  every component of it: the authority keys (a composite of an ML-DSA-65
+  and an Ed25519 key), the next authority keys, the transport keys (an
+  X25519 and an ML-KEM-1024 key) and the Onion Service key. They are
+  generated independently, each from bytes of its own, and held in
+  different types (`IdentityPublicKey`, `TransportPublicKey` and
+  `OnionServiceKey` in the baseline). The authority keys sign key events
+  and credentials and nothing else, and no session code holds them. The
+  two components of a composite are made for it and used for nothing else
+  (section 10.5). The next authority keys are derived from the secret of
+  the recovery kit and never from another key (sections 10.6 and 19.1). A
+  credential in which the endpoint is the Ed25519 component of the
+  authority keys of the head, or in which the X25519 transport key is the
+  Montgomery form of that component or of the endpoint, is refused by the
+  check of section 11.6 (rule 6), and signing refuses to issue one, so the
+  protocol never carries a statement that one key serves two domains. The
+  check catches reuse that a credential can show; it cannot catch keys
+  derived from one secret by other means.
 - Tests: T-CARD (validly signed cards with each coincidence; signing such
   cards), fuzz target `contact_card`.
+- Lab model (design evidence, not product tests): `tests/hybrid.rs`
+  (`a_component_made_outside_the_composite_does_not_verify_inside_it`).
+- Product tests: Stage 3 (credentials with each coincidence of section
+  10.6, signed and refused).
 
-### S36. A card of another key that is older than the active credential, a card that contradicts it, and the retired key never open a contact session
+### S36. A card or credential of another key that is older than the active one, one that contradicts it, a log in conflict, and the retired key never open a contact session
 
 - Mechanism: the stale-card rule, half of rule F4. Every card of a known
   identity is judged by one function, `contact::decide`, from the kind of
@@ -214,6 +323,18 @@ Test area names refer to `docs/TEST_PLAN.md`.
   the retired key included, so a restart does not forget it.
 - Residual: a party with no record of the identity, or one that never
   promoted the successor, has nothing newer to compare with.
+- Protocol v1: the rule is extended from keys to key states. What is
+  judged is a credential (section 11.5), checked with the log held of the
+  identity (section 11.6) before the rules of section 11.4 apply. A
+  credential of a superseded key state (rule 4: it must name the head),
+  one under a head the contact has not reached, one of another identity's
+  log, and one of an identity whose record is in conflict (section 16.3)
+  are refused and open no session. A log older than the one held changes
+  nothing and never rolls back; a log that conflicts with it puts the
+  record in conflict (S76). The standing tables of section 6.2 and the
+  transitions of section 11.4 are unchanged in shape. A card is only the
+  anchor: what it names counts once a credential and a log verify against
+  it.
 - Tests: T-STALE (`session::tests`, `credential::tests`,
   `tests::contacts`: a retired transport key, also with a higher epoch,
   against a contact that promoted the new one; a dialed card whose key
@@ -223,24 +344,38 @@ Test area names refer to `docs/TEST_PLAN.md`.
   11.4), `contact::tests`, `tests/store.rs` in the core (the retired key
   after a restart), fuzz targets `credential_sequence` and
   `contact_store`, mutation faults CS1 to CS6.
+- Lab model (design evidence, not product tests): `tests/hybrid.rs`
+  (`a_credential_must_be_signed_under_the_head_of_the_log`,
+  `an_older_epoch_than_the_card_is_a_rollback_and_a_newer_one_a_successor`,
+  `a_credential_under_a_head_the_contact_has_not_reached_is_refused`,
+  `substituted_keys_or_another_identity_are_refused`,
+  `a_contact_follows_rotations_and_ignores_older_views`).
+- Product tests: Stage 3.
 
 ### S47. A local party belongs to one local identity
 
 - Mechanism: rule F2, half B. `LocalParty::issue` is the only way to make
-  a party: it signs the card from the identity key that is passed in, for
-  the transport key that is passed in, and decodes the result as a
-  receiver would. There is no constructor that takes a card, so a card
-  from outside, one signed by another identity and naming the local
-  transport key included, cannot become the local card. The identity key
-  is borrowed for the signature and not kept.
+  a party: it signs the party's credential (PROTOCOL.md section 11.5) with
+  the current authority keys of the identity that are passed in, for the
+  transport keys that are passed in and under the head of that identity's
+  log, and decodes the result as a receiver would, with the checks of
+  section 11.6 against that log. There is no constructor that takes a
+  credential, so a credential from outside, one signed by another identity
+  and naming the local transport keys included, cannot become the local
+  credential. The authority keys are borrowed for the signature and not
+  kept. Protocol v1: unchanged in shape.
 - Tests: `key::tests` (the party's card is signed by its own identity key
   and states its own transport key; key separation is checked), the
   `compile_fail` example on `LocalParty` (adopting a card does not
   compile), `tests::handshake` (a party acts only as the identity that
   signed its card, as responder and as initiator), mutation faults K2 to
   K4.
+- Lab model (design evidence, not product tests): `tests/hybrid.rs`
+  (`a_log_and_a_credential_verify_against_their_card`,
+  `substituted_keys_or_another_identity_are_refused`).
+- Product tests: Stage 3.
 
-### S48. A newer transport key never replaces the active one without continuity or the user
+### S48. Newer transport keys never replace the active ones without continuity or the user
 
 - Mechanism: rule F4. `Credentials` is the only holder of which key stands
   for a contact. A newer card with another key becomes the authorized
@@ -253,22 +388,31 @@ Test area names refer to `docs/TEST_PLAN.md`.
   that is pending. A card the user imported is never displaced from the
   pending slot by a presented one. An import for an accepted contact
   (`Credentials::import`) never replaces the key. Every transition that replaces the key retires
-  the previous one. A copied identity key alone therefore cannot take a
-  contact over or lock the holder of the active key out. Since Phase 4
+  the previous one. A copied set of authority keys alone therefore cannot
+  take a contact over or lock the holder of the active keys out: it cannot
+  rotate the authority keys (S9), and a successor credential it signs
+  under the current head takes over only through the rules above. Since Phase 4
   every entry point applies one table (`Credentials::evaluate`), so an
   import and an admission cannot judge one card two ways, and the store
   applies the change under the lock of the contact and makes it durable
   before anything that depends on it is used. On the side that rotates,
   the successor is announced, and the new key answers, dials and is
   handed out, only once that step is in the vault, so a crash never
-  leaves a contact with a key the identity no longer holds. An
+  leaves a contact with keys the identity no longer holds. An
   announcement counts for the switch only once its link wrote it on the
   session it was made for (`Link::announce` returns the `Sent` that
   `mark_announced` takes), and a confirmation of the new key only for
   the record its session was admitted for.
-- Residual: a holder of the identity key and the active transport key can
-  produce continuity and is indistinguishable from the identity
-  (`THREAT_MODEL.md` adversary Q).
+- Residual: a holder of the authority keys and the active transport keys
+  can produce continuity and is indistinguishable from the identity
+  (`THREAT_MODEL.md` adversary Q). It cannot rotate the authority keys
+  without the recovery kit (S80).
+- Protocol v1: unchanged (rule F4 on credentials, PROTOCOL.md section
+  11.4). Continuity comes from a session authenticated under both key
+  families (section 4.9), and an EndpointUpdate carries the credential
+  with a page of the log (section 8.8). A rotation of the authority keys
+  is stored, with its credential, in one durable write before any of them
+  answers, dials or is handed out (section 16.4, S31).
 - Tests: `credential::tests` (the transitions of the review, simultaneous
   rotation, the property test that the key changes only through
   continuity or the user, the exhaustive table), `tests::contacts`,
@@ -277,8 +421,12 @@ Test area names refer to `docs/TEST_PLAN.md`.
   `tests/credentials.rs` (`the_new_key_reaches_no_peer_before_it_is_durable`,
   `a_rotation_ends_only_after_a_durable_switch`), mutation faults CR1 to
   CR9, CS1 to CS6, CS49, CS50 and CS54.
+- Lab model (design evidence, not product tests): `tests/hybrid.rs`
+  (`an_older_epoch_than_the_card_is_a_rollback_and_a_newer_one_a_successor`,
+  `a_rotation_consumes_the_kit_and_its_sheet_then_holds_the_current_keys`).
+- Product tests: Stage 3.
 
-### S49. A session of a retired transport key delivers nothing after the retirement
+### S49. A session of a retired transport key or of a superseded key state delivers nothing after the retirement
 
 - Mechanism: `Credentials::authorizes` says whether the card of a session
   still states the active key. When a key is retired, every session that
@@ -305,6 +453,15 @@ Test area names refer to `docs/TEST_PLAN.md`.
   write of the vault withdraws every session of the installation. A
   dial or an answer that is cancelled while its admission is made
   durable ends its withdrawal, so the store does not keep the session.
+- Protocol v1: extended to key states. When a log extension moves the head
+  of a contact (PROTOCOL.md section 16.3), every session of the identity
+  made under the previous head is withdrawn, and only credentials under
+  the new head open sessions from then on. When the record is put in
+  conflict or abandoned, every session of the identity is withdrawn. What
+  `Credentials::authorizes` says becomes whether the credential of a
+  session is under the head and states the active transport keys (section
+  11.4). The withdrawal itself, the slot of the contact and the duplicate
+  rule are unchanged.
 - Residual: a message the link returned before the withdrawal is the
   caller's to judge: what it would change in the contact state is
   applied by `LocalIdentity::apply` under the lock of the contact and only
@@ -322,6 +479,11 @@ Test area names refer to `docs/TEST_PLAN.md`.
   private network test (steps 6 to 8), `tests/credentials.rs`
   (`a_dial_cancelled_while_its_admission_is_made_durable_leaves_no_session`),
   mutation faults CR10 to CR17, CR34, CS8 to CS10 and CS53.
+- Lab model (design evidence, not product tests): `tests/hybrid.rs`
+  (`a_contact_follows_rotations_and_ignores_older_views`,
+  `two_histories_of_one_identity_are_duplicity_and_stay_so`).
+- Product tests: Stage 3 (withdrawal on a head that moves, a conflict, an
+  abandonment).
 
 ### S50. A session is admitted against the contact state of that moment
 
@@ -333,6 +495,8 @@ Test area names refer to `docs/TEST_PLAN.md`.
   then, decides, applies the change of the credentials and keeps the
   `Withdrawal` of the link in that one step, and nothing in the step
   waits. A retirement after that point withdraws the session (S49).
+- Protocol v1: unchanged. The record the admission reads includes the log
+  head and the conflict mark (PROTOCOL.md sections 6.2 and 16.3).
 - Tests: `tests/credentials.rs` in the core (a key retired while a dial
   is in progress gives no contact session; a key retired while the
   admission is made durable), `tests/store.rs` (concurrent operations on
@@ -342,7 +506,7 @@ Test area names refer to `docs/TEST_PLAN.md`.
 ### S51. The local identity goes in message 3 only to a key that may learn it
 
 - Mechanism: a dial admits the responder after message 2 and writes
-  message 3, which carries the local identity and card, only if
+  message 3, which carries the local identity, card and credential, only if
   `Admission::may_learn_local_identity` holds for the standing of the
   session the admission function returned, not for the admission it
   returned beside it: the proven key stands, as of that moment, for an
@@ -370,9 +534,17 @@ Test area names refer to `docs/TEST_PLAN.md`.
 - Residual: bytes the stream accepted before a withdrawal cannot be
   called back. The first 48 bytes of message 3 carry the local transport
   key, which identifies the local side to a responder that knows its
-  card. A local stream takes the 235 bytes in one write in practice.
+  card. A local stream takes the 6872 bytes in one write in practice.
 - Consequence: an outbound session is always a contact's, and none takes
   a slot of `MAX_UNKNOWN_SESSIONS`.
+- Protocol v1: strengthened. The responder is authenticated by both key
+  families before message 3 is written: message 2 is readable only by a
+  holder of both transport secret keys (PROTOCOL.md section 4.9), and
+  message 3 is sealed so that only that holder can read the initiator's
+  transport keys, card and credential. The dial is made only from the
+  credential the dial plan names, under the head of the log held, and not
+  to a contact in conflict or abandoned (section 4.4, check 1). The rest
+  of the entry is unchanged.
 - Tests: `tests/credentials.rs` in the core (withdrawal right after the
   admission, an older card of the active key, a conflicting card, a
   record deleted, declined or blocked during the dial, a full budget for
@@ -389,6 +561,13 @@ Test area names refer to `docs/TEST_PLAN.md`.
   are reached by changing the record while the dial waits for message
   2), mutation faults CR18, CR22 to CR24, CR35, CR40, CS15, CS16, CS108,
   CS111 and CS112.
+- Lab model (design evidence, not product tests):
+  `tests/hybrid_transcript.rs`
+  (`another_prologue_or_other_responder_keys_fail_at_the_first_message`,
+  `reflection_and_interleaving_fail`); the ProVerif model of the handshake
+  (`research/pq-lab/formal/RESULTS.md`): the secrecy of the initiator's
+  identity holds with either key family broken, and fails only with both.
+- Product tests: Stage 3.
 
 ### S52. Every session ends at its deadlines and on every failure
 
@@ -418,6 +597,12 @@ Test area names refer to `docs/TEST_PLAN.md`.
   admission says), fuzz target `session_frames` (partial frames, expiry
   at the deadline it works out itself), mutation faults CR16, CR25 to
   CR33 and CR39.
+- Protocol v1: extended to the fetch and to the initiator's log. The fetch
+  of a stream ends within `FETCH_TIMEOUT` (PROTOCOL.md section 18.5), and
+  a stream that has not sent a full request, or all the pages of the
+  initiator's log, within `HANDSHAKE_TIMEOUT` (sections 4.5 and 4.7) ends,
+  without a Close, through the same single end.
+- Product tests: Stage 3.
 
 ### S38. An invitation capability admits a request and does nothing else
 
@@ -446,6 +631,10 @@ Test area names refer to `docs/TEST_PLAN.md`.
   the core), `tests/store.rs`
   (`creating_and_revoking_an_invitation_are_atomic`), the private
   network test (step 8), mutation faults CS18 to CS21.
+- Protocol v1: unchanged. The capability is in the card, outside the
+  signed credential (PROTOCOL.md sections 11.1 and 12.2): cards that
+  differ only in their capability state the same credential, and a
+  capability is no part of what a log or a credential covers.
 
 ## Local identities
 
@@ -453,16 +642,17 @@ An installation may hold several local identities (`ARCHITECTURE.md`
 section 1.1). The mechanisms below are held by the contact store, the
 installation and the vault of Phase 4, and by the Tor adapter of Phase 3.
 
-### S39. Each local identity has its own identity, transport and Onion Service keys
+### S39. Each local identity has its own inception, authority, transport and Onion Service keys
 
 - Mechanism: every key of an identity is generated from the CSPRNG for
   that identity alone and held only in its context; S33 separates the
-  three keys within one identity. The installation refuses to create or
-  restore an identity whose identity key, transport key, transport key in
-  rotation or Onion Service key equals one held by another local
-  identity, and a vault that holds two such identities is refused when it
-  is opened, so one identity key is never held by two contexts (that
-  would be a form of multi-device, which version 1 does not have). Tor
+  keys within one identity. The installation refuses to create or
+  restore an identity whose inception (the identity), authority keys,
+  transport keys, transport keys in rotation or Onion Service key equals
+  one held by another local identity, and a vault that holds two such
+  identities is refused when it is opened, so the keys of one identity are
+  never held by two contexts (that would be a form of multi-device, which
+  Monolith Protocol v1 does not have). Tor
   refuses to publish a key it already holds, and so does the mock
   backend.
 - Tests: T-MI-1 and T-MI-9 (`tests/identities.rs` in the core),
@@ -504,7 +694,7 @@ installation and the vault of Phase 4, and by the Tor adapter of Phase 3.
   no capability, no Onion Service secret.
   The copies of its secret bytes are erased and its capabilities and
   pending requests dropped when it is closed. A party handed out before,
-  to a handshake in progress, keeps its transport key until it is
+  to a handshake in progress, keeps its transport keys until it is
   dropped, and so does the party the identity object itself holds, until
   the last reference to that object is gone; no getter hands it out after
   the deletion (best effort, `CRYPTOGRAPHY.md` section 8). A dial that
@@ -515,6 +705,10 @@ installation and the vault of Phase 4, and by the Tor adapter of Phase 3.
   a supervisor or a task that outlives the installation holds no
   authority. Its state stays in the vault; a write already under way
   ends on its own, holding the vault and nothing of the installation.
+- Protocol v1: the log, the credential, the conflict mark and the progress
+  of a fetch that a contact record holds (PROTOCOL.md section 16.3) are
+  part of that record, keyed by the local identity and the remote identity
+  like the rest.
 - Tests: T-MI-2 and T-MI-3 (`tests/identities.rs`), the private network
   test (step 8: two identities of one node hold one peer differently),
   `tests/identities.rs` and `tests/supervisor.rs` (a deleted identity
@@ -565,13 +759,17 @@ installation and the vault of Phase 4, and by the Tor adapter of Phase 3.
   answers at its own service, and a card of one identity that names the
   service of another gets no session; T-MI-6), `tests/supervisor.rs`
   (the supervisors of two identities do not touch each other).
+- Protocol v1: unchanged. The fetch of a service answers only for the
+  identity of that service, with that identity's log and credentials
+  (PROTOCOL.md section 18.2).
 
 ### S44. A peer of one local identity learns nothing about the others
 
 - Mechanism: no message, field or card names a local identity other than
-  the one of the session (S24), a card is signed by one identity and
-  names only its own endpoints, and a peer is answered only with what
-  that identity holds. Peers are never told the number of local
+  the one of the session (S24), a credential is signed by one identity and
+  states only its own endpoints, and a peer is answered only with what
+  that identity holds. A fetch is answered from the log and credentials
+  of the identity of that service alone (PROTOCOL.md section 18.2). Peers are never told the number of local
   identities, their labels or their state. What one identity sends does
   not depend on another's records; shared resources are the residual of
   `THREAT_MODEL.md` adversary S.
@@ -1045,18 +1243,33 @@ listed in `mutation/README.md`.
 
 ### S10. Every network read has a strict upper bound before allocation
 
-- Mechanism: the three handshake messages have fixed sizes, 48, 48 and 235
-  bytes, and the handshake functions take them as arrays of exactly that
-  size; `MessageBuffer` collects exactly that many bytes from the stream
-  and not one more. A transport frame is read by first reading its 2-byte length,
-  rejecting values outside the range allowed in the current state, and then
-  filling a buffer for exactly that length. The length was checked first,
-  so the buffer is never larger than the limit of the state: one padding
-  block before a session is confirmed, one maximum frame after. No other
-  allocation size comes from peer input.
+- Mechanism: the four handshake messages have fixed sizes, 3184, 3184,
+  6872 and 1600 bytes (PROTOCOL.md section 4.2), and the handshake
+  functions take them as arrays of exactly that size; `MessageBuffer`
+  collects exactly that many bytes from the stream and not one more. A
+  fetch request is 56 bytes (section 18.3). A transport frame is read by
+  first reading its 2-byte length, rejecting values outside the range
+  allowed in the current state, and then filling a buffer for exactly that
+  length. The length was checked first, so the buffer is never larger than
+  the limit of the state: one padding block before a session is confirmed,
+  the padded size of a page of at most 8 events in LogExchange, one
+  maximum frame after. The two reads whose size the peer states are
+  bounded before the allocation too: the length of a fetch answer must be
+  5121 + 5462 x n with n from 1 to 8 (section 18.4), at most 48821 bytes
+  with its own length, and a page whose length is not 10 + 5462 x n, or
+  whose count of events is 0 or above 8, is refused before any signature
+  is checked (section 17.1). No other allocation size comes from peer
+  input. A log has no length bound but is never read whole: a connection
+  takes at most 64 events, a page at a time (section 17.4).
 - Tests: T-FRAME-1 to T-FRAME-6, fuzz targets `frame_stream`,
   `frame_plaintext`, `handshake_responder`, `handshake_initiator` and
   `session_frames`.
+- Lab model (design evidence, not product tests): `tests/hybrid.rs`
+  (`a_page_holds_at_most_eight_consecutive_events_and_is_checked_before_any_signature`,
+  `a_log_has_no_length_bound_and_is_followed_across_connections`),
+  `tests/hybrid_transcript.rs` (`a_truncated_or_extended_message_fails`).
+- Product tests: Stage 3 (fuzz targets for the fetch answer, the log page
+  and the key event, IMPLEMENTATION_PLAN.md section 3).
 
 ### S11. Every protocol field has an explicit maximum
 
@@ -1064,6 +1277,14 @@ listed in `mutation/README.md`.
   the maximum as a required argument for every variable-size read; there is
   no unbounded read function. All maxima live in
   `monolith_protocol::limits`.
+- Protocol v1: the new maxima are those of PROTOCOL.md sections 16.1
+  (event, 5462 bytes), 11.5 (credential, 5079 bytes), 17.1 and 17.4 (8
+  events a page, 64 events a connection), 18 (8 fetch requests a stream,
+  an answer of at most 48817 bytes after its length) and 19.2 (the forms
+  of the kit), with the values of `RESOURCE_LIMITS.md`.
+- Lab model (design evidence, not product tests): `tests/hybrid.rs`
+  (`a_page_holds_at_most_eight_consecutive_events_and_is_checked_before_any_signature`).
+- Product tests: Stage 3 (max and max+1 for each new field).
 - Tests: T-FIELD-* (max and max+1 for every field), property tests.
 
 ### S19. Application data is accepted only in an authenticated state
@@ -1086,12 +1307,25 @@ listed in `mutation/README.md`.
   (a chat message before confirmation, sent and received), fuzz target
   `handshake_responder` (nothing is delivered before confirmation, under
   the records none, blocked, requested and accepted).
+- Protocol v1: unchanged in shape. For the responder "authenticated" now
+  means after the initiator's first frame after message 4 decrypts (its
+  ML-KEM transport key is proven by the `skem` of message 4) and its log
+  and credential have verified (PROTOCOL.md sections 4.7 and 4.9). Until
+  then the session is in LogExchange (section 7), which accepts nothing
+  but LogPage frames from the initiator, and nothing is delivered or
+  changed for the peer. A LogPage frame the responder sends to a restoring
+  initiator (section 4.8) is taken only by an initiator that marked itself
+  as restoring, and is otherwise a violation.
+- Product tests: Stage 3.
 
 ### S26. The parser never buffers an attacker-controlled amount of data
 
-- Mechanism: the largest unit the parser holds is one frame (S10). No
-  message spans frames. File data is written to disk chunk by chunk; chat
-  text fits in one frame.
+- Mechanism: the largest unit the parser holds is one frame (S10): at most
+  a fetch answer of 48821 bytes, read after its length was checked, in
+  Protocol v1. No message spans frames. A log is read one page at a time,
+  and one connection gives at most 64 events (PROTOCOL.md section 17.4).
+  File data is written to disk chunk by chunk; chat text fits in one
+  frame.
 - Tests: T-RES-1 (memory high-water mark under hostile input), fuzzing with
   an allocation limit.
 
@@ -1101,19 +1335,34 @@ listed in `mutation/README.md`.
   `unwrap`, `expect`, `panic!`, unchecked indexing and unchecked arithmetic
   in non-test code. Each session runs in its own supervised task, so a bug
   that still panics ends one session, is counted, and does not take the
-  process down. State is written only after validation (S28).
+  process down. State is written only after validation (S28). In Protocol
+  v1 the work a peer can cause is bounded too: at most 8 composite
+  verifications for a page, 64 events for a connection and one credential
+  (PROTOCOL.md sections 4.5 and 17.4), and an invalid page changes nothing
+  and ends the connection (section 17.2).
 - Tests: all fuzz targets, T-MAL-*.
 
 ### S30. Signed structures have exactly one valid encoding
 
-- Mechanism: contact cards are fixed-layout byte
-  strings with no optional ordering, no maps and no variable-width integers.
-  The decoder accepts exactly one encoding of each value and rejects
-  trailing bytes. The bytes that are signed are produced by a dedicated
-  function, separate from the transport encoder, so a change to the
-  transport layout cannot change what a signature covers.
+- Mechanism: cards, credentials, key events, log pages, fetch requests and
+  answers and the forms of the recovery kit are fixed-layout byte strings
+  with no optional ordering, no maps and no variable-width integers
+  (PROTOCOL.md sections 11, 16, 17, 18 and 19). The decoder accepts
+  exactly one encoding of each value and rejects trailing bytes. The bytes
+  that are signed are built field by field by a dedicated function,
+  separate from the transport encoder (sections 11.5 and 16.1), so a
+  change to the transport layout cannot change what a signature covers. A
+  composite signature has one encoding, 3373 bytes, and one that has
+  another length is invalid (section 10.5). No identifier or digest covers
+  signature bytes (S74).
 - Tests: T-CARD-* (bit flips, trailing bytes, non-canonical base32),
   property tests.
+- Lab model (design evidence, not product tests): `tests/hybrid.rs`
+  (`the_card_is_compact_canonical_and_catches_typing_errors`,
+  `the_card_is_version_1_and_a_card_of_the_classical_baseline_is_refused`),
+  `tests/protocol_vectors.rs` (`the_pages_hold_the_logs`).
+- Product tests: Stage 3 (round trips and refusals for the card, the
+  event, the credential, the kit and the page).
 
 ## Resources
 
@@ -1264,7 +1513,12 @@ listed in `mutation/README.md`.
   and `deny.toml` allows it only under those crates. Third-party crates
   that read the operating system source for their own use (`ahash` seeds
   its hash keys from `getrandom`) are listed in `DEPENDENCIES.md`. A failure of the source fails the operation; there is no
-  fallback. A
+  fallback. In Protocol v1 the same source and the same rule
+  cover the ephemeral X25519 and ML-KEM keys and the random input of every
+  encapsulation of a handshake, the nonces and salts of the fetch, the seeds
+  of the authority, transport and next keys and the secret of the kit, and
+  the 32 random bytes of every hedged ML-DSA signature (PROTOCOL.md
+  sections 4.1, 10.3 to 10.6, 18 and 19.1). A
   handshake with fixed ephemeral keys can be built only in the tests of
   that crate and in a build made with `--cfg fuzzing`; no cargo feature
   enables it, so it cannot be switched on through a dependency. The
@@ -1281,7 +1535,7 @@ listed in `mutation/README.md`.
 ### S18. Secrets and sensitive values do not appear in ordinary logs
 
 - Mechanism: types that hold secrets, message content, onion addresses,
-  identity keys, fingerprints, filenames, capabilities and isolation tokens
+  authority keys, fingerprints, filenames, capabilities and isolation tokens
   do not derive `Debug` and do not implement `Display`. Their hand-written
   `Debug` prints `[redacted]`, or sizes and a type name where that is all
   there is to say. A type that is made only of such types may derive
@@ -1297,6 +1551,10 @@ listed in `mutation/README.md`.
   `MessageView`) and the stored entries print neither the text nor the
   identifier, the events of the runtime carry no message text, and the
   key of the message store prints `[redacted]`.
+- Protocol v1: unchanged. The new types are secret or identifying and get
+  a redacted `Debug` the same way: the authority, next authority and
+  transport keys, the kit and its forms, the log and its events, the
+  credential, the pages and the fetch request and answer.
 - Tests: unit tests per type (among them `messages::tests` and
   `api::tests` for message text, mutation fault MR19), T-LOG-1 (run the
   malicious-peer suite with logging at maximum verbosity and search the
@@ -1305,16 +1563,17 @@ listed in `mutation/README.md`.
 
 ### S34. Session keys and ephemeral keys never leave the session objects
 
-- Mechanism: the ephemeral private key, the chaining key and the cipher
-  keys of a session exist only inside the Noise state that a handshake or
+- Mechanism: the ephemeral private keys (X25519 and ML-KEM-1024), the KEM
+  shared secrets, the chaining key and the cipher keys of a session exist only inside the Noise state that a handshake or
   session object owns. No function of `monolith-session` returns them, no
   type that holds them can be serialized or cloned, and the crate has no
   storage and no logging. There is no resumption, no pre-shared key and no
   ticket, so nothing of one session is input to another. A session drops
   its cipher keys when it ends, not when its object is dropped. The
-  transport private key is the only secret that outlives a session; it is
-  held in a type that erases it on drop and is passed to the Noise
-  library by reference.
+  transport private keys, the X25519 and the ML-KEM-1024 key, are the only
+  secrets of the session layer that outlive a session; they are held in
+  types that erase them on drop and are passed to the Noise engine by
+  reference. Protocol v1: unchanged.
 - Residual: erasure is best effort, and the Noise library does not erase
   what it holds itself (`CRYPTOGRAPHY.md` section 8).
 - Tests: review of the public API of `monolith-session`; `Debug` tests of
@@ -1329,6 +1588,17 @@ listed in `mutation/README.md`.
   frame. The protocol has no error message, and Close has an empty body
   and is not sent after a violation. What went wrong is a value for local
   use that carries no data from the peer; the caller closes the stream.
+- Protocol v1: extended to the fetch and to the initiator's log. A fetch
+  request that matches no credential, a handshake message that fails a
+  check and a page that is invalid are each answered by the close of the
+  stream and nothing else (PROTOCOL.md sections 4.5, 17.2 and 18.2). The
+  one thing the responder sends before it has admitted an initiator is the
+  pages of section 4.8, which S79 states.
+- Lab model (design evidence, not product tests):
+  `tests/hybrid_transcript.rs`
+  (`every_changed_byte_fails_at_its_own_message`); the same close after
+  the same work in the probe of S79.
+- Product tests: Stage 3.
 - Tests: T-ORACLE-4, `tests::handshake` and `tests::frames` (every failure
   returns an error and nothing to write), fuzz targets `handshake_responder`
   and `session_frames`.
@@ -1369,8 +1639,8 @@ listed in `mutation/README.md`.
 
 - Mechanism: the vault is replaced by write-to-temporary, fsync, rename,
   fsync-directory, and created under another name and linked into place.
-  The identity key is never modified in place; every write produces a
-  complete new file that carries it, with the whole installation in it.
+  The authority keys are never modified in place; every write produces a
+  complete new file that carries them, with the whole installation in it.
   The contact store applies a change in memory under the lock of the
   contact and stamps it with a generation; whatever grants on the basis of
   the change (message 3, a returned link, the success of a user command)
@@ -1405,6 +1675,15 @@ listed in `mutation/README.md`.
   What an admission records without a session following (a refused dial,
   an answer or a dial without a slot) is made durable before the refusal
   is returned.
+- Protocol v1: extended. A log, a credential, a conflict mark, fetched
+  keys and the progress of a fetch are durable before they are used
+  (PROTOCOL.md sections 16.3, 17.4 and 18.4). A rotation is one durable
+  write of the event, the new authority keys, the credential and the new
+  kit, made before any of them answers, dials, is sent or is handed out
+  (section 16.4), so a rotation and its new kit are durable before the new
+  keys are used.
+- Product tests: Stage 3 (a crash at every step of a rotation, of a
+  fetch and of taking a log).
 - Tests: T-CRASH (`vault::tests`: a write or a creation stopped at every
   step leaves the old or the new vault, with every combination of what a
   crash keeps; `tests/store.rs`: every critical change stopped at every
@@ -1439,10 +1718,271 @@ listed in `mutation/README.md`.
   is dialed only while it has queued messages, no Ping is sent to keep a
   session alive (one is sent only to probe a duplicate session), and a
   session with nothing to carry is closed after `SESSION_LINGER`
-  (`adr/0009-session-manager.md`).
+  (`adr/0009-session-manager.md`). Protocol v1: unchanged. The fetch
+  (PROTOCOL.md section 18.4) happens only as part of a dial that the user
+  caused, and an answer to a fetch is made only to a request.
 - Tests: ban list in `deny.toml`; T-NET-1 for a dial and for the CLI
   without Tor. T-NET-1 has no idle step: the idle run of
   `docs/TEST_PLAN.md` section 11 (no traffic besides Tor's own) has no
   test yet. `tests/runtime.rs` in the core checks that a runtime dials
   nobody without a queued message and closes an idle session (mutation
   fault MR25).
+
+## Monolith Protocol v1
+
+The invariants that Monolith Protocol v1 adds. None exists in the classical
+baseline. The mechanism of each is the sections of `docs/PROTOCOL.md` that
+realize it; the code of Stages 2 and 3 of `docs/IMPLEMENTATION_PLAN.md`
+implements them. A test named from `research/pq-lab` runs the lab model of
+the design and shows that the design has the property; it is not a test of
+the product. Where a property has no test yet, the entry says "product
+tests: Stage 3".
+
+### S73. No path accepts a key, a card, a credential, a key event or a session on one family alone
+
+- Rationale: the guarantees of the protocol hold if either family of
+  primitives holds, the classical (X25519, Ed25519) or the post-quantum
+  (ML-KEM, ML-DSA). A path that accepted on one family would give the
+  guarantee of that family alone.
+- Mechanism: every signature is a composite signature that is valid only
+  if both components verify; there is no mode that checks one (PROTOCOL.md
+  section 10.5). A key event and a credential carry one (sections 16.1 and
+  11.5), and the commitment to the next keys covers the whole composite
+  public key. A transport key is a pair, an X25519 and an ML-KEM-1024 key,
+  each of which must be valid (sections 10.2 and 10.3), and the transport
+  commitment of a card and of a credential covers both (section 11.1). A
+  session is authenticated by both families: message 2 proves both
+  transport secret keys of the responder, and the initiator's keys are
+  proven by message 3 (X25519) and by the first frame after message 4
+  (ML-KEM), so the responder admits nothing before both (section 4.9).
+- Residual: the composite is unforgeable if either component is, and no
+  more (RFC 10073); ML-DSA-65 is category 3 where ML-KEM-1024 is category
+  5.
+- Tests: lab model (design evidence, not product tests): `tests/hybrid.rs`
+  (`a_composite_signature_needs_both_components_from_the_same_keys`,
+  `a_component_made_outside_the_composite_does_not_verify_inside_it`),
+  `tests/composite.rs`
+  (`the_composite_matches_the_test_vector_of_rfc_10073`),
+  `tests/matrix.rs`
+  (`hybrid_xk_with_a_hybrid_card_needs_both_families_of_each_kind`,
+  `a_classical_card_is_the_weak_link_of_a_hybrid_handshake`,
+  `every_construction_holds_when_nothing_is_broken_and_falls_when_everything_is`),
+  and the ProVerif model of the handshake
+  (`research/pq-lab/formal/RESULTS.md`): with X25519 broken and with
+  ML-KEM broken the secrecy of the initiator's identity and both
+  correspondences hold, and with both broken ProVerif finds the expected
+  attack. The model leaves out signatures, the log and the fetch. Product
+  tests: Stage 3.
+
+### S74. No identifier or digest covers signature bytes
+
+- Rationale: RFC 10073 claims existential unforgeability and not strong
+  unforgeability: a second valid signature over the same message may
+  exist. A digest that covered a signature would let one event or
+  credential have two identifiers.
+- Mechanism: the digest of a key event is taken over its signed bytes,
+  never over its signature (PROTOCOL.md section 16.1), so the identity,
+  the digest that the next event names and the digests that cards and kits
+  name do not depend on a signature. The protocol identifies nothing by
+  the bytes of a signature, never compares signatures, and computes every
+  digest over signed bytes (section 10.5). A held event is checked by its
+  signature, not by its digest alone (section 17.2, rule 3).
+- Tests: lab model: `tests/hybrid.rs`
+  (`the_digest_of_an_event_does_not_depend_on_its_signature`,
+  `a_responder_that_holds_the_whole_log_still_verifies_every_page`: an
+  event whose signature was spoiled keeps its digest and is caught only by
+  the verification), `tests/protocol_vectors.rs`
+  (`the_events_form_a_valid_log_that_the_kits_rotate_and_abandon`).
+  Product tests: Stage 3.
+
+### S75. The fetch answers only a holder of the card, and its answer is sealed under a key that no other answer uses
+
+- Rationale: the fetch hands out an identity's log and credential, which
+  are not secret from its contacts and must not be a service to anyone who
+  has only an onion address; and no key and nonce pair may seal two
+  plaintexts.
+- Mechanism: a request carries a tag under a key derived from the identity
+  and the transport commitment of the card (PROTOCOL.md section 18.1); the
+  responder checks the tag in constant time under each credential it
+  accepts for fetching, and answers nothing and closes if none matches, so
+  a request without the card is not told apart from a broken one (section
+  18.2). Each answer is sealed under a key derived from the card
+  commitments, the request and a fresh 16-byte salt, with the request as
+  associated data, so no two answers share a key. What the responder
+  answers depends only on the request and on its own log and credentials.
+  The initiator checks the length of an answer before it reads the rest,
+  and checks the log and the credential against the card before it stores
+  anything (sections 18.4 and 11.6): a stream redirected to another
+  service gives an answer that fails. A responder answers at most 8
+  requests on a stream (section 18.3). This is not access control: whoever
+  holds the card can fetch (section 4.6).
+- Tests: lab model: `tests/hybrid.rs`
+  (`the_fetch_answers_only_a_holder_of_the_card`,
+  `every_answer_is_sealed_under_its_own_key`,
+  `an_endpoint_that_is_not_the_identity_cannot_answer_for_it`,
+  `a_retired_credential_still_fetches_until_it_is_dropped`,
+  `a_server_that_rolls_back_is_refused`), `tests/protocol_vectors.rs`
+  (`the_fetch_request_and_answer_reproduce_and_open`). The cost of
+  refusing an invalid fetch request is 2.6 microseconds, median of 201
+  runs (`research/pq-lab/results/bench-hybrid-windows.md`). Product tests:
+  Stage 3.
+
+### S76. A contact in conflict trusts nothing of the identity until the user decides, and no later log clears it
+
+- Rationale: two valid histories of one identity show that one key state
+  signed both. No later event can tell which history the owner meant, so
+  no automatic choice is safe.
+- Mechanism: a valid event that differs from the held one at a sequence
+  number marks the record in conflict; every session of the identity is
+  withdrawn (S49), the identity opens no session, no credential of it is
+  taken and no page is taken, and the user is shown both events
+  (PROTOCOL.md sections 16.3 and 17.2). The initiator does not dial a
+  contact in conflict (section 4.4), a credential of such a record is
+  refused (section 11.6, rule 1), and a responder sends the pages of
+  section 4.8 only if the record is not in conflict. The mark is durable
+  (S31) and no log clears it: the user may only delete the record. A page
+  that is invalid is never the cause of a mark (section 17.2). The events
+  prove the duplicity whoever brings them, so the mark is set whatever the
+  standing of the peer that brought them (section 4.7).
+- Residual: first seen decides, and two contacts may hold different
+  histories (`IDENTITY_LIFECYCLE.md` section 7).
+- Tests: lab model: `tests/hybrid.rs`
+  (`two_histories_of_one_identity_are_duplicity_and_stay_so`,
+  `a_history_that_parted_earlier_is_found_by_asking_back`,
+  `a_page_of_another_identity_or_a_forged_event_is_refused`,
+  `a_gap_a_reordering_or_another_identity_breaks_the_chain`). Product
+  tests: Stage 3.
+
+### S77. A device never signs a key event at a sequence number it has seen signed
+
+- Rationale: a device restored from an old backup that rotated again with
+  a used kit would sign a second history of its own identity, which every
+  contact would take for duplicity.
+- Mechanism: a device signs an event only at the sequence number that
+  follows the head it holds, and never at one at which it has seen an
+  event signed (PROTOCOL.md section 16.4). A device restored from a backup
+  signs nothing until it knows the head of its own log, which it learns
+  from the pages of section 4.8 and takes as the longest log any contact
+  gave; a kit that names an event it holds that is not the head is a used
+  kit and is refused (section 19.3 and `IDENTITY_LIFECYCLE.md` section
+  6.3). A device that marked itself as restoring takes those pages only as
+  the first frames from the responder (section 4.8).
+- Residual: a device with no backup holds no key that a contact accepts
+  and cannot recover the identity (`IDENTITY_LIFECYCLE.md` section 6.2).
+- Tests: lab model: `tests/hybrid.rs`
+  (`a_device_restored_from_an_old_backup_must_not_rotate_with_a_used_kit`,
+  `a_stolen_device_is_recovered_from_the_kit_and_the_thief_is_left_behind`),
+  `tests/protocol_vectors.rs`
+  (`the_kits_name_their_events_and_give_the_committed_keys`). Product
+  tests: Stage 3.
+
+### S78. Every received ML-KEM key passes the FIPS 203 checks before it is used or stored
+
+- Rationale: a key that is not reduced decodes to another key than it
+  encodes, and a sender may choose it to make two parties disagree or to
+  attack the encapsulation.
+- Mechanism: an encapsulation key is 1568 bytes and passes the modulus
+  check of FIPS 203 section 7.2, and a ciphertext is 1568 bytes
+  (PROTOCOL.md section 10.3). The rule applies to the ML-KEM transport key
+  in a credential and in message 3, and to the ephemeral ML-KEM keys in
+  messages 1 and 2; a key that fails is refused before it is used or
+  stored. A credential is decoded with that check before section 11.6
+  looks at it (section 11.5, rule 4). Decapsulation uses implicit
+  rejection and nothing branches on the validity of a ciphertext. A side
+  keeps the seed of each of its own ML-KEM key pairs and never loads a
+  decapsulation key from anywhere else.
+- Tests: lab model: `tests/vectors.rs`
+  (`ml_kem_1024_matches_wycheproof_and_the_fips_203_input_checks`: the
+  ML-KEM-1024 vectors of Wycheproof and the CCTV keys that are not
+  reduced), `tests/clatter_vectors.rs`
+  (`the_hybrid_xk_gives_the_bytes_of_clatter`). Product tests: Stage 3.
+
+### S79. Before the initiator is authenticated, nothing the responder sends depends on what it holds of the initiator, and every event the initiator sends is verified, held or not
+
+- Rationale: a responder that answered differently for an identity it
+  knows would tell anyone who holds a card, which is not a secret, whether
+  the responder knows that identity and at which state, and that is
+  contact information.
+- Mechanism: message 4 is empty, and the initiator's log is sent in pages
+  from the inception whatever the responder holds, a function of the
+  initiator's own log alone (PROTOCOL.md sections 4.2 and 4.7). The
+  responder reads every page, their number fixed by the first page's
+  count, and verifies every event, the held ones included, before it
+  checks the credential. Before the credential verifies it sends nothing
+  but the end of the connection and changes nothing it holds but a
+  conflict mark (S76). It never dials the endpoint of message 3 (S8). A
+  prober sees the same close after the same work whether the responder
+  knows the identity or not. What a fetch answers depends only on the
+  request and the responder's own log (section 18.2).
+- Residual: two exceptions, stated in PROTOCOL.md. First, section 4.8: a
+  responder sends the events that follow the initiator's pages, then
+  Close, to a peer that proved the transport keys of a credential of the
+  identity under a key state the responder holds other than the head,
+  after every page agreed with what it holds and the credential verified
+  with the keys of that state, and only if the record is not in conflict
+  and not abandoned; it admits nothing and stores nothing. What it shows
+  is that it holds the identity, to a holder of the identity's keys.
+  Second, section 4.7: for a log longer than 64 events whose events before
+  the last 64 the responder does not hold, the responder reads every page,
+  ends the connection and keeps nothing, and the initiator learns by the
+  timing of that close whether the responder holds the early part of its
+  log; it applies to initiators with a log of more than 64 events
+  (`THREAT_MODEL.md` section 10.2).
+- Tests: lab model: `tests/hybrid.rs`
+  (`what_the_initiator_sends_does_not_depend_on_what_the_responder_holds`,
+  `a_responder_that_holds_the_whole_log_still_verifies_every_page`,
+  `the_responder_takes_the_initiator_log_from_its_pages`). Measured in the
+  lab (`research/pq-lab/results/bench-hybrid-windows.md`, median of 201
+  runs): a page of 8 events costs 2820 microseconds verified from nothing
+  and 2776 offered to a contact that holds it. The two exceptions have no
+  lab test. Product tests: Stage 3.
+
+### S80. The device holds the next authority keys only between the making of a kit and its confirmation or refusal, and no backup holds them
+
+- Rationale: the next keys are what a rotation, a recovery and an
+  abandonment need; whoever holds them with the current keys can take the
+  identity over, so they must not stay on the device or in anything copied
+  from it.
+- Mechanism: the next authority keys are derived from the secret of the
+  recovery kit (PROTOCOL.md section 19.1) and live, after the user has
+  confirmed the kit, in the kit alone (section 10.6). The device keeps
+  them from the making of a kit until the user confirms or refuses it, and
+  a rotation stores the new kit only until that confirmation (section
+  16.4). A backup never holds them (`IDENTITY_LIFECYCLE.md` section 5.2).
+  A kit is used only to rotate, and only against the commitment of the
+  head the device holds (section 19.3).
+- Residual: before the kit is confirmed the device holds the next keys; a
+  user who declines the kit has an identity that can never rotate.
+- Tests: lab model: `tests/hybrid.rs`
+  (`the_device_erases_the_next_keys_once_the_kit_is_confirmed`,
+  `a_rotation_consumes_the_kit_and_its_sheet_then_holds_the_current_keys`,
+  `without_a_kit_the_identity_cannot_rotate_recover_or_be_abandoned`,
+  `the_kit_gives_the_committed_keys_and_its_forms_catch_typing_errors`).
+  Product tests: Stage 3 (including that no backup holds the next keys).
+
+### S81. Every event a contact takes is verified from the inception of its own copy of the log, and no state is taken on trust
+
+- Rationale: a checkpoint or a trusted summary of a log would let whoever
+  supplies it choose the state of the identity.
+- Mechanism: a side that holds nothing of an identity takes only a page
+  that starts at the inception, whose digest is the identity it expects,
+  and verifies it event by event (PROTOCOL.md sections 16.2 and 17.2). An
+  event at a held sequence number is verified too (rule 3). The verifier
+  needs a state of fixed size, 2088 bytes, and no event is taken without
+  it; what a connection bounds is the work, 8 events a page and 64 a
+  connection (section 17.4), not the length of the log, and nothing of the
+  log is skipped. What a side kept as progress of a fetch is what it
+  verified. A credential under a head the side has not reached is refused
+  (section 11.6).
+- Tests: lab model: `tests/hybrid.rs`
+  (`a_log_verifies_from_its_inception_and_the_identity_is_its_digest`,
+  `a_gap_a_reordering_or_another_identity_breaks_the_chain`,
+  `a_page_of_another_identity_or_a_forged_event_is_refused`,
+  `a_log_has_no_length_bound_and_is_followed_across_connections`,
+  `a_credential_under_a_head_the_contact_has_not_reached_is_refused`),
+  `tests/protocol_vectors.rs`
+  (`the_events_form_a_valid_log_that_the_kits_rotate_and_abandon`,
+  `the_pages_hold_the_logs`). Following 64 events in one connection costs
+  19641 microseconds, 57 of them verified, median of 201 runs
+  (`research/pq-lab/results/bench-hybrid-windows.md`). Product tests:
+  Stage 3.
