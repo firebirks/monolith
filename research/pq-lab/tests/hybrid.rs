@@ -2,7 +2,7 @@
 //! event logs and pre-rotation, the recovery kit, what a contact keeps and
 //! how it follows a log page by page, the composite signature, the card,
 //! the credential, the handshake payloads and the fetch exchange. Each test
-//! states a rule of `docs/hybrid/PROTOCOL.md` or
+//! states a rule of `docs/PROTOCOL.md` or
 //! `docs/IDENTITY_LIFECYCLE.md` and tries to break it.
 
 use pq_lab::hybrid::*;

@@ -1,7 +1,7 @@
 # ADR 0002: Session protocol
 
 Status: superseded by ADR 0016 (2026-12-05) for Monolith Protocol v1,
-whose handshake is the hybrid XK of `docs/hybrid/PROTOCOL.md`; the rules
+whose handshake is the hybrid XK of `docs/PROTOCOL.md` section 4; the rules
 F1 to F5 are carried over. This record stays as the decision of the
 classical baseline, which the product crates implement until the hybrid
 protocol lands.

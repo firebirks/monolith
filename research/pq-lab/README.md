@@ -1,7 +1,7 @@
 # pq-lab
 
 Research prototypes for `docs/POST_QUANTUM_RESEARCH.md` and for Monolith
-Protocol v1, the hybrid protocol of `docs/hybrid/`. Nothing here is
+Protocol v1, the protocol of `docs/PROTOCOL.md`. Nothing here is
 product code, nothing in the product depends on it, and it is a separate
 cargo project (its own `[workspace]`), so the product's build, tests,
 `cargo deny` and CI never see it. It builds with Rust 1.85.1, the
@@ -103,9 +103,9 @@ names of its time, `*-v2.csv`.
 - The research cards (`src/card.rs`) use the shape of RFC 10073, not the
   RFC: no OIDs, and their Ed25519 prefixes the context length to the
   message. The composite of `src/hybrid.rs` is the RFC's construction.
-- The model has no transport for the log a recovering device needs from a
-  contact (`docs/hybrid/PROTOCOL.md` section 12): its tests hand the log
-  over directly.
+- The model has no transport for the log a recovering device obtains from
+  a contact (`docs/PROTOCOL.md` section 4.8): its tests hand the log over
+  directly.
 - The oracle models a complete break of a family. Partial breaks (a cost
   per key that is high but feasible) are discussed in the document, not
   simulated.

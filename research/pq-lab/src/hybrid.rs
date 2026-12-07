@@ -1,9 +1,9 @@
-//! A model of Monolith Protocol v1, the hybrid protocol of
-//! `docs/hybrid/PROTOCOL.md`: the composite authority keys of an identity
-//! and its key event log, the offline recovery kit that holds the next
-//! keys, the signed credential, the compact card, log pages and how a
-//! contact follows a log page by page, and the fetch exchange that delivers
-//! pages and the credential to a holder of the card.
+//! A model of Monolith Protocol v1, the protocol of `docs/PROTOCOL.md`:
+//! the composite authority keys of an identity and its key event log, the
+//! offline recovery kit that holds the next keys, the signed credential,
+//! the compact card, log pages and how a contact follows a log page by
+//! page, and the fetch exchange that delivers pages and the credential to
+//! a holder of the card.
 //!
 //! The model exists to test the rules of the specification (binding,
 //! substitution, rollback, duplicity, pre-rotation, the recovery kit, the
@@ -30,7 +30,7 @@ pub const CARD_VERSION: u8 = 1;
 /// The version byte of the recovery kit.
 pub const KIT_VERSION: u8 = 1;
 
-// The labels of `docs/hybrid/PROTOCOL.md` section 2.1. Every one has the
+// The labels of `docs/PROTOCOL.md` section 3. Every one has the
 // form `MONOLITH-V1-<NAME>`; the classical baseline's have the form
 // `MONOLITH-<NAME>-V1`, so no label of one is a label of the other.
 /// The handshake prologue starts with it.
@@ -58,7 +58,7 @@ pub const LABEL_FETCH_RESPONSE: &[u8] = b"MONOLITH-V1-FETCH-RESPONSE";
 pub const LABEL_KIT_SEED: &[u8] = b"MONOLITH-V1-KIT-SEED";
 /// The check bytes of a recovery kit.
 pub const LABEL_KIT_CHECK: &[u8] = b"MONOLITH-V1-KIT-CHECK";
-/// The PSK of the XXpsk0 alternative (not adopted; `SECURITY.md` section 6).
+/// The PSK of the XXpsk0 alternative (not adopted; `THREAT_MODEL.md` section 8).
 pub const LABEL_CARD_PSK: &[u8] = b"MONOLITH-V1-CARD-PSK";
 
 /// Every label, with the composite's last.

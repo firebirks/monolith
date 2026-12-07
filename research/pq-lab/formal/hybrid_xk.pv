@@ -1,6 +1,6 @@
 (* Symbolic model of the handshake of Monolith Protocol v1 (hybrid):
-   Noise_hybridXK_25519+MLKEM1024_ChaChaPoly_SHA256, as docs/hybrid/PROTOCOL.md
-   section 9 states it.
+   Noise_hybridXK_25519+MLKEM1024_ChaChaPoly_SHA256, as docs/PROTOCOL.md
+   section 4 states it.
 
    Status: run with ProVerif 2.05 on 2026-12-05 and 2026-12-07;
    RESULTS.md records what it shows and what it does not.

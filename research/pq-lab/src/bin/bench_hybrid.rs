@@ -338,7 +338,7 @@ fn main() {
         })
     );
     // A responder that already holds the whole log does the same
-    // verifications as one that holds nothing (SECURITY.md section 7.2).
+    // verifications as one that holds nothing (THREAT_MODEL.md section 10.2).
     let mut held8 = Known::first(&page8, &long.ctl.identity()).unwrap();
     println!(
         "| offer a page of {MAX_PAGE_EVENTS} events the contact already holds (every signature checked) | {:.0} |",

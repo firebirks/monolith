@@ -43,6 +43,17 @@ record the final verifications of Phases 3 to 8. Nothing here has been
 audited. Monolith is still experimental software. Do not rely on it for
 high-stakes or production use yet.
 
+Monolith's first public release will use Monolith Protocol v1, a hybrid
+protocol whose confidentiality and authenticity hold if either the
+classical (X25519, Ed25519) or the post-quantum (ML-KEM, ML-DSA) family
+of primitives holds (ADRs 0016 to 0018). `docs/PROTOCOL.md`,
+`docs/CRYPTOGRAPHY.md`, `docs/THREAT_MODEL.md`,
+`docs/SECURITY_INVARIANTS.md` and `docs/RESOURCE_LIMITS.md` specify it;
+the code does not implement it yet (`docs/IMPLEMENTATION_PLAN.md`). The
+code implements the classical baseline, the unreleased earlier design,
+and the sections its comments cite are those of the documents at commit
+c9071fc (tag `baseline-classical`).
+
 ## What it is
 
 - One-to-one messaging and file transfer between accepted contacts.
@@ -81,6 +92,8 @@ The full list of limits is in `docs/THREAT_MODEL.md`, section 6.
 | `docs/SECURITY_INVARIANTS.md` | Properties that must always hold |
 | `docs/PROTOCOL.md` | Wire protocol |
 | `docs/CRYPTOGRAPHY.md` | Primitives, handshake, how keys are bound to identities |
+| `docs/IDENTITY_LIFECYCLE.md` | Rotation, the recovery kit, recovery and backups |
+| `docs/IMPLEMENTATION_PLAN.md` | The stages from the classical baseline to Monolith Protocol v1 |
 | `docs/TOR_INTEGRATION.md` | How Monolith uses Tor |
 | `docs/TOR_CONTROL_SURFACE.md` | Every Tor control command used |
 | `docs/PLATFORM_TAILS.md` | Tails |

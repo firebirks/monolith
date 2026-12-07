@@ -1,8 +1,9 @@
 # ADR 0015: Cryptographic libraries and minimum Rust version of Monolith Protocol v1
 
-Status: proposed, for the hybrid design (`docs/hybrid/`). Decisions 1
-(PQ-10) and 4 (PQ-11) wait for the owner, before Stage 2 of the
-implementation plan; decision 3 follows PQ-4, decided (ADR 0017).
+Status: proposed, for Monolith Protocol v1 (`docs/PROTOCOL.md`, ADR
+0018). Decisions 1 (PQ-10) and 4 (PQ-11) wait for the owner, before
+Stage 2 of the implementation plan; decision 3 follows PQ-4, decided
+(ADR 0017).
 Date: 2026-12-05. Revised the same day by ADR 0016: written for a
 "version 2" beside version 1, it now concerns the hybrid protocol that
 replaces the classical baseline. Decisions 4 and 5 changed with it; the

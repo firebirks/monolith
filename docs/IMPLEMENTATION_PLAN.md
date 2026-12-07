@@ -63,8 +63,8 @@ green. The tag stays on c9071fc as it is.
    reason). No test leaves without a row.
 2. **The invariants keep their numbers.** S1 to S72 of
    `SECURITY_INVARIANTS.md` keep their numbers and their tests; the ones
-   the design extends (`SECURITY.md` section 9) get new tests besides; H1
-   to H9 become new S numbers.
+   Monolith Protocol v1 extends get new tests besides; the invariants the
+   design added, H1 to H9, are S73 to S81 (ADR 0018).
 3. **The scenarios of the private Tor network test** of the baseline
    (first contact, request and acceptance, messages, transfers, rotation,
    restart) run on the hybrid candidate with the same expected outcomes.
@@ -124,7 +124,7 @@ protocol numberings are independent.
 | 0 Decisions | close the questions of `DESIGN_QUESTIONS.md` section 17 that block the specification | owner | closed on 2026-12-05: PQ-4, PQ-6, PQ-9, PQ-13, PQ-15, PQ-16 and PQ-17 decided, PQ-14 run, PQ-2 settled without a reviewer (section 17.4, ADR 0017) |
 | 1 Specification | on an implementation branch made from `baseline-classical`: the two CI failures of the baseline fixed first (section 2); the documents of `docs/hybrid/` merged into `docs/PROTOCOL.md` and the documents of section 4, complete and normative (every message, every check in order, every limit); the items `PROTOCOL.md` section 12 leaves to this stage; the classical text leaves the tree and stays at the baseline commit; test vectors for the events, the credential, the card, the recovery kit, the log pages, the fetch and the handshake, the handshake ones written by `clatter` | Stage 0 | vectors exist for every structure; the ProVerif model matches the specification (rerun if the handshake changes); the open items of section 12 are specified; the owner accepts the specification |
 | 2 Cryptographic layer | `monolith-identity` and `monolith-session` rebuilt on the hybrid layer (ADR 0015); `snow`, the resolver and the advisory exception removed; Rust 1.87; the regression table of section 3 started | Stage 1; the owner's decision on PQ-10 and PQ-11 | the vectors pass; the engine matches recorded `clatter` and `snow` vectors in CI, written by a separate tool as the lab's `xcheck` writes them, so neither is a dependency of the product; fuzz targets for every new decoder run without findings for the agreed time; no `unsafe`; the lints of the workspace |
-| 3 Protocol and core | the fetch, the handshake, key confirmation, the initiator's log after message 4, the contact store with logs, progress and conflicts, F4 under key states, EndpointUpdate and LogRequest, the restore rule; vault records with the new seeds (vault format version 2); resource limits; the profile rule of PQ-17 | Stage 2 | every invariant of `SECURITY.md` section 9 has its mechanism and its tests; H1 to H9 likewise; targeted mutation on the new authentication paths; the regression table has a row for every test of the baseline |
+| 3 Protocol and core | the fetch, the handshake, key confirmation, the initiator's log after message 4, the contact store with logs, progress and conflicts, F4 under key states, EndpointUpdate and LogRequest, the restore rule; vault records with the new seeds (vault format version 2); resource limits; the profile rule of PQ-17 | Stage 2 | every invariant of `SECURITY_INVARIANTS.md` that Monolith Protocol v1 extends or adds (S73 to S81 among them) has its mechanism and its tests; targeted mutation on the new authentication paths; the regression table has a row for every test of the baseline |
 | 4 Front ends | the card text and QR code; the fingerprint; the recovery kit (sheet, confirmation, refusal, rotation, recovery) and its wording; rotation, conflict, abandonment and restore in the desktop client and the CLI; the notice for a profile of a classical build | Stage 3 | the screens of `IDENTITY_LIFECYCLE.md` sections 5.3 and 8; QR codes of the card and the kit read by at least two phones from a screen and from paper at the sizes of the specification |
 | 5 Verification | the regression of section 3; the private Tor network test extended (first contact, reconnection, a log of more than 8 events, rotation, conflict, restore, recovery with the kit) | Stage 4 | the full test, fuzz and Tor network gates pass on the candidate; the regression table is complete |
 | 6 First public beta | the first public beta of Monolith, 0.2.0-beta.1, on Monolith Protocol v1; `RELEASE.md` and `BETA_TESTING.md` revised for it | Stage 5 | the release checklist of `RELEASE.md` |
@@ -133,7 +133,7 @@ The independent review (PQ-2) is not a stage and gates none: no reviewer
 has been engaged. It stays required before Monolith is described as fit
 for sensitive communication; until it is done and its findings are closed
 or accepted in writing, no release, document or message of the project
-says so, the beta included. Its scope is `SECURITY.md` section 11. The
+says so, the beta included. Its scope is `THREAT_MODEL.md` section 12.2. The
 earlier the reviewer reads, the cheaper the findings: the specification
 of Stage 1 is the first thing to hand over.
 
@@ -177,6 +177,12 @@ Sizes (`bench-hybrid-windows.md`, the design after ADR 0017):
 | connection, initiator's log of 8 events | 3184 + 3184 + 6872 + 1600 + 43722 = 58562 |
 | the most one connection carries in pages (64 events) | 349648 |
 | fetch answer, page of 8 events and credential | 48817, and 4 bytes of length |
+
+The lab sends each page as one frame of its length plus a tag, without
+the padding of `PROTOCOL.md` section 5. Padded, a frame of a page of 1
+event is 6160 bytes and one of 8 events 44048, so the two connections
+above are 21000 and 58888 bytes, and 64 events at most 352384 bytes of
+frames (`RESOURCE_LIMITS.md` section 11.1).
 
 CPU (median):
 

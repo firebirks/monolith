@@ -8,7 +8,7 @@ leaves open are listed in `DESIGN_QUESTIONS.md` section 17.
 Note (2026-12-05): this document is kept as written. In it, "version 1"
 is the classical baseline and "version 2" a hybrid successor. Since ADR
 0016 the hybrid protocol designed from this research is Monolith Protocol
-v1 (`docs/hybrid/`), and the classical baseline is not released. Files of
+v1 (`docs/PROTOCOL.md`), and the classical baseline is not released. Files of
 `research/pq-lab` named here may since have been renamed
 (`research/pq-lab/README.md`).
 
