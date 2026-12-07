@@ -760,6 +760,26 @@ fn an_older_epoch_than_the_card_is_a_rollback_and_a_newer_one_a_successor() {
     assert!(known.verify_against(&Card::of(&c1, None), &c2).is_ok());
 }
 
+#[test]
+fn the_key_state_orders_credentials_before_the_epoch() {
+    // A thief of the state-0 keys signs the largest epoch there; the card a
+    // contact holds is that credential's.
+    let (mut ctl, t, _) = identity_with_credential();
+    let thief = ctl.clone();
+    let planted = Credential::issue(&thief, &TransportPair::generate(), u64::MAX, endpoint());
+    let card = Card::of(&planted, None);
+    // The owner rotates with the kit and starts again at epoch 1.
+    rotate(&mut ctl);
+    let known = follow_all(&ctl.log);
+    let owner = Credential::issue(&ctl, &t, 1, endpoint());
+    assert!(known.verify_against(&card, &owner).is_ok());
+    // The planted credential no longer counts, whatever its epoch.
+    assert_eq!(
+        known.verify_against(&card, &planted),
+        Err(HybridError::Mismatch)
+    );
+}
+
 // ------------------------------------------------------------ handshake payloads
 
 #[test]

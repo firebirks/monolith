@@ -152,7 +152,7 @@ fn main() {
     );
     let r = Party {
         log: vec![r_inception.clone(), r_rotation.clone()],
-        credential: credential(r_id, r_rotation.digest(), 2, "responder", &kit0_keys),
+        credential: credential(r_id, r_rotation.digest(), 1, "responder", &kit0_keys),
     };
     let r_capability = arr::<16>("vector responder capability");
     let r_card = Card::of(&r.credential, None);

@@ -693,27 +693,30 @@ whose transport keys stand for the contact, an authorized successor, a
 pending successor, and the retired transport keys. The credential of the
 session is compared with them. "Transport keys" below is the pair of an
 X25519 key and an ML-KEM-1024 key; two credentials state the same
-transport keys only if both keys are equal byte for byte.
+transport keys only if both keys are equal byte for byte. "Lower",
+"greater", "older", "newer" and "the position of" refer to the order of
+section 11.4: the sequence number of the key state first, then the epoch.
 
 | Record of the identity | Credential of this session | Standing for this session |
 | --- | --- | --- |
 | none, declined or blocked | any valid credential | not a contact (section 12) |
 | requested or accepted | the active transport keys, the active credential | as the record says |
-| requested or accepted | the active transport keys, a lower epoch | as the record says; the credential is not taken (section 11.4) |
-| requested or accepted | the active transport keys, a greater epoch | as the record says; the credential becomes the active credential at once (section 11.4) |
+| requested or accepted | the active transport keys, older than the active credential | as the record says; the credential is not taken (section 11.4) |
+| requested or accepted | the active transport keys, newer than the active credential | as the record says; the credential becomes the active credential at once (section 11.4) |
 | requested or accepted | the transport keys of the authorized successor, not older than the announced credential | as the record says; the successor is promoted and the previous transport keys retired (section 11.4) |
-| requested or accepted | other transport keys, an epoch greater than those of the active credential and of the authorized successor | not a contact; the credential is held as the pending successor and shown to the user (section 11.4) |
-| requested or accepted | the epoch of the active credential or of the authorized successor, with other transport keys or another endpoint | not a contact; reported to the user as a conflict |
-| requested or accepted | other transport keys with a lower epoch than the active credential or than the authorized successor, the retired transport keys, or a credential of the authorized transport keys older than the announced one | not a contact |
+| requested or accepted | other transport keys, newer than the active credential and than the authorized successor | not a contact; the credential is held as the pending successor and shown to the user (section 11.4) |
+| requested or accepted | the position of the active credential or of the authorized successor, with other transport keys or another endpoint | not a contact; reported to the user as a conflict |
+| requested or accepted | other transport keys, older than the active credential or than the authorized successor, the retired transport keys, or a credential of the authorized transport keys older than the announced one | not a contact |
 
-The key state plays no part in this table: a credential that counts is
-under the head of the log, and section 11.6 refuses every other before
-the table is read. A responder that refuses the credential of message 3
-because it is under a key state of the identity that is not the head
-makes no session; section 4.8 says what it sends. A record in conflict
-(section 16.3) or of an abandoned identity opens no session at all: the
-credential fails section 11.6, and the initiator fails check 1 of section
-4.4.
+The credential of the session is under the head of the log: section 11.6
+refuses every other before the table is read. The credentials held may be
+under earlier key states; a credential under a later key state is newer
+than every one under an earlier state, whatever their epochs. A responder
+that refuses the credential of message 3 because it is under a key state
+of the identity that is not the head makes no session; section 4.8 says
+what it sends. A record in conflict (section 16.3) or of an abandoned
+identity opens no session at all: the credential fails section 11.6, and
+the initiator fails check 1 of section 4.4.
 
 The last two rows of the table are the stale-credential rule. A
 credential that is older than what the local side holds, or that
@@ -762,7 +765,7 @@ send its own in message 3:
 | a pending successor | no | as responder only | no | no | yes | Close after the first message, or at `UNKNOWN_FIRST_MESSAGE_TIMEOUT` |
 | the retired transport keys | no | as responder only | no | no | yes | as above |
 | a credential of other transport keys older than the active credential or than the authorized successor | no | as responder only | no | no | yes | as above |
-| a credential that states something else at the epoch of the active credential or of the authorized successor | no | as responder only | no | no | yes | as above |
+| a credential that states something else at the position of the active credential or of the authorized successor | no | as responder only | no | no | yes | as above |
 | no record | no | as responder only | no | no | yes | as above; a request is considered |
 | declined | no | as responder only | no | no | yes | as above |
 | blocked | no | as responder only | no | no | yes | as above |
@@ -1158,23 +1161,24 @@ session that was authenticated with the active transport keys of the
 contact carries continuity (section 11.4). On any other the update
 proves nothing and is ignored; such a session is normally withdrawn
 already. On a session of the active transport keys the receiver compares
-the credential with its credentials:
+the credential with its credentials, by position (section 11.4: the key
+state first, then the epoch):
 
-- greater epoch, the active transport keys: the credential becomes the
-  active credential. The transport keys are unchanged; a new endpoint
+- newer, the active transport keys: the credential becomes the active
+  credential. The transport keys are unchanged; a new endpoint
   takes effect for dialing after the user confirms it;
-- greater epoch, other transport keys: the credential becomes the
-  authorized successor, in place of an older one. The active transport
+- newer, other transport keys: the credential becomes the authorized
+  successor, in place of an older one. The active transport
   keys stay active until the holder of the successor's transport keys
   proves them in a handshake;
-- the epoch of the active credential, or of the authorized successor for
-  its transport keys, with the same endpoint and transport keys: nothing
-  to do. This is the normal case;
-- the same epoch with another endpoint or other transport keys: the owner
-  signed two statements with one epoch. Ignored, and reported to the user
-  as an anomaly;
-- a lower epoch, an epoch below the authorized successor, or the retired
-  transport keys: ignored and counted.
+- the position of the active credential, or of the authorized successor
+  for its transport keys, with the same endpoint and transport keys:
+  nothing to do. This is the normal case;
+- the same position with another endpoint or other transport keys: the
+  owner signed two statements at one position. Ignored, and reported to
+  the user as an anomaly;
+- older than the active credential, older than the authorized successor,
+  or the retired transport keys: ignored and counted.
 
 If the page made the receiver follow a rotation of the sender (section
 16.3), the credential is taken first, as above, and then every session of
@@ -1640,29 +1644,45 @@ authenticate anything.
 ### 11.4 Epochs, endpoints and transport keys
 
 A credential states the whole of what an identity publishes at one
-moment: one pair of transport keys and one endpoint. The epoch orders
-these statements, across key states: the owner keeps one counter for the
-identity, increments it each time its endpoint, its transport keys or its
-key state change, and signs a new credential. A credential always states
-the whole; there is no "add" or "remove".
+moment: one pair of transport keys and one endpoint. A credential always
+states the whole; there is no "add" or "remove".
+
+Order. The credentials of one identity are ordered by position: first by
+the sequence number of the event they are under, their key state, then,
+under one key state, by epoch. The position is read in the log the
+receiver holds: a credential whose key state is not an event of that log
+has no position and is compared with nothing, so two credentials are only
+ever compared within one verified history. Under each key state the
+identity numbers its credentials from epoch 1, one more for each new
+credential, which it signs each time its endpoint or its transport keys
+change. In this section "older", "newer", "lower" and "greater" compare
+positions, and two credentials are at the same position when they have
+the same key state and the same epoch.
+
+The key state comes first because the epoch is a counter that only a
+holder of the state's authority keys advances, and a thief of those keys
+can sign a credential with the largest epoch. Under a later key state,
+which the thief cannot reach without the kit (section 16.2), every
+credential of the owner is newer than anything signed under the states
+before it, whatever its epoch, so an epoch planted under a superseded
+state never blocks the owner once it has rotated. Within one key state the
+epoch alone orders, and the rules below decide what a newer credential may
+change.
 
 Endpoints given to one contact only are not supported. A credential is a
 bearer statement of the identity: nothing in it names the contact it was
-made for, and every holder compares it with what it holds under one epoch
-per identity. A credential made for Carol with epoch 6 is, for Bob who
-holds epoch 5, a newer statement of the same identity, and Bob would take
-it as such if he ever saw it. Per-contact endpoints need a signed
-statement that is bound to its recipient or otherwise namespaced, which
-is a later protocol version.
+made for, and every holder compares it with what it holds by one order per
+identity. A credential made for Carol with epoch 6 is, for Bob who holds
+epoch 5 under the same key state, a newer statement of the same identity,
+and Bob would take it as such if he ever saw it. Per-contact endpoints
+need a signed statement that is bound to its recipient or otherwise
+namespaced, which is a later protocol version.
 
 A credential counts only under the head of the identity's log as the
-receiver holds it (section 11.6). When a receiver follows a rotation of
-the identity, the credentials it holds under the previous head stay as
-the record of what the identity stated, and the rules below go on
-comparing by epoch and transport keys; what opens a session from then on
-is a credential under the new head. An identity that rotates issues its
-current credential again under the new head with the next epoch, and
-announces it with the page of its rotation (section 8.8).
+receiver holds it (section 11.6): a credential of a superseded key state
+opens no session and is never dialed, whatever its epoch. What the
+receiver keeps when it follows a rotation is given below, under
+"Following a rotation".
 
 A receiver holds two things per contact, and they change separately.
 
@@ -1691,7 +1711,7 @@ sufficient to replace the active transport keys. The rules, rule F4
 
 1. Rollback. A credential older than the active credential, a credential
    of other transport keys that is not newer than the authorized
-   successor, a credential with the epoch of the active credential or of
+   successor, a credential at the position of the active credential or of
    the authorized successor that states something else, a credential of
    the authorized transport keys older than the announced one, and a
    credential that states the retired transport keys change nothing,
@@ -1718,8 +1738,8 @@ sufficient to replace the active transport keys. The rules, rule F4
    that is presented in a handshake without an announcement, or that
    comes with a card the user imported for an accepted contact, becomes
    the pending successor. One the user imported replaces the pending one
-   whatever its epoch; a presented one replaces it only with a greater
-   epoch and never replaces one the user imported. So a credential
+   whatever its position; a presented one replaces it only when it is
+   newer and never replaces one the user imported. So a credential
    planted by whoever copied the authority keys can neither keep out nor
    displace the user's own. The session it came with is not a contact
    session. It becomes the active credential only when the user confirms
@@ -1733,12 +1753,12 @@ sufficient to replace the active transport keys. The rules, rule F4
 7. Retirement. When transport keys are retired, every session that was
    authenticated with them loses its standing and is withdrawn before
    anything else is done with the contact, the duplicate rule of section
-   14 included. It ends with Close and delivers nothing more. A
-   credential that states the retired transport keys never opens a
-   contact session again, whatever its epoch. Only the pair retired last
-   is remembered: a pair retired earlier is refused in its old
-   credentials by their epochs, and a newer credential that states it is
-   new transport keys without continuity as in 5.
+   14 included. It ends with Close and delivers nothing more. A credential
+   that states the retired transport keys never opens a contact session
+   again, whatever its position. Only the pair retired last is remembered:
+   a pair retired earlier is refused in its old credentials by their
+   positions, and a newer credential that states it is new transport keys
+   without continuity as in 5.
 
 Following a rotation of the identity (section 16.3), deleting or blocking
 the record of an identity, and marking it in conflict, withdraw its
@@ -1759,6 +1779,56 @@ rule 5 says. Promotion clears the authorized successor and drops a pending
 credential that is not newer than the new active credential. Transport
 keys dropped that way cannot be confirmed into place.
 
+Following a rotation. When a receiver's head moves from a key state to a
+later one (section 16.3), one or more rotations at once, what it holds per
+contact changes as follows, in one durable write with the events (S31).
+Only a credential under the new head counts from then on (section 11.6),
+and only the holder of the new state's authority keys can sign one.
+
+1. Active. The active transport keys stay the active transport keys: the
+   pair that stands for the contact does not change with the authority
+   keys. The active credential, under the previous state, is kept as the
+   record of what the identity stated, but opens no session and is not
+   dialed. A credential under the new head that states the active
+   transport keys is newer and becomes the active credential (rule 2);
+   until one arrives, or another pair takes their place by rule 4 or 5,
+   the contact is not dialed and opens no contact session.
+2. Authorized successor. Its transport keys stay authorized: the identity
+   announced them through the active transport keys. Its credential,
+   under the previous state, is not dialed. A handshake that proves those
+   transport keys with a credential under the new head promotes them
+   (rule 4), and a credential under the new head received in an
+   EndpointUpdate on a session of the active transport keys replaces the
+   announcement (rule 3). A successor that whoever copied the previous
+   state's authority keys announced therefore stays powerless: it can
+   never be promoted, because that party cannot sign under the new head.
+3. Pending successor. It is dropped. It could become active only by the
+   user's confirmation of exactly that credential, and a credential of a
+   superseded key state is never put in place. The identity offers its
+   transport keys again under the new head, and they are judged by rules
+   3 to 5: authorized when they arrive through the active transport keys,
+   pending otherwise, for the user to confirm.
+4. Retired. The retired transport keys stay retired, whatever key state a
+   later credential that states them is under.
+
+Restoring a backup. A device restored from a backup holds the credentials
+of the backup's time. It cannot know whether the identity signed later
+credentials under the same key state, and the epoch it would use next may
+already hold another statement, which every contact would refuse or report
+(rule 1). It therefore signs no credential under the key state of its
+backup. It presents the backup's credential unchanged, which opens contact
+sessions wherever its key state is still the head and its transport keys
+are still the active ones (rule 1; a device behind its own log gets the
+missing events first, section 4.8), and it signs its next credential under
+a new key state, after a rotation with the kit (section 16.4): there it
+starts at epoch 1 and is newer than everything signed before. Where the
+backup's transport keys are no longer the active ones, the contact refuses
+them (rule 1), and the device can only offer new transport keys, which
+wait for the contact's user there (rule 5). A device restored from a
+backup of an identity whose kit was declined cannot rotate, and can
+therefore change neither its endpoint nor its transport keys; the user is
+told so.
+
 Every rule of this section is applied by one decision, whatever path the
 credential took: a handshake in either direction, an EndpointUpdate, a
 fetch, an import, a confirmation. Its outcome depends only on how the
@@ -1773,12 +1843,12 @@ it announces them.
 
 Dialing. A receiver dials a credential that states the active transport
 keys, under the head of the log it holds. While it holds an authorized
-successor that states the endpoint the user confirmed, it dials that
-credential first and the active one if the successor does not answer. A
-pending successor and the retired transport keys are never dialed; a
-successor that does not answer is not reported as an identity mismatch,
-because the identity may not use it yet. A handshake in which the
-successor answers promotes it as in rule 4. A newer active credential
+successor under the head that states the endpoint the user confirmed, it
+dials that credential first and the active one if the successor does not
+answer. A pending successor and the retired transport keys are never
+dialed; a successor that does not answer is not reported as an identity
+mismatch, because the identity may not use it yet. A handshake in which
+the successor answers promotes it as in rule 4. A newer active credential
 with another endpoint takes effect for dialing when the user confirms it;
 a card the user imports by hand is confirmed by that. Until then the
 contact is not dialed. When a promotion leaves the endpoint that the user
@@ -1790,21 +1860,29 @@ cannot be confirmed for dialing.
 A credential of another identity is a different contact, whatever display
 name comes with it.
 
-Two credentials of one identity with the same epoch must be identical in
-transport keys and endpoint. If they are not, the identity has signed two
-statements for one epoch; the receiver keeps what it has and reports the
-conflict. A credential issued again under a new key state has the next
-epoch (section 16.4), so it is newer than the one it repeats. Cards may
-differ in their invitation
-capability; such cards are not a conflict, and the capability plays no
-part in the credentials of a contact.
+Two credentials of one identity at the same position must be identical
+in transport keys and endpoint. If they are not, the identity has signed
+two statements for one position; the receiver keeps what it has and
+reports the conflict. A credential issued again under a new key state has
+epoch 1 there (section 16.4), and is newer than every credential under
+the states before. Cards may differ in their invitation capability; such
+cards are not a conflict, and the capability plays no part in the
+credentials of a contact.
 
 A receiver that has no record of the identity cannot know that a
-credential is stale: it has nothing to compare it with.
+credential is stale: it has nothing to compare it with. At a first
+contact the card the user imported stands for the active credential: its
+transport keys are the active transport keys, and the credential the
+initiator fetches (section 18.4) is judged against it by the rules above.
+One that states the card's transport keys becomes the active credential
+(rule 2). One with other transport keys becomes the pending successor
+(rule 5): the contact is not dialed until the user confirms exactly that
+credential, and the user is told that the keys at the card's endpoint are
+not the ones the card states.
 
 Changing the transport keys. An identity replaces its transport keys by
-signing a credential with a greater epoch that states the new keys. It
-does not give up the old keys first:
+signing a newer credential that states the new keys. It does not give up
+the old keys first:
 
 1. The identity generates the new transport keys and signs the successor
    credential.
@@ -1862,9 +1940,9 @@ session is a contact session. The recovery is a card handed over out of
 band, which the user imports and confirms.
 
 An identity that changes its endpoint during a change of transport keys
-signs the new endpoint into a successor credential with a greater epoch
-and announces it again: a credential with the old keys and an epoch not
-below the announced successor's drops or contradicts it (rules 1 and 2).
+signs the new endpoint into a newer successor credential and announces
+it again: a credential with the old keys at a position not below the
+announced successor's drops or contradicts it (rules 1 and 2).
 
 Against a contact that has promoted the successor, the old transport keys
 are retired and useless. Against a party that has never seen the
@@ -1875,15 +1953,15 @@ identity's log as that party holds it. A rotation of the identity
 previous key state, at each contact it reaches.
 
 Whoever copies the authority keys alone can sign credentials with
-transport keys of its own and any epoch. Such a credential reaches a
-contact only as a pending successor: it gives no standing, does not lock
-the holder of the active transport keys out, and takes over only if the
-user confirms it. Whoever holds both the authority keys and the active
-transport keys can announce a successor through the active transport keys
-and is indistinguishable from the identity; no rule here can tell the two
-apart, until the owner rotates with the recovery kit
-(`IDENTITY_LIFECYCLE.md` section 6). The identity itself cannot be
-replaced without becoming a new identity.
+transport keys of its own and any epoch under the state of those keys.
+Such a credential reaches a contact only as a pending successor: it gives
+no standing, does not lock the holder of the active transport keys out,
+and takes over only if the user confirms it. Whoever holds both the
+authority keys and the active transport keys can announce a successor
+through the active transport keys and is indistinguishable from the
+identity; no rule here can tell the two apart, until the owner rotates
+with the recovery kit (`IDENTITY_LIFECYCLE.md` section 6). The identity
+itself cannot be replaced without becoming a new identity.
 
 If every endpoint a contact knows has disappeared before an update reached
 it, there is no way for the contact to learn the new endpoint from the
@@ -1950,12 +2028,16 @@ refuses it:
 6. Key separation (section 10.6): the endpoint is not the Ed25519
    component of the head's authority keys, and the X25519 transport key
    is not the Montgomery form of that component or of the endpoint.
-7. With a card: if the credential has the card's key state and epoch, its
-   transport commitment and endpoint are the card's. A credential of the
-   card's key state with a lower epoch than the card's is refused.
-8. A credential with a newer key state or a greater epoch than the
-   card's is a successor of the card, and the rules of section 11.4
-   judge it like any successor.
+7. With a card: if the credential is at the card's position, the card's
+   key state and epoch, its transport commitment and endpoint are the
+   card's. A credential older than the card is refused: under the card's
+   key state, an epoch below the card's. (By rules 2 and 4 the card's key
+   state is an event of the log at or below the head, so no credential
+   that passes rule 4 is under an earlier state than the card's.)
+8. A credential newer than the card, under a later key state or under
+   the card's with a greater epoch, is a successor of the card, and the
+   rules of section 11.4 judge it like any successor; at a first contact
+   the card stands for the active credential.
 
 A log of another identity, a credential signed by other keys, transport
 keys or an endpoint substituted under a valid signature, a credential of
@@ -2635,9 +2717,11 @@ The identity rotates with its recovery kit (section 19). Its device:
    authority keys the rotation: kind 0x01, the identity, the head's
    sequence number plus one, the head's digest, the kit's authority keys,
    and the commitment to the new kit's authority keys;
-3. issues its current credential again under the new head with the next
-   epoch (the transport keys and the endpoint may stay), or a successor
-   credential with new transport keys;
+3. issues its current credential again under the new head, with epoch 1
+   there (the transport keys and the endpoint may stay, except after a
+   theft: `IDENTITY_LIFECYCLE.md` section 6.2), or a successor credential
+   with new transport keys, also with epoch 1; either is newer than every
+   credential under the earlier states (section 11.4);
 4. stores the event, the new authority keys, the new kit until the user
    confirms it, and the credential, in one durable write, before any of
    them answers, dials, is sent or is handed out (S31, S48);
@@ -2652,7 +2736,8 @@ abandon the identity. After it the identity issues no credential.
 A device signs an event only at the sequence number that follows the
 head it holds, and never at a sequence number at which it has seen an
 event signed. A device restored from a backup signs nothing until it
-knows the head of its own log (`IDENTITY_LIFECYCLE.md` section 6.3).
+knows the head of its own log, and no credential under the key state of
+its backup (section 11.4) (`IDENTITY_LIFECYCLE.md` section 6.3).
 `IDENTITY_LIFECYCLE.md` gives the user's side of rotation, the kit and
 recovery.
 
@@ -2932,7 +3017,7 @@ anything is released.
 
 | File | Written by | SHA-256 |
 | --- | --- | --- |
-| `docs/vectors/protocol-v1.txt` | `research/pq-lab/src/bin/vectors.rs` | `37cccb4a620945f33de642033710e6378e7cf1d34295da3887f56c243a09cd7d` |
+| `docs/vectors/protocol-v1.txt` | `research/pq-lab/src/bin/vectors.rs` | `134b1dfcb9aaa037ac41a95bf79d245cf28a861c13470328aa448c1e65b6dde3` |
 | `docs/vectors/handshake-v1.txt` | `clatter` 2.3.0, through `research/pq-lab/xcheck` in its `v1` mode | `b60796926004b255f8f9595e0cf022258694cf8f495fbcfdf7151d94a969fd1b` |
 
 `protocol-v1.txt` holds two parties, a responder and an initiator, and a
@@ -2941,7 +3026,8 @@ fetch between them:
 - the responder: its inception authority keys and the secrets of two
   recovery kits; its inception, the rotation made with the first kit, and
   an abandonment made with the second (not part of its log); its
-  credential under the rotation, with epoch 2; its card without and with
+  credential under the rotation, with epoch 1, the first under that key
+  state; its card without and with
   a capability, binary and text; both kits, QR and typed; the pages of its
   log from 0 and from 1;
 - the initiator: its inception, its credential under it with epoch 1, its
@@ -2986,8 +3072,8 @@ The responder's card in text form:
 
     MONOLITH1:AEA5NKVNS3EXNDHMDZNO5566HWKMVHCN526NBODVS5VHAYGXQCXRG5G
     573IVOCFO72GDPOILZ77R7TFBQQJO6APTQHTALOZTOYFC2C3UZW6EWMUI4RGCG2GM
-    Y7XDMHEZGJXU7DMVLQRQCVDFYNETUSZQFE2PSAAAAAAAAAAAAIBSBEU5NVXC5UM6K
-    5RXEQ5NLQW53OZM64F7PQOYBOIVFADWS5UWWKG3ACLVYRKG
+    Y7XDMHEZGJXU7DMVLQRQCVDFYNETUSZQFE2PSAAAAAAAAAAAAEBSBEU5NVXC5UM6K
+    5RXEQ5NLQW53OZM64F7PQOYBOIVFADWS5UWWKG3ADLOFWDF
 
 The lab checks both files in `tests/protocol_vectors.rs`: every
 structure decodes, encodes back to the same bytes and verifies; every
@@ -3015,11 +3101,17 @@ P2. Whether a session should also be bound to the onion service key the
     the real responder is therefore not detected; it sees ciphertext
     only, and any change it makes ends the session.
 
-P3. Epoch after restoring an old backup. A restored identity may hold an
-    epoch lower than one it issued later; the pages of section 4.8 bring
-    back its events, not its credentials. Proposed handling: a restore
-    advances the epoch by 2^32 before the next credential is signed.
-    Needs review.
+P3. Closed. Epoch after restoring an old backup. Credentials are ordered
+    by the sequence number of their key state, then by epoch, within the
+    verified history the receiver holds, and epochs start at 1 under each
+    key state (section 11.4). A restored device signs no credential under
+    the key state of its backup; it rotates with the kit and starts at
+    epoch 1 under the new state, which is newer than any credential of
+    the earlier states, a credential with the largest epoch planted by a
+    thief of their keys included. Section 11.4 gives what happens to the
+    active, authorized, pending and retired credentials on a rotation.
+    The proposal to advance the epoch by 2^32 is withdrawn. Decided
+    2026-12-07 with the review of Stage 1.
 
 P4. Whether a declined requester should, after all, receive a distinct
     signal. Currently it cannot tell a decline from a pending request, which

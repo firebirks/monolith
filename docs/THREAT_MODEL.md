@@ -300,12 +300,13 @@ verifier (section 12.1).
 - Chat messages resent after a reconnect are dropped by identifier. The
   record of identifiers is in memory unless history is enabled, so after a
   restart of the receiver a resent message can be delivered twice.
-- An old credential cannot replace a newer one (strictly increasing
-  epoch), and an old log changes nothing: a side never rolls back. An old
-  credential presented in a handshake to a party that holds a newer one
-  does not open a contact session (S36). A newer credential with new
-  transport keys does not replace the active keys either unless it came
-  through the active keys or the user confirmed it (S48).
+- An old credential cannot replace a newer one (credentials are ordered by
+  key state, then epoch, `PROTOCOL.md` section 11.4), and an old log
+  changes nothing: a side never rolls back. An old credential presented in
+  a handshake to a party that holds a newer one does not open a contact
+  session (S36). A newer credential with new transport keys does not
+  replace the active keys either unless it came through the active keys or
+  the user confirmed it (S48).
 - An invitation capability can be used by anyone who holds it, any number
   of times, until it is revoked. That is its definition: it is a reusable
   bearer capability that allows a contact request and authenticates
@@ -575,19 +576,21 @@ What each of them is worth alone:
   contact that has not promoted the successor still takes the old keys for
   the identity.
 - The current authority keys, from the device or from a backup: the holder
-  can sign credentials with transport keys of its own and any epoch.
-  Towards a contact that holds the identity, such a credential arrives
-  without continuity from the active keys and is only a pending successor:
-  it gives no standing, does not lock the holder of the active keys out,
-  and takes over only if the user confirms it (S48). The holder can also
-  make a card of its own, with its own endpoint, for people who do not hold
-  the identity: they fetch a log and a credential that verify, and the
-  thief is the identity to them. The holder cannot rotate: a rotation is
-  signed by the next keys, which the current keys do not give, and it
-  cannot abandon the identity. The owner ends the theft by rotating with
-  the kit; contacts that see the rotation then refuse every credential of
-  the superseded key state. Contacts that never see it, and people the
-  thief handed its own cards, keep taking the old state for the identity.
+  can sign credentials with transport keys of its own and any epoch under
+  that key state; every credential the owner signs under a later state is
+  newer, whatever that epoch. Towards a contact that holds the identity,
+  such a credential arrives without continuity from the active keys and is
+  only a pending successor: it gives no standing, does not lock the holder
+  of the active keys out, and takes over only if the user confirms it
+  (S48). The holder can also make a card of its own, with its own
+  endpoint, for people who do not hold the identity: they fetch a log and
+  a credential that verify, and the thief is the identity to them. The
+  holder cannot rotate: a rotation is signed by the next keys, which the
+  current keys do not give, and it cannot abandon the identity. The owner
+  ends the theft by rotating with the kit; contacts that see the rotation
+  then refuse every credential of the superseded key state. Contacts that
+  never see it, and people the thief handed its own cards, keep taking the
+  old state for the identity.
 - A successor the owner announced: its transport keys do not expire.
   Whoever obtains them before they are promoted can promote them at every
   contact that holds them as authorized, which retires the active keys

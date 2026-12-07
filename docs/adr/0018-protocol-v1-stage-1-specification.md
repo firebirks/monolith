@@ -61,8 +61,9 @@ and the two items the design left open.
 6. **What changed in the carried-over messages.** ContactRequest carries
    the 145-byte card (body 150 to 806 bytes). EndpointUpdate carries the
    sender's credential and the last page of its log (10551 to 48785
-   bytes). A credential issued again after a rotation has the next epoch,
-   so rule F4 orders it after the one it repeats. Following a rotation
+   bytes). A credential issued again after a rotation has epoch 1 under
+   the new key state; rule F4 orders credentials by key state, then epoch
+   (decision 14), so it is newer than the one it repeats. Following a rotation
    withdraws the sessions made under the previous head, after the
    credential that came with the rotation was taken. The duplicate rule
    compares identities.
@@ -107,6 +108,27 @@ and the two items the design left open.
     frames after message 4 that carry public data; they change nothing
     the model's queries are about. The model's comments now cite
     `docs/PROTOCOL.md`.
+
+The owner's review of the specification (2026-12-07) asked for
+corrections before Stage 2. Decisions 14 onwards are those corrections.
+
+14. **Credentials are ordered by key state, then epoch** (`PROTOCOL.md`
+    section 11.4, P3 closed). Within the verified history a receiver
+    holds, a credential under a later key state is newer than every
+    credential under an earlier one, and epochs start at 1 under each key
+    state. A thief of a state's authority keys can sign the largest epoch
+    there; the owner's first credential after the rotation with the kit
+    is still newer, so a credential of a superseded state never blocks
+    recovery. On a rotation the active transport keys and an authorized
+    successor's keys stay, but only a credential under the new head puts
+    them to use, which only the holder of the new state's keys can sign;
+    a pending successor is dropped, and the retired keys stay retired. A
+    device restored from a backup signs no credential under the backup's
+    key state, since it cannot know which epochs were used there after
+    the backup; it rotates with the kit first. At a first contact the
+    imported card stands for the active credential. The proposal to
+    advance the epoch by 2^32 after a restore is withdrawn: it only moved
+    the collision, and a thief could still sign past it.
 
 ## Consequences
 

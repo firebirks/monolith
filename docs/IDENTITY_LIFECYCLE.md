@@ -76,8 +76,10 @@ Rules (`PROTOCOL.md` sections 16.3 and 17; tested in `tests/hybrid.rs`):
 
 The owner scans or types the recovery kit. Its keys sign the rotation and
 become the current keys; the device makes a new kit for the new next
-keys, issues a new credential under the new state with the next epoch
-(the transport keys may stay), and sends the new events and credential
+keys, issues a new credential under the new state with epoch 1 (the
+transport keys may stay; credentials are ordered by key state, then
+epoch, so it is newer than every credential of the earlier states,
+`PROTOCOL.md` section 11.4), and sends the new events and credential
 to each contact in an EndpointUpdate (`PROTOCOL.md` section 8.8). The
 change is durable before the new keys answer, dial or are handed out (as
 S48 requires of transport keys). The new kit is printed and confirmed as
@@ -275,7 +277,13 @@ Restored, the device may be behind the head:
   which shows the conflict this rule avoids and that the used kit does
   not match the head).
 - **Not behind:** it continues under the head state with the backup's
-  keys, and rotates with the current kit when it wants.
+  keys and presents the backup's credential unchanged. It signs no new
+  credential under that state, because it cannot know which epochs the
+  identity used there after the backup: two statements at one position
+  would be refused or reported as a conflict. To change its endpoint or
+  its transport keys it first rotates with the current kit, and starts at
+  epoch 1 under the new state (`PROTOCOL.md` section 11.4, "Restoring a
+  backup").
 - **Behind:** its current keys are superseded; it needs the current kit
   and the missing events, which its contacts give it (section 6.2), or a
   new identity.

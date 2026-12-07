@@ -331,10 +331,16 @@ Test area names refer to `docs/TEST_PLAN.md`.
   log, and one of an identity whose record is in conflict (section 16.3)
   are refused and open no session. A log older than the one held changes
   nothing and never rolls back; a log that conflicts with it puts the
-  record in conflict (S76). The standing tables of section 6.2 and the
-  transitions of section 11.4 are unchanged in shape. A card is only the
-  anchor: what it names counts once a credential and a log verify against
-  it.
+  record in conflict (S76). Credentials are ordered by the sequence
+  number of their key state, then by epoch, within the verified history
+  held, and epochs start at 1 under each key state (section 11.4): a
+  credential under a later key state is newer than every one under an
+  earlier state, so an epoch planted by whoever copied the authority keys
+  of a superseded state never blocks the owner. The standing tables of
+  section 6.2 and the transitions of section 11.4 are unchanged in shape,
+  with positions in place of epochs. A card is only the anchor: what it
+  names counts once a credential and a log verify against it; at a first
+  contact the card stands for the active credential.
 - Tests: T-STALE (`session::tests`, `credential::tests`,
   `tests::contacts`: a retired transport key, also with a higher epoch,
   against a contact that promoted the new one; a dialed card whose key
@@ -412,7 +418,16 @@ Test area names refer to `docs/TEST_PLAN.md`.
   families (section 4.9), and an EndpointUpdate carries the credential
   with a page of the log (section 8.8). A rotation of the authority keys
   is stored, with its credential, in one durable write before any of them
-  answers, dials or is handed out (section 16.4, S31).
+  answers, dials or is handed out (section 16.4, S31). On a rotation
+  (section 11.4, "Following a rotation") the active transport keys stay
+  active and an authorized successor's keys stay authorized, but neither
+  is used until a credential under the new head states them, which only
+  the holder of the new state's authority keys can sign; a pending
+  successor is dropped and the retired keys stay retired, so a rotation
+  never puts transport keys in place without continuity or the user. A
+  device restored from a backup signs no credential under its backup's
+  key state; it rotates with the kit first (section 11.4, "Restoring a
+  backup").
 - Tests: `credential::tests` (the transitions of the review, simultaneous
   rotation, the property test that the key changes only through
   continuity or the user, the exhaustive table), `tests::contacts`,

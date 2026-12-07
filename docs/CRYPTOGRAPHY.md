@@ -695,22 +695,27 @@ F3. The initiator's card and credential travel inside the handshake, as
     holder of the transport keys who presents them; that is the
     initiator's half of F2.
 
-F4. Credential epochs prevent rollback, and a newer credential takes over
-    only through continuity or the user. The normative text is
+F4. The order of credentials prevents rollback, and a newer credential
+    takes over only through continuity or the user. The normative text is
     `PROTOCOL.md` section 11.4, which applies the rule to credentials
-    under the head of the log. In short: the local side holds, per
+    under the head of the log. Credentials are ordered by the sequence
+    number of their key state, then by epoch, within the verified history
+    the receiver holds; epochs start at 1 under each key state, so a
+    credential with the largest epoch, signed under a key state by
+    whoever copied its authority keys, is older than every credential of
+    a later state. In short: the local side holds, per
     contact, the active credential, whose transport keys stand for the
     contact, an authorized successor, a pending successor and the retired
     transport keys.
 
     - A credential older than the active one, one that contradicts the
-      active credential or the authorized successor at its epoch, one of
-      other transport keys not newer than the authorized successor, one
+      active credential or the authorized successor at its position, one
+      of other transport keys not newer than the authorized successor, one
       of the authorized keys older than the announced one, and one that
       states the retired transport keys, does not open a contact session.
     - An older credential of the active transport keys does open one: its
       holder proves the keys that stand for the contact now. It is not
-      taken, so the active credential never goes back to a lower epoch.
+      taken, so the active credential never goes back to an older one.
     - A newer credential with the active transport keys is the active
       credential from then on.
     - A newer credential with other transport keys becomes trusted for
@@ -722,6 +727,11 @@ F4. Credential epochs prevent rollback, and a newer credential takes over
     - Promotion retires the previous transport keys, and every session
       authenticated with them loses its standing before anything else,
       the duplicate rule included.
+    - On a rotation the active transport keys and an authorized
+      successor's keys stay, but only a credential under the new head
+      puts them to use; a pending successor is dropped; the retired keys
+      stay retired. A device restored from a backup signs no credential
+      under its backup's key state; it rotates first.
 
     A credential counts only under the head of the identity's log as the
     receiver holds it (`PROTOCOL.md` section 11.6). An invitation
@@ -988,7 +998,7 @@ classical baseline.
 - Monolith adds no sequence numbers. Repetition at the level of messages
   is handled by the messages: a chat message that is sent again after a
   reconnect keeps its MessageId and is delivered once, and a credential
-  that is sent again is judged by its epoch.
+  that is sent again is judged by its key state and epoch.
 - The frames after message 4 are protected by the keys of both families:
   the key of each direction is a function of every secret mixed in during
   the handshake (section 4.2). An adversary that cannot compute one of
@@ -1054,7 +1064,7 @@ reduced values exists only in test builds of the session crate.
 | --- | --- | --- | --- | --- | --- |
 | Authority seeds (ML-DSA-65 seed and Ed25519 key) | by Monolith, at the inception, or derived from the kit at a rotation | until the next rotation | vault, or memory in ephemeral mode | no | by its type on drop |
 | Kit secret, and the next authority seeds derived from it | by Monolith, with each key state | until the user confirms or refuses the kit | on the device only until then (S80); never in a backup | no | on confirmation or refusal, and by its type on drop |
-| X25519 transport private key | by Monolith, independently | until replaced by a credential with a greater epoch under the rules of `PROTOCOL.md` section 11.4 | vault, or memory in ephemeral mode | one copy per handshake, into the engine | by its type on drop; the copy when the handshake ends |
+| X25519 transport private key | by Monolith, independently | until replaced by a newer credential under the rules of `PROTOCOL.md` section 11.4 | vault, or memory in ephemeral mode | one copy per handshake, into the engine | by its type on drop; the copy when the handshake ends |
 | ML-KEM-1024 transport seed `d \|\| z` | by Monolith, independently | as the X25519 key; the decapsulation key is expanded from the seed when needed | vault, or memory in ephemeral mode | the expanded key for the handshake | by its type on drop; the copy when the handshake ends |
 | Onion Service private key | by Tor or by Monolith | until the endpoint is retired | vault, or memory in ephemeral mode | no | by its type on drop |
 | Ephemeral X25519 private key | per handshake | one handshake | never | no | when the handshake ends |
@@ -1462,10 +1472,11 @@ decision.
   message 3 may carry and is not taken without the owner's decision.
 - P2, binding the session to the onion service key. Not bound; section
   5.5.
-- P3, the epoch after restoring an old backup, and P8, a responder that
-  tries message 1 against two pairs of transport keys (it would cost a
-  second ML-KEM decapsulation for every message 1). Both are in
-  `PROTOCOL.md` section 21.
+- P8, a responder that tries message 1 against two pairs of transport
+  keys (it would cost a second ML-KEM decapsulation for every message 1),
+  in `PROTOCOL.md` section 21. P3, the epoch after restoring an old
+  backup, is closed there: credentials are ordered by key state, then
+  epoch, and a restored device rotates before it signs a credential.
 - PQ-12, what the documents and `monolith doctor` say about Tor once Tor
   ships post-quantum circuit handshakes. Anonymity stays on Tor's curves
   until then.

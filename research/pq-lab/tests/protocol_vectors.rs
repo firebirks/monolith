@@ -261,7 +261,7 @@ fn the_events_form_a_valid_log_that_the_kits_rotate_and_abandon() {
 #[test]
 fn the_credentials_and_cards_verify_with_their_logs() {
     for (name, signer_key, state_key, epoch) in [
-        ("responder", "kit0", "rotation_digest", 2),
+        ("responder", "kit0", "rotation_digest", 1),
         ("initiator", "authority0", "identity", 1),
     ] {
         let v = V::of(PROTOCOL, name);
