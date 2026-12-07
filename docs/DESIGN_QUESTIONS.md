@@ -3573,3 +3573,314 @@ B-2 The request modes the desktop offers (decided by the owner on
     Considered and not taken: new words for the three modes, which left
     two choices that do the same for nearly everyone; and keeping the
     three labels with a longer caption, which left the question open.
+
+## 17. Post-quantum and elliptic-curve resilience
+
+After the statements of NSA and NCSC of 2026-12-02 and 2026-12-03, which
+leave open whether 256-bit elliptic curves are weaker than assumed, a
+research phase on the branch `research/post-quantum` studied how Monolith
+could stop depending on elliptic curves alone. The findings, the sources,
+the measurements and the prototypes are in `POST_QUANTUM_RESEARCH.md` and
+`research/pq-lab`. Nothing is decided: the production protocol, the beta
+candidate and the product crates are unchanged, and the candidates below
+are candidates only.
+
+Names. Since 17.3 (2026-12-05) the hybrid protocol is Monolith Protocol
+v1 and the earlier design is the classical baseline (ADR 0016). 17.1 keeps
+the words of the research, in which "version 1" is the classical baseline
+and "version 2" the hybrid protocol.
+
+Status. The first paragraph describes the research as it began. Since
+17.2 the owner has decided the path and, in 17.4, every question that
+blocked the specification; the decisions are in ADRs 0016 and 0017.
+
+### 17.1 Open questions
+
+PQ-1 The path. Ship the beta now with the limits declared; add hybrid
+    confidentiality (an XKhfs-style key exchange) before it; or add a
+    fully hybrid protocol (confidentiality and authentication) before it
+    (`POST_QUANTUM_RESEARCH.md` section 13). Hybrid confidentiality alone
+    protects recorded traffic and not authentication (section 9.2).
+
+PQ-2 External review. Whether a version 2 ships only after an external
+    review of the construction and of Monolith's binding rules, which
+    F-R2 already lists as unreviewed and which a version 2 would extend
+    (commitments, the fetched keys, the composite signature).
+
+PQ-3 ML-KEM-768 or ML-KEM-1024 (section 4.2). Every deployed hybrid with
+    X25519 found uses 768; 1024 costs about 1 to 4 KB more per handshake
+    and nothing measurable in time.
+
+PQ-4 The ML-DSA parameter set of the identity (section 5.1): 65 (category
+    3, with ML-KEM-768) or 87 (category 5). The identity key cannot be
+    rotated or revoked in version 1, which argues for a higher category;
+    44 drops to category 1 with a weak random source.
+
+PQ-5 The card layout (section 6): a commitment with an Ed25519 signature
+    (220 bytes, QR version 11 at M) or commitments only (124 bytes,
+    version 8). What an Ed25519 check on the card may decide before the
+    post-quantum keys are fetched: reject early, never accept.
+
+PQ-6 How the keys behind the commitments reach the initiator at first
+    contact (section 6.2): a fetch on the onion stream before the
+    handshake, or a first handshake of XX shape that carries them
+    encrypted; their caching with the contact, the bound on their size
+    and the rate limit of the fetch.
+
+PQ-7 The handshake shape (sections 4.1 and 5.4): the hybrid XK shape
+    (four messages, one more round trip, the initiator hidden as today),
+    a hybrid IK (two messages; the initiator's card readable by a later
+    thief of the responder's keys), or signatures in the handshake (three
+    messages, 5 to 7 KB more each way, no deniability).
+
+PQ-8 Suites and compatibility (section 7): one suite, bound into the card,
+    the fingerprint, the protocol name and the version label; no version
+    1 compatibility and no negotiation; typed endpoints in the card.
+    Identities made on the current beta candidate would be made again.
+
+PQ-9 Revocation. A hybrid identity allows a revocation statement that no
+    single family can forge; whether version 2 designs one or keeps none,
+    as version 1.
+
+PQ-10 The Noise library (section 10). `snow` has no ML-KEM and cannot run
+    a suite that names ML-KEM. Candidates: `clatter` (hybrid patterns,
+    no audit, older RustCrypto crates than the product's), a fork of
+    `snow`, or an engine of Monolith's own, which would need review.
+
+PQ-11 The minimum Rust version. On 1.85.1 the newest usable releases are
+    `ml-kem` 0.3.3, `ml-dsa` 0.1.1 and `snow` 0.10.0 (with
+    RUSTSEC-2026-0626 ignored); 1.87 allows the current releases and the
+    patched `snow`. Debian 13, Tails and Whonix ship 1.85.1 for builds
+    from source.
+
+PQ-12 Tor (section 8). When to move the recommended Tor version and what
+    `monolith doctor` says once Tor ships transitional or post-quantum
+    circuit handshakes; how the documents state that anonymity,
+    unlinkability, availability and presence stay on Tor's curves.
+
+### 17.2 Orientations of 2026-12-05 and the hybrid design
+
+On 2026-12-05 the owner chose a fully hybrid protocol, without an
+intermediate step that protects only recorded traffic, and gave an
+orientation for each question. The design that followed is on the branch
+`design/hybrid-protocol` (`docs/hybrid/`, ADRs 0015 and 0016,
+`research/pq-lab`). It was written as "version 2" and renamed the same day
+(17.3). Below, for each question: the owner's orientation, what the
+design found, and the status. "Decided" is the owner's; "proposed" is the
+design's and waits for the owner; "open" is unsettled.
+
+PQ-1 Decided by the owner: a fully hybrid protocol, no intermediate
+    migration. Since 17.3 it is Monolith Protocol v1, and the classical
+    beta candidate is not distributed.
+
+PQ-2 Decided by the owner: an independent cryptographic review before
+    Monolith is called fit for sensitive communication. Its scope is
+    `docs/hybrid/SECURITY.md` section 11; the implementation plan puts it
+    on the critical path (Stages 1 and 5). Open: who reviews.
+
+PQ-3 Oriented to ML-KEM-1024; proposed. Objection recorded: no standard
+    pairs X25519 with ML-KEM-1024 (the IETF composite KEM pairs it with
+    P-384, P-521 and X448; X-Wing is ML-KEM-768 only), so the pairing
+    rests on the Noise chaining key alone, as any Noise hybrid does. Cost
+    measured: about 1.6 KB per message that carries a key or ciphertext.
+
+PQ-4 Oriented to ML-DSA-87; proposed with an objection. RFC 10073 has no
+    ML-DSA-87 + Ed25519 composite (ML-DSA-87 is paired with Ed448, P-384,
+    brainpoolP384r1, P-521 and RSA). The design uses the RFC's
+    construction with a label of Monolith's own for the pair. Alternatives:
+    ML-DSA-65 + Ed25519 (registered, smaller, category 3), or ML-DSA-87 +
+    Ed448 (registered, but Ed448 exists in Rust only as unaudited
+    pre-releases). Open: which of the three.
+
+PQ-5 Oriented to a compact card on commitments; proposed: 145 bytes (161
+    with an invitation), QR version 9 or 10 at M, no signature, version
+    byte 1 and the prefix `MONOLITH1:` (17.3). A classical signature on
+    the card was examined and not kept: it would check one family, add 96
+    bytes and catch nothing that the check bytes and the bundle do not
+    (`docs/hybrid/PROTOCOL.md` section 6.2).
+
+PQ-6 Oriented to fetching the full keys on the same onion stream; proposed:
+    a 48-byte request that only a holder of the card can make, answered
+    with the bundle sealed under a key of the card, the request and a
+    fresh salt, checked against the card before anything is stored. The
+    alternative that saves the round trip, a hybrid XXpsk0 first contact,
+    measured the same in the compromise matrix; it is a second pattern.
+    Open: which, and whether message 3 carries the initiator's bundle
+    always or only when needed.
+
+PQ-7 Oriented to the four-message hybrid XK; proposed, with the token
+    semantics of PQNoise as `clatter` 2.3.0 implements them (byte for
+    byte, measured). The responder admits the initiator only after the
+    initiator's first transport frame (key confirmation of its ML-KEM
+    key).
+
+PQ-8 Decided by the owner: one suite, no negotiation, no fallback to the
+    classical protocol, no compatibility with the identities of the beta
+    candidate. Revised by the owner the same day (17.3): there is no
+    second version beside a first; the hybrid protocol is version 1 and
+    replaces the classical baseline.
+
+PQ-9 Oriented to studying rotation, revocation and recovery without
+    authorities; proposed: a key event log with pre-rotation in the manner
+    of KERI, without witnesses (`docs/hybrid/IDENTITY_LIFECYCLE.md`).
+    Open: whether the optional offline recovery kit is offered, and how an
+    identity continues after the bound of 16 events.
+
+PQ-10 Oriented to mature, verifiable libraries with the least proprietary
+    surface; proposed with an objection (ADR 0015): a dedicated engine for
+    the one pattern, checked against recorded `clatter` and `snow`
+    vectors, because no option is mature and `clatter` 2.3.0 cannot share
+    a dependency graph with the `ml-kem` that has the constant-time fixes.
+    Reopen if a `clatter` 3 release, or a `snow` with ML-KEM, gets an
+    audit.
+
+PQ-11 Oriented to Rust 1.87 as a candidate; proposed: 1.87 for the
+    workspace from the stage that brings in the hybrid layer, the lowest
+    that takes the `ctutils` constant-time fixes of the primitives; `snow`
+    leaves the product (ADR 0015). The shipped archives are unaffected
+    (pinned toolchain); building from source on Debian 13 needs
+    trixie-backports, `rustc-web` or rustup.
+
+PQ-12 Oriented to treating Tor as a separate layer; applied: Monolith
+    Protocol v1 claims nothing about anonymity, unlinkability,
+    availability or presence, which stay on Tor's curves
+    (`docs/hybrid/SECURITY.md` section 8).
+
+New questions raised by the design:
+
+PQ-13 The bound of 16 events in a log, and what follows it.
+
+PQ-14 Installing ProVerif on the development machine to run the model of
+    the handshake (`research/pq-lab/formal/`); it was written and not run.
+    Run on 2026-12-05 and 2026-12-07 (17.4).
+
+### 17.3 The hybrid protocol is Monolith Protocol v1 (2026-12-05)
+
+Decided by the owner, recorded in ADR 0016. Monolith has never been
+released; the hybrid design is not a second generation but the revision
+of the first version before its release. The first public release adopts
+it. No compatibility with the earlier design, no migration of
+identities, cards or sessions, no negotiation, legacy mode or fallback.
+The earlier design is the classical baseline: its beta candidate is kept
+as a historical reference and as the regression baseline, not as a
+version to distribute. The hybrid design replaces it in the
+implementation. The card carries the numbering (version byte 1,
+`MONOLITH1:`). The news of 2026-12-02 and 2026-12-03 is the reason for a
+precautionary revision, not evidence that Curve25519 is broken.
+
+What it changed in the design (the table of ADR 0016 lists the earlier
+decisions it revises):
+
+- `docs/v2/` became `docs/hybrid/`, `MIGRATION_PLAN.md` became
+  `IMPLEMENTATION_PLAN.md` (replacement instead of coexistence, the
+  classical baseline as regression baseline), ADR 0015 became
+  `0015-hybrid-cryptography.md` (`snow` leaves the product, Rust 1.87 for
+  the workspace), the phases V2-0 to V2-6 became Stages 0 to 6 and the
+  invariants V2-1 to V2-6 became H1 to H6.
+- Labels `MONOLITH-V2-*` became `MONOLITH-V1-*`, distinct by form from
+  the classical baseline's `MONOLITH-<NAME>-V1` (measured in the lab).
+- ADRs 0001 and 0002 are marked superseded in the parts the hybrid
+  design replaces; `PROTOCOL.md`, `CRYPTOGRAPHY.md` and `THREAT_MODEL.md`
+  carry a note that they describe the classical baseline.
+
+New questions:
+
+PQ-15 The baseline commit: `beta-preparation` at 4d3fcbf, or
+    `tails-adapter` (c9071fc, twelve commits of Tails work on it) if that
+    work joins the line before the implementation starts; and whether it
+    gets a tag, which needs the owner's authorization. Proposed: decide
+    the Tails work first, then fix the commit with a tag.
+
+PQ-16 The product version of the first public beta. The classical
+    baseline used the versions 0.1.0-beta.1 and 0.1.0-beta.2, and archives
+    were built from it; a hybrid build with one of those versions could be
+    taken for one of them. Proposed: a version string no classical build has
+    used, for example 0.2.0-beta.1.
+
+PQ-17 Profiles left by classical builds. A build of Monolith Protocol v1
+    must never open a vault or contacts of a classical build as its own.
+    Proposed: the vault format of the hybrid build is told apart from the
+    classical one at the first read, the user is told that the profile was
+    made by an unreleased build and cannot be used, and nothing in it is
+    changed or deleted.
+
+### 17.4 The decisions that close Stage 0 (2026-12-05)
+
+Decided by the owner on 2026-12-05, recorded in ADR 0017, applied in
+`docs/hybrid/` and `research/pq-lab`. Stage 0 of the implementation plan
+is closed. Below, for each question: the decision, how it was applied,
+and what remains.
+
+PQ-2 Decided: no reviewer is engaged. The independent review stays
+    required before Monolith is described as fit for sensitive
+    communication, the beta included; it gates no stage of the
+    implementation. Scope: `docs/hybrid/SECURITY.md` section 11.
+
+PQ-3 ML-KEM-1024 stays, with X25519 (the owner's brief).
+
+PQ-4 Decided: ML-DSA-65 + Ed25519, `id-MLDSA65-Ed25519-SHA512` of RFC
+    10073, without a label of Monolith's own. Applied: the lab's composite
+    agrees with the RFC's test vector for the pair (Appendix E) and
+    ML-DSA-65 with Wycheproof; events are 5462 bytes, credentials 5079.
+    The difference in category with ML-KEM-1024 (3 against 5) is recorded
+    as a trade-off (`SECURITY.md` section 2).
+
+PQ-5 Not reopened: the card of 145 or 161 bytes, without a signature, is
+    the basis of the specification.
+
+PQ-6 Decided: hybrid XK, with the fetch on the same onion stream at a
+    first contact; for message 3 the simplest and safest solution, with
+    no conditional optimization that could reveal the state of a contact,
+    weaken the protection of the identity or complicate the protocol.
+    Applied: message 3 carries the card and the credential on every
+    connection; message 4 is empty; after it the initiator sends its whole
+    log from the inception, in pages. The head claim the design had put
+    in message 4 was removed: it told whoever held a card, before anything
+    of it was verified, whether the responder knew that identity and at
+    which state (ADR 0017). Remains: a log longer than 64 events is sent
+    as its last 64, and a responder that cannot join them shows it by the
+    timing of its close (`SECURITY.md` section 7.2). PQ-7, the hybrid XK
+    shape, follows.
+
+PQ-9 Decided: the offline recovery kit, with the current and next keys
+    effectively separated and a UX that someone who is not an expert
+    understands. Applied: the next keys come from a 32-byte kit secret
+    (a 109-byte QR code, or 58 characters typed); the device erases them
+    when the user confirms the kit; no backup holds them; declining the
+    kit erases them too, and the identity then can never rotate, recover
+    or be abandoned (`IDENTITY_LIFECYCLE.md` section 5). Remains for
+    Stage 1: how a device whose log is behind its kit obtains the missing
+    events (`PROTOCOL.md` section 12).
+
+PQ-10, PQ-11 Unchanged: proposed in ADR 0015, to be decided by the owner
+    before Stage 2.
+
+PQ-13 Decided: no permanent limit on the events of an identity; limits
+    per page (8 events), per connection (64), per operation, of memory,
+    CPU and connections; incremental, paged verification with no trusted
+    checkpoint. Applied in `PROTOCOL.md` section 7 and the lab (a log of
+    70 events followed over two connections).
+
+PQ-14 Decided: ProVerif installed without privileges (opam 2.6.1, OCaml
+    5.2.1, ProVerif 2.05 built from the source archive whose checksum
+    matches the opam repository) in the research WSL environment; the
+    model and the variants per broken family run. Results, counterexamples,
+    assumptions and limits: `research/pq-lab/formal/RESULTS.md`. With
+    nothing broken, with X25519 broken and with ML-KEM broken every
+    query held (runs of 2026-12-05 and 2026-12-07); with both broken,
+    ProVerif found the expected attack. A positive result is not a
+    proof of the whole protocol.
+
+PQ-15 Decided: the baseline is c9071fc (`tails-adapter`, containing
+    `beta-preparation` 4d3fcbf), local annotated tag `baseline-classical`,
+    not pushed. Its CI fails in `deny` (a yanked `pin-project-lite`) and
+    `test-windows`; both are fixed first at Stage 1.
+
+PQ-16 Decided: 0.2.0-beta.1. The protocol stays v1; the numberings are
+    independent.
+
+PQ-17 Decided: a profile of a classical build is recognized by its vault
+    header (magic and format version, 10 bytes), the user is warned, and
+    nothing is read further, migrated, changed or deleted; no reader of
+    the classical formats and no legacy cryptographic code in the
+    product (`IMPLEMENTATION_PLAN.md` section 4).

@@ -1,5 +1,12 @@
 # Monolith protocol, version 1
 
+Note (2026-12-05, ADR 0016): this document describes the classical
+baseline, the unreleased design that the product crates implement today.
+Monolith Protocol v1, the protocol of the first public release, is the
+hybrid protocol of `docs/hybrid/`, which replaces it; where this document
+says "version 1" it means the classical baseline. It stays as the
+specification of the code until the hybrid protocol lands.
+
 Status: the protocol core (framing, messages, text rules, session states,
 contact confirmation, duplicate resolution) is implemented in
 `monolith-protocol`. The session layer is decided in ADR 0002: Noise XK

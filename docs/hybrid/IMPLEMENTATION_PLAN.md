@@ -1,0 +1,217 @@
+# Monolith Protocol v1: implementation plan (hybrid design)
+
+Status: Stage 0 closed on 2026-12-05 (`DESIGN_QUESTIONS.md` section
+17.4, ADR 0017); no later stage is started. Each stage starts only on the
+owner's brief, as every phase of the product has (release convergence
+rules: finite gates, no open-ended verification). It replaces the
+migration plan written earlier the same day for a "version 2" beside
+version 1 (ADR 0016).
+
+## 1. Principle
+
+- Monolith Protocol v1 replaces the classical layer of the product. No
+  release, and no branch meant for one, holds both. There is no migration
+  of identities, cards, contacts, vaults or sessions, no negotiation, no
+  legacy mode and no fallback.
+- What does not depend on the primitives is kept and reused: the
+  security invariants, the session state machine, the delivery and
+  message store, file transfer, persistence and the vault, credential
+  handling (F1 to F5), the Tor integration, the desktop client's security
+  boundary and design system.
+- What the hybrid design makes obsolete is removed, not left disabled:
+  the classical card, the Ed25519-only identity, `snow` and its crypto
+  resolver, the classical handshake vectors, the RUSTSEC-2026-0626
+  exception of `deny.toml` and `.cargo/audit.toml`.
+
+## 2. The classical baseline
+
+The classical baseline is the commit c9071fc, the head of
+`tails-adapter`: `beta-preparation` at 4d3fcbf (0.1.0-beta.2 with later
+fixes) and twelve commits of Tails work on it. It carries the local
+annotated tag `baseline-classical` (PQ-15, authorized by the owner; not
+pushed).
+
+It is kept for two purposes and no other:
+
+- **Historical reference.** Its documents and ADRs record the decisions
+  that the hybrid design revises and why (ADR 0016). They stay readable
+  at the baseline commit; the ADRs stay in the tree with their status.
+- **Regression baseline.** Its tests, fuzz corpora, private Tor network
+  test and measurements are what the hybrid implementation is compared
+  with (section 3).
+
+It is not maintained, not distributed and not a release. A fix found in
+it is applied to the implementation only if it concerns code that is
+kept.
+
+Its last CI run fails in two jobs: `deny`, because `pin-project-lite`
+0.2.17 (through `zbus` and the desktop client) was yanked from the
+registry, and `test-windows`, in a test of the cookie path. Both concern
+code that is kept, so they are fixed first on the implementation branch,
+before anything else changes, so that the regression baseline starts
+green. The tag stays on c9071fc as it is.
+
+## 3. Regression against the baseline
+
+"No regression" is shown, not assumed:
+
+1. **Every test of the baseline is classified** in a table kept in the
+   repository from Stage 2: *unchanged* (passes as it is), *adapted*
+   (same assertion, hybrid keys or fixtures), *replaced* (its subject is
+   gone, for example the `snow` resolver or the classical card vectors;
+   the hybrid test that takes its place is named), or *removed* (with the
+   reason). No test leaves without a row.
+2. **The invariants keep their numbers.** S1 to S72 of
+   `SECURITY_INVARIANTS.md` keep their numbers and their tests; the ones
+   the design extends (`SECURITY.md` section 9) get new tests besides; H1
+   to H9 become new S numbers.
+3. **The scenarios of the private Tor network test** of the baseline
+   (first contact, request and acceptance, messages, transfers, rotation,
+   restart) run on the hybrid candidate with the same expected outcomes.
+   Where the protocol changes an outcome (the fetch, the initiator's log,
+   rotation events), the difference is listed beside the scenario.
+4. **Fuzz targets** of every decoder are kept where the decoder is kept
+   and replaced where it is (the card, the card text, the credential
+   sequence, the handshake messages, the contact store), and added for
+   the new ones (the key event, the log page, the recovery kit in both
+   forms, the fetch request and answer), with the
+   baseline's corpora as seeds where the format allows.
+5. **Measurements** are compared with the baseline's: handshake time and
+   bytes, the memory of a pending handshake, the cost of a refused
+   message 1 (appendix).
+
+## 4. What changes, by crate
+
+A first estimate from the modules of the baseline; Stage 1 makes it
+exact.
+
+| Crate | Kept | Replaced or added |
+| --- | --- | --- |
+| `monolith-identity` | base32, endpoint and onion naming, redaction | the Ed25519 identity key, its fingerprint and the transport key type become authority keys, the composite signature, the key event log, the hybrid transport keys, the identity as inception digest |
+| `monolith-protocol` | framing, codec, messages, text rules, session states, duplicate resolution, limits | the card, the credential and the contact rules become the card of the protocol, the credential, the log pages, the fetch and the contact rules with logs, progress and conflict; the EndpointUpdate body, LogRequest and LogPage |
+| `monolith-session` | the session object, frame protection, deadlines | `snow` and the resolver become the dedicated engine (ADR 0015, PQ-10 proposed); the fetch on the stream; key confirmation; the initiator's log after message 4 |
+| `monolith-core` | the session manager, messages, transfers, strangers, requests, budgets, supervisor | contacts and their persistence: logs, key states, conflict marks; identity creation and the recovery kit (H8); the restore rule (H5) |
+| `monolith-storage` | the vault, records, blobs, message and transfer stores | record types for the new seeds and the logs |
+| `monolith-tor` | all | nothing |
+| front ends (`monolith-runtime`, `-ui-model`, `-ui`, `-desktop`, `-cli`) | everything else | the card text and QR code, the fingerprint, the recovery kit, rotation, conflict, abandonment and restore, the notice for a classical profile |
+| workspace | | `rust-version` 1.87 (PQ-11 proposed); `snow` and its advisory exception removed; `DEPENDENCIES.md`, `cargo deny`, `cargo audit` for the new crates |
+| documents | | `docs/PROTOCOL.md`, `CRYPTOGRAPHY.md`, `THREAT_MODEL.md`, `SECURITY_INVARIANTS.md` and `RESOURCE_LIMITS.md` rewritten from `docs/hybrid/`, which then leaves the tree |
+
+A profile made by a build of the baseline is never opened as a profile of
+Monolith Protocol v1 (PQ-17, decided):
+
+- The hybrid build's vault keeps the magic `MNLTVLT\0` and moves to
+  format version 2. On opening a profile, the build reads the first 10
+  bytes of the vault and nothing else: magic `MNLTVLT\0` with version 1
+  is a profile of a classical build.
+- The user is told that the profile was made by an unreleased test build
+  of Monolith, that it cannot be opened by this version, and where it is;
+  creating a new profile elsewhere is offered.
+- Nothing in the profile is read further, changed, migrated or deleted.
+  The build contains no reader of the classical formats and no classical
+  cryptographic code for it: recognizing the header is a comparison of
+  10 bytes.
+
+The product version of the first public beta is 0.2.0-beta.1 (PQ-16), so
+that no hybrid build carries a version string of a classical build
+(0.1.0-beta.1, 0.1.0-beta.2). The protocol stays v1: the product and
+protocol numberings are independent.
+
+## 5. Stages
+
+| Stage | Content | Depends on | Accepted when |
+| --- | --- | --- | --- |
+| 0 Decisions | close the questions of `DESIGN_QUESTIONS.md` section 17 that block the specification | owner | closed on 2026-12-05: PQ-4, PQ-6, PQ-9, PQ-13, PQ-15, PQ-16 and PQ-17 decided, PQ-14 run, PQ-2 settled without a reviewer (section 17.4, ADR 0017) |
+| 1 Specification | on an implementation branch made from `baseline-classical`: the two CI failures of the baseline fixed first (section 2); the documents of `docs/hybrid/` merged into `docs/PROTOCOL.md` and the documents of section 4, complete and normative (every message, every check in order, every limit); the items `PROTOCOL.md` section 12 leaves to this stage; the classical text leaves the tree and stays at the baseline commit; test vectors for the events, the credential, the card, the recovery kit, the log pages, the fetch and the handshake, the handshake ones written by `clatter` | Stage 0 | vectors exist for every structure; the ProVerif model matches the specification (rerun if the handshake changes); the open items of section 12 are specified; the owner accepts the specification |
+| 2 Cryptographic layer | `monolith-identity` and `monolith-session` rebuilt on the hybrid layer (ADR 0015); `snow`, the resolver and the advisory exception removed; Rust 1.87; the regression table of section 3 started | Stage 1; the owner's decision on PQ-10 and PQ-11 | the vectors pass; the engine matches recorded `clatter` and `snow` vectors in CI, written by a separate tool as the lab's `xcheck` writes them, so neither is a dependency of the product; fuzz targets for every new decoder run without findings for the agreed time; no `unsafe`; the lints of the workspace |
+| 3 Protocol and core | the fetch, the handshake, key confirmation, the initiator's log after message 4, the contact store with logs, progress and conflicts, F4 under key states, EndpointUpdate and LogRequest, the restore rule; vault records with the new seeds (vault format version 2); resource limits; the profile rule of PQ-17 | Stage 2 | every invariant of `SECURITY.md` section 9 has its mechanism and its tests; H1 to H9 likewise; targeted mutation on the new authentication paths; the regression table has a row for every test of the baseline |
+| 4 Front ends | the card text and QR code; the fingerprint; the recovery kit (sheet, confirmation, refusal, rotation, recovery) and its wording; rotation, conflict, abandonment and restore in the desktop client and the CLI; the notice for a profile of a classical build | Stage 3 | the screens of `IDENTITY_LIFECYCLE.md` sections 5.3 and 8; QR codes of the card and the kit read by at least two phones from a screen and from paper at the sizes of the specification |
+| 5 Verification | the regression of section 3; the private Tor network test extended (first contact, reconnection, a log of more than 8 events, rotation, conflict, restore, recovery with the kit) | Stage 4 | the full test, fuzz and Tor network gates pass on the candidate; the regression table is complete |
+| 6 First public beta | the first public beta of Monolith, 0.2.0-beta.1, on Monolith Protocol v1; `RELEASE.md` and `BETA_TESTING.md` revised for it | Stage 5 | the release checklist of `RELEASE.md` |
+
+The independent review (PQ-2) is not a stage and gates none: no reviewer
+has been engaged. It stays required before Monolith is described as fit
+for sensitive communication; until it is done and its findings are closed
+or accepted in writing, no release, document or message of the project
+says so, the beta included. Its scope is `SECURITY.md` section 11. The
+earlier the reviewer reads, the cheaper the findings: the specification
+of Stage 1 is the first thing to hand over.
+
+## 6. Risks of the plan
+
+- A review that starts late can change the specification after Stage 2
+  has built it; the specification is handed to a reviewer as soon as one
+  is engaged.
+- Work that lands on the classical line after the tag is carried over by
+  hand, and only where it concerns code that is kept.
+- `clatter` is the reference for the handshake vectors; if it changes its
+  token semantics, the vectors are kept as recorded and the difference is
+  examined, not followed.
+- The recovery kit touches user experience in ways the lab cannot show:
+  whether users keep the sheet, confirm it, destroy the used one. Stage 4
+  tests the wording with people who are not experts; the protocol does
+  not change for it.
+- An identity with more than 64 events reaches a new contact only when
+  that contact imports its card (`PROTOCOL.md` section 9.4). At one
+  rotation a year that is decades away; it is recorded, not designed
+  around.
+
+## Appendix: measurements this plan relies on
+
+All in `research/pq-lab/results/` (files recorded before 2026-12-05 use
+the names of their time: `results/README.md`). Windows 11 on an AMD
+processor reported as family 25 model 68; CPU times vary by up to two
+between runs on this shared machine, and ProVerif ran in WSL during the
+run of `bench-hybrid-windows.md`.
+
+Sizes (`bench-hybrid-windows.md`, the design after ADR 0017):
+
+| Item | Bytes |
+| --- | ---: |
+| card (with capability) | 145 (161); QR version 9 (10) at M |
+| recovery kit | 109 in its QR code (version 7 at M); 58 characters typed |
+| key event | 5462 |
+| credential | 5079 |
+| log page, 1 event / 8 events | 5472 / 43706 |
+| connection, initiator's log of 1 event | 3184 + 3184 + 6872 + 1600 + 5488 = 20328 |
+| connection, initiator's log of 8 events | 3184 + 3184 + 6872 + 1600 + 43722 = 58562 |
+| the most one connection carries in pages (64 events) | 349648 |
+| fetch answer, page of 8 events and credential | 48817, and 4 bytes of length |
+
+CPU (median):
+
+| Operation | Time |
+| --- | ---: |
+| composite sign / verify | 0.44 / 0.18 ms |
+| reconnection: handshake, the initiator's log of 1 event and its credential verified | about 2 ms |
+| first contact: fetch answer opened and verified, handshake, the initiator's log and credential verified | about 2 ms |
+| verify a page of 8 events, from nothing / already held | 2.8 / 2.8 ms |
+| follow a log for one connection (64 events taken, 57 verified) | about 20 ms |
+| responder: refuse a random message 1 | 0.11 ms |
+| responder: refuse an invalid fetch request | 0.003 ms |
+
+Memory: a responder state waiting for message 3 holds at most 15.3 KiB;
+following a log for one connection peaks at about 405 KiB.
+
+Across the private Tor network the design was measured before ADR 0017
+(`tor-chutney-v2.csv`, 20 handshakes each, median; the same run gave the
+classical baseline's XK 57 ms), and not again since:
+
+| Flow (design before ADR 0017) | Bytes | Handshake | First reply |
+| --- | ---: | ---: | ---: |
+| first contact: fetch, then hybrid XK with the bundle | 37334 | 306 ms | 330 ms |
+| reconnection: hybrid XK, keys cached, compact card | 9761 | 112 ms | 127 ms |
+| first contact: hybrid XXpsk0 with both bundles, no fetch | 38902 | 304 ms | 342 ms |
+
+What changed since: a reconnection carries 20328 bytes instead of 9761,
+because message 3 always carries the credential and the initiator's log
+follows on every connection (PQ-6); a first contact with logs of one
+event carries about 31 KB instead of 37 KB, because events and
+credentials are smaller with ML-DSA-65. In that run the round trip was
+about 50 ms and the bytes cost a few milliseconds per kilobyte; an
+earlier run of the same network showed no cost for up to 15 KB
+(`docs/POST_QUANTUM_RESEARCH.md` section 9.3). On the public network an
+onion service round trip had a median of about 430 ms in November 2026
+(OnionPerf, Reported): a reconnection then costs about one round trip
+more than the classical baseline, and a first contact two more. Stage 5
+measures the design as built across the private network.

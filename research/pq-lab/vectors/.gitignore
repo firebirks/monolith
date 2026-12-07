@@ -1,0 +1,4 @@
+# Downloaded by fetch.sh; checked against SHA256SUMS.
+*.json
+*.gz
+*.txt

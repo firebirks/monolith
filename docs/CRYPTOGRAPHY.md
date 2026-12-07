@@ -1,5 +1,12 @@
 # Cryptography
 
+Note (2026-12-05, ADR 0016): this document describes the classical
+baseline, the unreleased design that the product crates implement today.
+Monolith Protocol v1, the protocol of the first public release, is the
+hybrid protocol of `docs/hybrid/`, which replaces it; where this document
+says "version 1" it means the classical baseline. It stays as the
+specification of the code until the hybrid protocol lands.
+
 Status: the session layer is decided and implemented. It is Noise XK with
 a transport key that the identity certifies in the contact card (ADR
 0002). Sections 4 to 8 describe it, and the crate `monolith-session`
