@@ -93,6 +93,45 @@ fn a_thief_of_the_current_keys_cannot_rotate() {
 }
 
 #[test]
+fn the_keys_of_a_published_state_can_sign_a_second_event_at_that_state() {
+    // State 1 was made by a rotation that its own keys signed. A thief of
+    // those keys, the current keys, cannot go past the head, but it can
+    // sign another event at sequence number 1, committing to keys of its
+    // own: a second history that needs no kit.
+    let state0 = Controller::incept();
+    let mut ctl = state0.clone();
+    rotate(&mut ctl);
+    let theirs = Authority::generate();
+    let then = Authority::generate();
+    let mut fork = state0.log.clone();
+    fork.push(state0.rotation_event(ctl.current(), Some(&theirs)));
+    // The forged event is a valid log by itself, and the thief goes on
+    // from it with its own keys.
+    let s1 = verify_log(&fork).unwrap();
+    let mut next = fork[1].clone();
+    next.sn = 2;
+    next.prev = s1.head;
+    next.keys = theirs.public();
+    next.next = then.public().commitment();
+    next.sig = theirs.sign(b"key-event", &next.signed_bytes());
+    fork.push(next);
+    assert!(verify_log(&fork).is_ok());
+    // A contact that holds the genuine event 1 marks the conflict.
+    let mut current = follow_all(&ctl.log);
+    assert_eq!(current.offer(&LogPage::of(&fork, 1)), Accept::Duplicity);
+    // A contact still at state 0 takes the second history as first seen.
+    let mut behind = first(&state0.log);
+    assert_eq!(behind.offer(&LogPage::of(&fork, 0)), Accept::Updated);
+    assert_eq!(behind.state.count(), 3);
+    // A card that names the genuine state 1 anchors a new contact against
+    // it: the second history does not hold that state.
+    let t = TransportPair::generate();
+    let card = Card::of(&Credential::issue(&ctl, &t, 1, endpoint()), None);
+    let forked = follow_all(&fork);
+    assert!(!forked.contains(&card.state));
+}
+
+#[test]
 fn only_the_pre_rotated_keys_rotate_and_their_signature_is_required() {
     let ctl = Controller::incept();
     let next = ctl.kit().unwrap().authority();

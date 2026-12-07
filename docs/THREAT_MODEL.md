@@ -591,12 +591,19 @@ What each of them is worth alone:
   (S48). The holder can also make a card of its own, with its own
   endpoint, for people who do not hold the identity: they fetch a log and
   a credential that verify, and the thief is the identity to them. The
-  holder cannot rotate: a rotation is signed by the next keys, which the
-  current keys do not give, and it cannot abandon the identity. The owner
-  ends the theft by rotating with the kit; contacts that see the rotation
-  then refuse every credential of the superseded key state. Contacts that
-  never see it, and people the thief handed its own cards, keep taking the
-  old state for the identity.
+  holder cannot extend the log past the head: a rotation is signed by the
+  next keys, which the current keys do not give. From state 1 on it can
+  sign a second event at the head's own sequence number, with a
+  commitment of its own or to nothing, and go on from it (`PROTOCOL.md`
+  section 16.5): contacts that hold the head mark the identity in
+  conflict, and contacts behind the head, and new contacts whose card
+  names an earlier state, may follow it, or take it as an abandonment.
+  The owner ends the theft by rotating with the kit; contacts that see
+  the rotation then refuse every credential of the superseded key state.
+  Contacts that never see it, contacts that followed the thief's second
+  history, which the owner's rotation then puts in conflict, and people
+  the thief handed its own cards keep taking something else for the
+  identity.
 - A successor the owner announced: its transport keys do not expire.
   Whoever obtains them before they are promoted can promote them at every
   contact that holds them as authorized, which retires the active keys
@@ -629,10 +636,12 @@ What it gives:
 
 - The identity never changes, whatever its keys do: it is the digest of
   the inception.
-- A thief of the current authority keys cannot rotate or abandon: the
-  keys of the previous state play no part in a rotation, and the next keys
-  are not on the device once the kit is confirmed (S80) and are in no
-  backup.
+- A thief of the current authority keys cannot extend the log past the
+  head, nor abandon it there: the keys of the previous state play no part
+  in a rotation, and the next keys are not on the device once the kit is
+  confirmed (S80) and are in no backup. It is not kept from a second event
+  at the head's own sequence number, signed with the keys it holds (Hi;
+  `PROTOCOL.md` section 16.5).
 - The owner can move to fresh keys at any time, at its schedule, and to
   recover from a theft of the device: whatever a thief holds of the old
   current keys stops being the head's at every contact that sees the
@@ -899,7 +908,9 @@ composite and valid only if both components are.
   Tor's own curves links circuits and onion addresses (section 11).
   The identity log is signed by both families, so the log holds if either
   does; but with both Ed25519 and ML-DSA broken an adversary forges
-  credentials and key events, including rotations (section 8).
+  credentials, and second events at every published state, though no
+  rotation past the head, whose keys the commitment hides (section 8, Ro
+  and Hi).
 
 ### V. A flaw in one implementation
 
@@ -923,9 +934,9 @@ what the owner can do, and where recovery stops
 | What the adversary holds | What it can do | What the owner can do |
 | --- | --- | --- |
 | the device before the kit is confirmed | rotate first; contacts that see its rotation first follow it | nothing within the identity: duplicity at contacts that saw the owner's rotation first, and a new identity, verified out of band |
-| the device, kit confirmed | sign credentials with the current authority keys; answer as the identity with the transport keys | rotate with the kit, which the device does not hold; afterwards credentials of the superseded state are refused |
-| a backup | the current keys of its time (the authority keys, the transport keys, the log of its time), never the kit | rotate with the kit; the backup's keys stop speaking for the identity at every contact that sees the rotation |
-| the kit | rotate first, with keys of its own; abandon the identity | race it: if the owner rotates first, the stolen kit is used up |
+| the device, kit confirmed | sign credentials with the current authority keys; answer as the identity with the transport keys; from state 1 on, sign a second event at the head, which contacts behind the head may follow | rotate with the kit, which the device does not hold; afterwards credentials of the superseded state are refused, and contacts that followed a second history are in conflict |
+| a backup | the current keys of its time (the authority keys, the transport keys, the log of its time), never the kit; from state 1 on, a second event at the backup's state | rotate with the kit; the backup's keys stop speaking for the identity at every contact that sees the rotation |
+| the kit | rotate first, with keys of its own; abandon the identity | race it. If the owner rotates first, the stolen sheet holds the current keys of the state the owner made: as a theft of the current keys, until the owner rotates once more with the new kit |
 | the kit and the current keys | everything | nothing within the identity |
 
 Threats that follow, each with its limit:
@@ -1122,45 +1133,72 @@ Properties:
 - **AuR**: the responder authenticated to the initiator.
 - **AuI**: the initiator authenticated to the responder.
 - **F**: no forgery of credentials or key events.
-- **Ro**: only the pre-rotated keys can rotate the identity.
+- **Ro**: the log is extended past its head only by the holder of the
+  keys the head committed to: a new rotation needs keys that are still
+  unknown and protected by the commitment, which only the kit gives.
+- **Hi**: no second history is made from keys already published: no one
+  but the owner signs an event at a sequence number that the identity
+  already used. The authority keys of every state from 1 on are published
+  in the log and sign the event that made the state, so whoever holds
+  them can sign another event there (`PROTOCOL.md` section 16.5). Hi
+  holds only while those keys stay with the owner and unbroken.
 - **Fs**: sessions recorded before a later theft of long-term keys stay
   sealed.
 - **An**: anonymity and unlinkability (who talks to whom, when).
 - **Av**: availability.
 
-| Scenario | C | Hp | Ha | AuR | AuI | F | Ro | Fs | An | Av |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| nothing broken | holds L | holds L | holds L | holds L | holds L | holds L | holds T | holds L | Tor | Tor |
-| X25519 | holds L | holds L | holds L | holds L | holds L | holds L | holds T | holds L | lost A | Tor |
-| Ed25519 | holds L | holds L | holds L | holds L | holds L | holds L | holds A | holds L | lost A (onion keys) | lost A (onion hijack) |
-| X25519 + Ed25519 | holds L | holds L | holds L | holds L | holds L | holds L | holds A | holds L | lost A | lost A |
-| ML-KEM | holds L | holds L | holds L | holds L | holds L | holds L | holds A | holds L | Tor | Tor |
-| ML-DSA | holds L | holds L | holds L | holds L | holds L | holds L | holds A | holds L | Tor | Tor |
-| ML-KEM + ML-DSA | holds L | holds L | holds L | holds L | holds L | holds L | holds A | holds L | Tor | Tor |
-| X25519 + ML-KEM | lost L | lost L | lost L | lost L | lost L | holds L | holds A | lost L | lost A | lost A |
-| Ed25519 + ML-DSA | holds L | holds L | holds L | holds L (towards contacts that hold the keys) | holds L (idem) | lost L | lost A | holds L | lost A | lost A |
-| all four | lost L | lost L | lost L | lost L | lost L | lost L | lost A | lost L | lost A | lost A |
-| Tor passive, Monolith intact | holds A | holds A | holds A | holds A | holds A | holds A | holds A | holds A | lost A | Tor |
-| Tor active (controls the transport) | holds T | holds A | holds A | holds T | holds T | holds T | holds A | holds A | lost A | lost A |
-| responder's transport keys stolen | live sessions: lost to the thief posing as responder L | holds L | lost to the thief L | lost L | holds L | holds A | holds A | holds L | Tor | Tor |
-| current authority keys stolen | holds A | holds A | holds A | holds A | holds A | lost A (until rotation) | holds T | holds A | Tor | Tor |
-| recovery kit stolen | holds A | holds A | holds A | holds A | holds A | lost A (after its rotation) | lost A (first seen decides) | holds A | Tor | Tor |
-| current authority keys and the kit stolen | holds A | holds A | holds A | holds A | holds A | lost A | lost T (first seen decides) | holds A | Tor | Tor |
-| whole device compromised, kit confirmed | lost | lost | lost | lost | lost | lost until the owner rotates with the kit | holds T | lost for what the device kept | lost | lost |
-| whole device compromised, kit not yet confirmed | lost | lost | lost | lost | lost | lost | lost T (first seen decides) | lost for what the device kept | lost | lost |
+| Scenario | C | Hp | Ha | AuR | AuI | F | Ro | Hi | Fs | An | Av |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| nothing broken | holds L | holds L | holds L | holds L | holds L | holds L | holds T | holds T | holds L | Tor | Tor |
+| X25519 | holds L | holds L | holds L | holds L | holds L | holds L | holds T | holds T | holds L | lost A | Tor |
+| Ed25519 | holds L | holds L | holds L | holds L | holds L | holds L | holds A | holds A | holds L | lost A (onion keys) | lost A (onion hijack) |
+| X25519 + Ed25519 | holds L | holds L | holds L | holds L | holds L | holds L | holds A | holds A | holds L | lost A | lost A |
+| ML-KEM | holds L | holds L | holds L | holds L | holds L | holds L | holds A | holds A | holds L | Tor | Tor |
+| ML-DSA | holds L | holds L | holds L | holds L | holds L | holds L | holds A | holds A | holds L | Tor | Tor |
+| ML-KEM + ML-DSA | holds L | holds L | holds L | holds L | holds L | holds L | holds A | holds A | holds L | Tor | Tor |
+| X25519 + ML-KEM | lost L | lost L | lost L | lost L | lost L | holds L | holds A | holds A | lost L | lost A | lost A |
+| Ed25519 + ML-DSA | holds L with the right peer; lost to a peer taken as the identity by forgery (notes) | holds L | holds L | holds L towards contacts that hold the transport keys; lost A with a card the adversary made (notes) | holds L towards contacts that hold the transport keys; lost A towards a responder that does not hold the identity (notes) | lost L | holds A (the commitment hides the next keys) | lost A (every published state from 1 on) | holds L | lost A | lost A |
+| all four | lost L | lost L | lost L | lost L | lost L | lost L | holds A (the commitment hides the next keys) | lost A | lost L | lost A | lost A |
+| Tor passive, Monolith intact | holds A | holds A | holds A | holds A | holds A | holds A | holds A | holds A | holds A | lost A | Tor |
+| Tor active (controls the transport) | holds T | holds A | holds A | holds T | holds T | holds T | holds A | holds A | holds A | lost A | lost A |
+| responder's transport keys stolen | live sessions: lost to the thief posing as responder L | holds L | lost to the thief L | lost L | holds L | holds A | holds A | holds A | holds L | Tor | Tor |
+| current authority keys stolen | holds A | holds A | holds A | holds A | holds A | lost A (until rotation) | holds T | lost T (at the head, from state 1 on) | holds A | Tor | Tor |
+| recovery kit stolen | holds A | holds A | holds A | holds A | holds A | lost A (after its rotation) | lost A (first seen decides) | lost A (once the kit is used, its keys are the current keys) | holds A | Tor | Tor |
+| current authority keys and the kit stolen | holds A | holds A | holds A | holds A | holds A | lost A | lost T (first seen decides) | lost T | holds A | Tor | Tor |
+| whole device compromised, kit confirmed | lost | lost | lost | lost | lost | lost until the owner rotates with the kit | holds T | lost T (at the head, from state 1 on) | lost for what the device kept | lost | lost |
+| whole device compromised, kit not yet confirmed | lost | lost | lost | lost | lost | lost | lost T (first seen decides) | lost T | lost for what the device kept | lost | lost |
 
 Notes:
 
 - "Tor" in a cell: the property is Tor's, not Monolith's (section 11).
-- Ed25519 + ML-DSA broken: an adversary forges credentials and key
-  events, including rotations, because every check of a signature fails
-  at once. Sessions with contacts that already hold the identity's keys
-  stay authenticated by the transport keys until a forged rotation or
-  credential reaches them; F4 keeps a credential with new transport keys
-  pending until the user confirms it, as in the classical baseline, but a
-  forged rotation of the authority keys is taken like a genuine one. That
-  scenario is the analogue of a stolen identity key in the classical
-  baseline.
+- Ed25519 + ML-DSA broken: every check of a signature fails at once, so
+  the adversary signs for any authority keys it can see. Two cases
+  differ. It cannot rotate past the head (Ro holds): the keys the head
+  committed to are not published until the owner rotates, so there is no
+  public key to forge for, and finding one with that commitment is a
+  preimage of SHA-256. It can make a second history from every published
+  state from 1 on (Hi lost): contacts that hold the genuine event there
+  mark the identity in conflict, and contacts behind that state, and new
+  contacts whose card names an earlier state, may follow the second
+  history (`PROTOCOL.md` section 16.5). It also forges credentials under
+  any head it can see (F lost).
+  Authentication and confidentiality. The handshake's keys come from the
+  transport keys and the ephemeral keys, which the signatures do not
+  protect but which this break does not touch: no recorded or live
+  session with the right peer is opened (C and Fs hold), and towards a
+  contact that holds the identity's active transport keys the peer of a
+  session is the holder of those keys (AuR and AuI hold). A forged
+  credential with other transport keys is pending at such a contact
+  until the user confirms it (F4), and a forged endpoint for the active
+  transport keys takes effect for dialing only once the user confirms it.
+  Where no transport keys are held, the forgeries decide: a responder
+  that does not hold the identity takes a forged card and credential in
+  message 3 as the identity, so a contact request can come from an
+  impostor, and an initiator that imports a card the adversary made for
+  the identity, with its own transport commitment, reaches the
+  adversary. What the adversary then reads is what is sent to it in
+  those sessions. That scenario is the analogue of a stolen identity key
+  in the classical baseline.
 - The thief of a responder's transport keys can answer in its name and
   read the initiator's card (L, row K of the matrix); as in the classical
   baseline the remedy is rotation, and stealing them gives no way to pass
@@ -1370,7 +1408,7 @@ learns nothing of what R holds.
 ## 11. Tor
 
 - Monolith's guarantees in the table of section 8 (C, Hp, Ha, AuR, AuI, F,
-  Ro, Fs) do not depend on Tor's cryptography.
+  Ro, Hi, Fs) do not depend on Tor's cryptography.
 - An and Av are Tor's. With Tor's curves broken, an adversary links
   circuits, onion addresses and timing; with Ed25519 broken it can
   publish descriptors for an onion address and turn connections away. A
@@ -1432,6 +1470,10 @@ learns nothing of what R holds.
 - KERI-style logs without witnesses: first seen decides, contacts can
   disagree, and a thief of the recovery kit wins where it is seen first
   (Q, W).
+- A second history from published keys: whoever holds the authority keys
+  of a state from 1 on, the current ones included, can sign a second event
+  there, which contacts behind it may follow and contacts past it mark as
+  a conflict (Hi; `PROTOCOL.md` section 16.5 and P15, for the owner).
 - Before the kit is confirmed, the device holds the next keys; a user who
   declines the kit has an identity that can never rotate.
 - A responder that cannot join the last 64 events of a longer log, and a

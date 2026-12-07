@@ -851,8 +851,10 @@ it at once.
 
 Whoever copied a contact's current authority keys, without its active
 transport keys, can sign credentials that state other transport keys and
-make sessions that present them. It cannot rotate the identity: that
-needs the recovery kit. Each is a session of a pending successor
+make sessions that present them. It cannot extend the identity's log
+past the head: that needs the recovery kit (the second event it can sign
+at the head is a matter of the log, `PROTOCOL.md` section 16.5, not of
+these limits). Each is a session of a pending successor
 (`PROTOCOL.md` section 6.2), counted with the strangers, so it competes
 for `MAX_UNKNOWN_SESSIONS` and not for the room of the contact, and each
 replaces at most the one pending credential held for that contact.

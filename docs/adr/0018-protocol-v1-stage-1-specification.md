@@ -182,6 +182,26 @@ corrections before Stage 2. Decisions 14 onwards are those corrections.
     5, and an invalid page never sets the mark, so the duplicity went
     unmarked; the lab marked it at the event that parted, which is now
     the rule.
+18. **Ro is split in two** (`PROTOCOL.md` section 16.5, `THREAT_MODEL.md`
+    section 8). Ro is now the extension of the log past its head, which
+    needs keys still unknown and protected by the head's commitment: it
+    holds against a thief of the current keys and against an adversary
+    who breaks both signature families. Hi is the absence of a second
+    history made from keys already published: the authority keys of every
+    state from 1 on sign the event that made the state, so whoever holds
+    them can sign another event there. The first text claimed that a
+    thief of the current keys cannot rotate, which holds past the head
+    only, and that with both signature families broken a forged rotation
+    is taken like a genuine one, which does not hold past the head and
+    is, below it, a second history. A thief of the device at the head, of an old backup or of a
+    used kit sheet at the state of its time, and anyone once both
+    signature families are broken, can make a second history that
+    contacts behind that state may follow and contacts past it mark as a
+    conflict (shown by `the_keys_of_a_published_state_can_sign_a_second_event_at_that_state`).
+    Nothing is changed in the protocol: the alternative, rotations signed
+    also by the previous state's keys, and its costs are put to the owner
+    as P15. A used kit sheet is not used up: it holds the current keys of
+    the state it made.
 
 ## Consequences
 

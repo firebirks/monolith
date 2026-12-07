@@ -254,8 +254,10 @@ Test area names refer to `docs/TEST_PLAN.md`.
   within the identity, not a change of identity. It is accepted only as
   the log verifies: each event is signed by the keys the event before it
   committed to (section 16.2), so a holder of the current authority keys
-  alone cannot rotate. A second valid history of one identity, two
-  different events at one sequence number, is duplicity (section 16.3):
+  alone cannot extend the log past the head. It can sign a second event
+  at the head's own sequence number, from state 1 on (section 16.5). A
+  second valid history of one identity, two different events at one
+  sequence number, is duplicity (section 16.3):
   the contact is marked in conflict, every session of the identity is
   withdrawn, and nothing of the identity is trusted until the user decides
   (S76).
@@ -411,8 +413,9 @@ Test area names refer to `docs/TEST_PLAN.md`.
   the record its session was admitted for.
 - Residual: a holder of the authority keys and the active transport keys
   can produce continuity and is indistinguishable from the identity
-  (`THREAT_MODEL.md` adversary Q). It cannot rotate the authority keys
-  without the recovery kit (S80).
+  (`THREAT_MODEL.md` adversary Q). It cannot extend the log past the
+  head without the recovery kit (S80), though from state 1 on it can sign
+  a second event at the head (PROTOCOL.md section 16.5).
 - Protocol v1: unchanged (rule F4 on credentials, PROTOCOL.md section
   11.4). Continuity comes from a session authenticated under both key
   families (section 4.9), and an EndpointUpdate carries the credential
@@ -1875,7 +1878,11 @@ tests: Stage 3".
   prove the duplicity whoever brings them, so the mark is set whatever the
   standing of the peer that brought them (section 4.7).
 - Residual: first seen decides, and two contacts may hold different
-  histories (`IDENTITY_LIFECYCLE.md` section 7).
+  histories (`IDENTITY_LIFECYCLE.md` section 7). Whoever holds the
+  authority keys of a published state from 1 on, the current ones
+  included, can sign a second event there; contacts past that state mark
+  the conflict, and contacts behind it may follow the second history
+  (PROTOCOL.md section 16.5, P15).
 - Tests: lab model: `tests/hybrid.rs`
   (`two_histories_of_one_identity_are_duplicity_and_stay_so`,
   `a_history_that_parted_earlier_is_found_by_asking_back`,

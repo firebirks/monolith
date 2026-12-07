@@ -36,7 +36,7 @@ What authorizes what:
 | Act | Signed by | Prevents |
 | --- | --- | --- |
 | a credential (transport keys, endpoint) | the current authority keys | anyone else stating keys for the identity |
-| a rotation | the next keys, which the current state committed to | a thief of the current keys rotating |
+| a rotation | the next keys, which the current state committed to | a thief of the current keys extending the log past the head (it can still sign a second event at the head: section 7) |
 | an abandonment (revocation of the identity) | the next keys, with a zero commitment | a thief of the current keys revoking |
 
 The current keys live on the device. The next keys live on the recovery
@@ -197,11 +197,11 @@ settled at Stage 4; what it must convey:
 | What the adversary holds | What it can do | What the owner can do |
 | --- | --- | --- |
 | the transport keys | answer in the identity's name to contacts that dial it (as in the classical baseline) | issue a new credential (rotation of transport keys, F4) |
-| the current authority keys (the device, or a backup) | issue credentials, with keys of its own, until contacts see a rotation; the F4 rule keeps a new transport key pending at contacts that hold the active one, until their user confirms it | rotate with the kit; afterwards credentials of the superseded state are refused |
+| the current authority keys (the device, or a backup) | issue credentials, with keys of its own, until contacts see a rotation; the F4 rule keeps a new transport key pending at contacts that hold the active one, until their user confirms it; from state 1 on, sign a second event at the head, which contacts behind the head and new contacts with an older card may follow, and contacts at the head mark as a conflict | rotate with the kit; afterwards credentials of the superseded state are refused; contacts that followed the second history are in conflict once the rotation reaches them |
 | the device before the kit is confirmed | rotate first; contacts that see its rotation first follow it | nothing within the identity: duplicity at contacts that saw the owner's rotation first, and a new identity, verified out of band |
-| the kit | rotate first, with keys of its own; contacts that see its rotation first follow it | the same as the row above; if the owner rotates first, the stolen kit is used up |
+| the kit | rotate first, with keys of its own; contacts that see its rotation first follow it | the same as the row above. If the owner rotates first, the stolen sheet holds the current keys of the new state: the row of the current authority keys applies until the owner rotates once more |
 | one cryptographic family (algorithmic) | nothing alone: every signature is composite | rotate to fresh keys at leisure |
-| both families | everything | nothing within the identity |
+| both families | credentials under any head, and a second event at every published state from 1 on; not a rotation past the head, whose keys the commitment hides | rotate, which leaves the forged credentials behind at contacts that follow; contacts behind a forged state, or that took a forged history first, are lost or in conflict |
 
 ### 6.2 Recovery after a theft or a loss
 
@@ -313,6 +313,15 @@ Restored, the device may be behind the head:
 
 ## 7. Limits
 
+- **A second history from published keys.** Rotations are signed by the
+  keys they introduce, so the authority keys of every state from 1 on,
+  the current ones included, can sign a second event at that state's
+  sequence number (`PROTOCOL.md` section 16.5). A thief of the device, of
+  an old backup or of a used kit sheet can do it at the state of its
+  time. Contacts past that state mark the conflict; contacts behind it,
+  and new contacts with an older card, may follow it. The alternative,
+  rotations signed also by the previous state's keys, is for the owner
+  (`PROTOCOL.md` section 21, P15).
 - **A stolen kit is a takeover.** Whoever reads the kit can rotate the
   identity to keys of its own; contacts that see its rotation first follow
   it, those that see both mark duplicity. The owner can only race it, or

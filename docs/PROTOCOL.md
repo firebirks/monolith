@@ -2696,8 +2696,11 @@ A log is valid if and only if:
    those new authority keys;
 3. no event follows an event whose commitment is all zero.
 
-The keys of the previous state play no part in a rotation: whoever holds
-only the current authority keys cannot rotate. A log has no length bound;
+The keys of the previous state play no part in a rotation. Whoever holds
+only the current authority keys therefore cannot extend the log past the
+head, and whoever holds the authority keys of a state made by a rotation
+can sign a second event at that state's sequence number (section 16.5).
+A log has no length bound;
 the sequence number is 64 bits, and a sequence number that would pass
 2^64 - 1 is invalid. A verifier checks a log one event at a time from a
 state of fixed size: the identity, the sequence number and digest of the
@@ -2812,6 +2815,45 @@ knows the head of its own log, and no credential under the key state of
 its backup (section 11.4) (`IDENTITY_LIFECYCLE.md` section 6.3).
 `IDENTITY_LIFECYCLE.md` gives the user's side of rotation, the kit and
 recovery.
+
+### 16.5 What the keys of a state can sign
+
+Two properties are kept apart (`THREAT_MODEL.md` section 8, Ro and Hi):
+
+- Extension (Ro). A rotation past the head needs authority keys whose
+  commitment the head made. Those keys are published only by that
+  rotation, so until the owner makes it nobody else holds even the public
+  key to sign for, and finding a key with that commitment is a preimage
+  of SHA-256. A thief of the current authority keys, and an adversary who
+  breaks both signature families, cannot extend the log: a contact that
+  holds the head is moved past it only by the holder of the kit.
+- A second history from published keys (Hi). The authority keys of every
+  state made by a rotation, from state 1 on, are published in the event
+  that made it, and that event is signed by those same keys. Whoever holds
+  them can sign another event at that state's sequence number, with the
+  same previous digest and authority keys and a commitment of its own,
+  and go on from it with keys of its own: a thief of the current keys at
+  the head, a thief of an old device or backup at the state of its time,
+  a thief of a used kit sheet at the state it made, and, once both
+  signature families are broken, anyone who holds the log. The inception
+  cannot be signed again: another inception is another identity.
+
+What a second history does. A contact that holds the genuine event at
+that sequence number marks the record in conflict (section 16.3): the
+identity is lost there until the user decides, and the conflict is shown,
+never hidden. A contact that holds the log only up to an earlier event
+takes the second history as an extension, and follows whatever its
+signer rotates to; so does a new contact whose card names an earlier key
+state. A card that names the genuine state, or a later one, refuses it
+(section 11.6, rule 2). The second history can commit to nothing, and a
+contact behind it then takes it as an abandonment. At a contact that
+follows it, its signer's credentials count; F4 still keeps other
+transport keys pending until the user confirms them (section 11.4), and a
+new endpoint for the active transport keys takes effect for dialing only
+when the user confirms it. The owner's next rotation reaches that
+contact as a second history and marks it in conflict. Nothing in this
+version prevents a second history from published keys; section 21, P15,
+puts the alternative to the owner.
 
 ## 17. Following a log
 
@@ -3368,3 +3410,27 @@ P14. Storage of logs. Every contact holds the events of its identity
     (`MAX_VAULT_FILE_LEN`, which 1000 contacts of one event already
     bring to about 12.7 MB of 16 MiB) are decided with the storage of
     Stage 3 (`RESOURCE_LIMITS.md` sections 14.3 and 14.4).
+
+P15. A second event at a published state (section 16.5). Rotations are
+    signed only by the keys they introduce, so the holder of a state's
+    authority keys can sign a second event at that state: the thief of a
+    device at the head, of an old backup or of a used kit sheet at the
+    state of its time, or anyone once both signature families are broken.
+    Contacts at or past that state mark the conflict; contacts behind
+    it, and new contacts with an older card, may follow the second
+    history. Options:
+    (a) accept it and keep it documented, as this version does;
+    (b) sign each rotation also with the authority keys of the state
+    before it, so that a second event at state j needs the keys of states
+    j - 1 and j together, and devices erase the keys of a state once they
+    rotate from it. A theft of the current keys alone, of one backup, or
+    of the kit alone would then no longer be enough, neither for a second
+    event nor for a rotation. The costs: 3373 bytes more an event (8835
+    instead of 5462), a new event format, new vectors and new lab tests;
+    a rotation needs the current keys as well as the kit, so a recovery
+    needs a backup made after the last rotation, and an older backup no
+    longer recovers the identity (section 19.3, P12); and nothing changes
+    when both signature families are broken. KERI has the same exposure
+    and answers it with witnesses and a first-seen policy, which Monolith
+    does not have. For the owner's decision; nothing is changed until
+    then.

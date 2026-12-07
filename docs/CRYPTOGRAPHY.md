@@ -313,8 +313,8 @@ owner's side):
 
 | Stolen | The thief can | The thief cannot |
 | --- | --- | --- |
-| Current authority keys (the device, or a backup) | sign credentials with transport keys of its own, until contacts see a rotation; at a contact that holds the active transport keys such a credential stays pending until the user confirms it (F4) | rotate the identity (the next keys are not on the device once the kit is confirmed); read past sessions |
-| Recovery kit | rotate the identity to keys of its own, first; contacts that see its rotation first follow it | read past sessions; issue credentials before it rotates |
+| Current authority keys (the device, or a backup) | sign credentials with transport keys of its own, until contacts see a rotation; at a contact that holds the active transport keys such a credential stays pending until the user confirms it (F4); from state 1 on, sign a second event at the head's sequence number, which contacts behind the head may follow and contacts at the head mark as a conflict (`PROTOCOL.md` section 16.5) | extend the log past the head (the next keys are not on the device once the kit is confirmed); read past sessions |
+| Recovery kit | rotate the identity to keys of its own, first; contacts that see its rotation first follow it; once the owner has used it, everything the current keys allow, as in the row above | read past sessions; issue credentials before it or the owner rotates with it |
 | Current authority keys and the kit | everything the identity can do: rotate, abandon, issue; indistinguishable from the owner inside the protocol | read past sessions |
 | Transport keys | authenticate as the identity when it dials, and answer in its name when it is dialed, at contacts that still hold them active | issue credentials; read past sessions; act against a contact that has promoted a successor |
 | Onion private key | receive the connections made to that address | complete a handshake; learn who connects |
@@ -782,7 +782,11 @@ L1. A log is valid only if its inception verifies with its own keys and
     every later event is a rotation signed with the keys that the event
     before it committed to, with the next sequence number and the previous
     event's digest. The keys of the previous state play no part in a
-    rotation: whoever holds only the current authority keys cannot rotate.
+    rotation: whoever holds only the current authority keys cannot extend
+    the log past the head. From state 1 on it can sign a second event at
+    the head's sequence number, which contacts at the head mark as
+    duplicity (L2) and contacts behind it may follow (`PROTOCOL.md`
+    section 16.5).
     The identity is the digest of the inception and never changes.
 
 L2. First seen, extension, older view. A side takes the first valid log it
@@ -915,18 +919,26 @@ properties are those named in the rows of section 5.5.
 | Ed25519 | holds | unforgeable | sealed |
 | ML-DSA | holds | unforgeable | sealed |
 | X25519 and ML-KEM | lost | unforgeable | lost |
-| Ed25519 and ML-DSA | holds towards contacts that hold the keys | forgeable, including rotations | sealed |
-| all four | lost | forgeable | lost |
+| Ed25519 and ML-DSA | holds towards contacts that hold the transport keys; lost where the forgeries decide (below) | credentials and second events at published states forgeable; no rotation past the head | sealed |
+| all four | lost | credentials and second events at published states forgeable; no rotation past the head | lost |
 
 Anonymity and unlinkability are Tor's in every row (section 5.5). With
 Ed25519 broken, an adversary can also publish descriptors for an onion
 address and turn connections away, which costs availability and does not
 authenticate anyone, because a redirected endpoint fails the log and
 credential checks or the handshake. With both signature families broken,
-a forged rotation is taken like a genuine one; F4 keeps a credential with
-new transport keys pending until the user confirms, as in the classical
-baseline. That scenario is the analogue of a stolen identity key in the
-classical baseline.
+the adversary signs for every authority key it can see: credentials
+under any head, and a second event at every published state from 1 on,
+which contacts behind that state may follow and contacts past it mark as
+duplicity. It cannot rotate past a head, whose next keys the commitment
+hides until the owner publishes them. Sessions with a contact that holds
+the identity's active transport keys stay authenticated and sealed by
+the transport and ephemeral keys; F4 keeps a credential with new
+transport keys pending until the user confirms, as in the classical
+baseline. A responder that does not hold the identity, and an initiator
+that imports a card the adversary made, take the adversary for the
+identity (`THREAT_MODEL.md` section 8). That scenario is the analogue of
+a stolen identity key in the classical baseline.
 
 ### 5.5 What is not claimed
 
@@ -936,7 +948,8 @@ classical baseline.
 - Post-quantum anonymity. Tor's own onion service cryptography is
   classical. Monolith's guarantees (confidentiality, identity hiding,
   authentication, unforgeability of credentials and events, forward
-  secrecy, that only the pre-rotated keys can rotate) do not depend on
+  secrecy, that only the pre-rotated keys can extend the log, that no
+  second history is made from published keys) do not depend on
   Tor's cryptography. Anonymity, unlinkability and availability do: with
   Tor's curves broken, an adversary links circuits, onion addresses and
   timing, and can hijack an onion address. Monolith Protocol v1 does not
@@ -944,8 +957,11 @@ classical baseline.
   (`THREAT_MODEL.md`, PQ-12).
 - Both families broken. If X25519 and ML-KEM both fall, recorded and live
   sessions are readable; if Ed25519 and ML-DSA both fall, credentials and
-  rotations can be forged and the identity can be taken over. With all
-  four broken, nothing holds. This is the limit of a design that needs
+  second events at every published state can be forged, and the identity
+  can be taken over at contacts behind the forged state, at new contacts
+  with an older card or a forged one, and at responders that do not hold
+  it; a rotation past the head cannot be forged, since the commitment
+  hides its keys. With all four broken, nothing holds but that. This is the limit of a design that needs
   one family to hold.
 - A flaw in the code that combines the halves. A hybrid does not protect
   against a flaw in the Noise engine, the composite verifier or the log
@@ -962,12 +978,17 @@ classical baseline.
     keys unless the user confirms one. The owner rotates with the kit,
     after which credentials of the superseded state are refused. Towards a
     party that holds no record of the identity, the thief is the
-    identity until it learns better.
+    identity until it learns better. From state 1 on the thief can also
+    sign a second event at the head, which contacts behind the head may
+    follow and contacts at the head mark as duplicity (`PROTOCOL.md`
+    section 16.5, P15).
   - A stolen kit is a takeover. Whoever reads it can rotate the identity
     to keys of its own; contacts that see its rotation first follow it,
     those that see both mark duplicity. The owner can only race it, or
     rotate pre-emptively when it suspects the kit was seen. A kit that the
-    owner has used is used up. Destroying the old sheet is the user's job.
+    owner has used holds the current authority keys of the state it made:
+    a thief of the old sheet is a thief of the current keys, until the
+    owner rotates again. Destroying the old sheet is the user's job.
   - Without witnesses, first seen is local. Two contacts can first see two
     histories, and neither learns of the other unless they compare;
     Monolith's contacts do not gossip. Duplicity is detected where both
