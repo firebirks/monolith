@@ -186,12 +186,9 @@ fn parse_options(args: &[String]) -> Result<(SystemTorConfig, Vec<String>), Stri
     let socks = Endpoint::parse(&socks).map_err(|_| format!("invalid SOCKS endpoint {socks}"))?;
     let control =
         Endpoint::parse(&control).map_err(|_| format!("invalid control endpoint {control}"))?;
-    let cookie_file = std::path::PathBuf::from(cookie);
-    if !cookie_file.is_absolute() {
-        return Err("--cookie-file must be an absolute path".to_owned());
-    }
     // A filter allows the ports of its profile only (TOR_CONTROL_SURFACE.md
-    // section 2); a Tor without one takes any port.
+    // section 2); a Tor without one takes any port. The cookie file is read
+    // only without a filter, so only then must its path be absolute.
     let (auth, target) = if trusted_filter {
         eprintln!(
             "monolith: warning: no control authentication; whatever listens on the control \
@@ -199,6 +196,10 @@ fn parse_options(args: &[String]) -> Result<(SystemTorConfig, Vec<String>), Stri
         );
         (ControlAuth::TrustedFilter, OnionTarget::FilterRange)
     } else {
+        let cookie_file = std::path::PathBuf::from(cookie);
+        if !cookie_file.is_absolute() {
+            return Err("--cookie-file must be an absolute path".to_owned());
+        }
         (
             ControlAuth::SafeCookie { cookie_file },
             OnionTarget::AnyPort,
@@ -376,6 +377,13 @@ mod tests {
         ]);
         assert_eq!(filtered.auth, ControlAuth::TrustedFilter);
         assert_eq!(filtered.target, OnionTarget::FilterRange);
+    }
+
+    /// The default cookie file is Debian's, an absolute path only where
+    /// paths start with `/`.
+    #[cfg(unix)]
+    #[test]
+    fn tor_without_a_filter_takes_any_port() {
         let own = options(&[]);
         assert!(matches!(own.auth, ControlAuth::SafeCookie { .. }));
         assert_eq!(own.target, OnionTarget::AnyPort);
