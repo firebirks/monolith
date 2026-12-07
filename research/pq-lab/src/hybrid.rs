@@ -90,8 +90,8 @@ const COMPOSITE_PREFIX: &[u8] = b"CompositeAlgorithmSignatures2025";
 /// RFC 10073 section 7. The pair, the label and the construction are the
 /// RFC's; Monolith adds nothing to them.
 pub const COMPOSITE_LABEL: &[u8] = b"COMPSIG-MLDSA65-Ed25519-SHA512";
-const CTX_EVENT: &[u8] = b"key-event";
-const CTX_CREDENTIAL: &[u8] = b"credential";
+pub(crate) const CTX_EVENT: &[u8] = b"key-event";
+pub(crate) const CTX_CREDENTIAL: &[u8] = b"credential";
 
 const ED_LEN: usize = 32;
 const PQ_LEN: usize = 1952;
@@ -104,7 +104,7 @@ pub const COMPOSITE_SIG_LEN: usize = PQ_SIG + ED_SIG;
 const DH_PK: usize = 32;
 const KEM_PK: usize = 1568;
 
-fn h(label: &[u8], parts: &[&[u8]]) -> [u8; 32] {
+pub(crate) fn h(label: &[u8], parts: &[&[u8]]) -> [u8; 32] {
     let mut d = Sha256::new();
     d.update((label.len() as u16).to_be_bytes());
     d.update(label);
@@ -359,6 +359,79 @@ impl KeyEvent {
     }
 }
 
+/// What the rules of pages need of a key event (`docs/PROTOCOL.md`
+/// section 17): its place in the chain, its encoding, and which keys must
+/// sign it. The protocol has one format, `KeyEvent`. The lab implements a
+/// second, `separated::Event` (P15-C), and checks it with the same page,
+/// follow and fetch code.
+pub trait LogEvent: Clone + std::fmt::Debug + PartialEq + Eq {
+    /// Length of an encoded event.
+    const LEN: usize;
+    /// Sequence number.
+    fn sn(&self) -> u64;
+    /// Digest of the previous event.
+    fn prev(&self) -> [u8; 32];
+    /// The digest of the event, which does not cover its signature.
+    fn digest(&self) -> [u8; 32];
+    /// The canonical encoding.
+    fn encode(&self) -> Vec<u8>;
+    /// Decodes exactly one event.
+    fn decode(b: &[u8]) -> Result<Self, HybridError>;
+    /// The state after this event as an inception.
+    fn incept(&self) -> Result<KeyState, HybridError>;
+    /// The state after this event follows `state`.
+    fn follow(&self, state: &KeyState) -> Result<KeyState, HybridError>;
+    /// Whether the signature verifies with the keys that must sign it.
+    fn signature_verifies(&self) -> bool;
+    /// Whether this event, at the sequence number after `before`, is one
+    /// that the keys `before` committed to signed for `identity`: a second
+    /// history when it is not the held event (section 17.2, rule 4).
+    fn second_after(&self, identity: &[u8; 32], before: &Self) -> bool;
+}
+
+impl LogEvent for KeyEvent {
+    const LEN: usize = EVENT_LEN;
+
+    fn sn(&self) -> u64 {
+        self.sn
+    }
+
+    fn prev(&self) -> [u8; 32] {
+        self.prev
+    }
+
+    fn digest(&self) -> [u8; 32] {
+        KeyEvent::digest(self)
+    }
+
+    fn encode(&self) -> Vec<u8> {
+        KeyEvent::encode(self)
+    }
+
+    fn decode(b: &[u8]) -> Result<Self, HybridError> {
+        KeyEvent::decode(b)
+    }
+
+    fn incept(&self) -> Result<KeyState, HybridError> {
+        KeyState::incept(self)
+    }
+
+    fn follow(&self, state: &KeyState) -> Result<KeyState, HybridError> {
+        state.apply(self)
+    }
+
+    fn signature_verifies(&self) -> bool {
+        KeyEvent::signature_verifies(self)
+    }
+
+    fn second_after(&self, identity: &[u8; 32], before: &Self) -> bool {
+        self.kind == EventKind::Rotation
+            && self.identity == *identity
+            && self.keys.commitment() == before.next
+            && KeyEvent::signature_verifies(self)
+    }
+}
+
 /// What a verifier holds of an identity after a valid log: a fixed-size
 /// state, whatever the length of the log. Verifying the next event needs
 /// nothing else.
@@ -444,9 +517,13 @@ impl KeyState {
 /// has no length bound; what bounds the work is the page and the
 /// connection (`LogPage`, `Follow`).
 pub fn verify_log(events: &[KeyEvent]) -> Result<KeyState, HybridError> {
+    verify_chain(events)
+}
+
+/// `verify_log` for any event format.
+pub fn verify_chain<E: LogEvent>(events: &[E]) -> Result<KeyState, HybridError> {
     let (first, rest) = events.split_first().ok_or(HybridError::Chain)?;
-    rest.iter()
-        .try_fold(KeyState::incept(first)?, |s, ev| s.apply(ev))
+    rest.iter().try_fold(first.incept()?, |s, ev| ev.follow(&s))
 }
 
 // ------------------------------------------------------------ recovery kit
@@ -487,10 +564,15 @@ fn kit_authority(secret: &[u8; 32]) -> Authority {
     let prk = hmac(LABEL_KIT_SEED, &[secret]);
     let pq = hmac(&prk, &[b"ML-DSA-65", &[1]]);
     let ed = hmac(&prk, &[b"Ed25519", &[1]]);
-    Authority {
+    let a = Authority {
         pq: SigKeypair::from_seed(SigAlg::MlDsa65, pq),
         ed: SigKeypair::from_seed(SigAlg::Ed25519, ed),
-    }
+    };
+    // Like every key pair of the lab, known to the compromise oracle: a
+    // broken family gives the secret of any public key the adversary sees.
+    crate::oracle::register(crate::oracle::Family::MlDsa, &a.pq.public, &pq);
+    crate::oracle::register(crate::oracle::Family::Ed25519, &a.ed.public, &ed);
+    a
 }
 
 fn kit_check(identity: &[u8; 32], secret: &[u8; 32]) -> [u8; 4] {
@@ -794,17 +876,29 @@ pub const MAX_PAGE_LEN: usize = PAGE_HEADER_LEN + MAX_PAGE_EVENTS * EVENT_LEN;
 /// A page of a log: at most `MAX_PAGE_EVENTS` consecutive events, and how
 /// many events the sender's log has.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LogPage {
+pub struct LogPage<E = KeyEvent> {
     /// The number of events of the sender's log.
     pub count: u64,
     /// Consecutive events.
-    pub events: Vec<KeyEvent>,
+    pub events: Vec<E>,
+}
+
+/// Length of a page of `n` events of the format `E`.
+pub const fn page_len<E: LogEvent>(n: usize) -> usize {
+    PAGE_HEADER_LEN + n * E::LEN
 }
 
 impl LogPage {
+    /// Decodes exactly one page of the protocol's events.
+    pub fn decode(b: &[u8]) -> Result<Self, HybridError> {
+        Self::read(b)
+    }
+}
+
+impl<E: LogEvent> LogPage<E> {
     /// The page of `log` that starts at `from` (at the last event if `from`
     /// is past it).
-    pub fn of(log: &[KeyEvent], from: u64) -> Self {
+    pub fn of(log: &[E], from: u64) -> Self {
         let from = usize::try_from(from)
             .unwrap_or(usize::MAX)
             .min(log.len() - 1);
@@ -816,7 +910,7 @@ impl LogPage {
 
     /// Sequence number of the first event.
     pub fn from(&self) -> u64 {
-        self.events[0].sn
+        self.events[0].sn()
     }
 
     /// Whether this is the page of a log of `count` events at `from`: it
@@ -837,8 +931,8 @@ impl LogPage {
             && self
                 .events
                 .windows(2)
-                .all(|w| w[0].sn.checked_add(1) == Some(w[1].sn))
-            && self.events.last().unwrap().sn < self.count
+                .all(|w| w[0].sn().checked_add(1) == Some(w[1].sn()))
+            && self.events.last().unwrap().sn() < self.count
     }
 
     /// Encodes: suite, count, number of events, events.
@@ -852,21 +946,21 @@ impl LogPage {
         b
     }
 
-    /// Decodes exactly one page; its length is checked before anything
-    /// else is read.
-    pub fn decode(b: &[u8]) -> Result<Self, HybridError> {
-        if b.len() < PAGE_HEADER_LEN || b.len() > MAX_PAGE_LEN || b[0] != SUITE {
+    /// Decodes exactly one page of events of the format `E`; its length is
+    /// checked before anything else is read.
+    pub fn read(b: &[u8]) -> Result<Self, HybridError> {
+        if b.len() < PAGE_HEADER_LEN || b.len() > page_len::<E>(MAX_PAGE_EVENTS) || b[0] != SUITE {
             return Err(HybridError::Encoding);
         }
         let n = usize::from(b[9]);
-        if n == 0 || n > MAX_PAGE_EVENTS || b.len() != PAGE_HEADER_LEN + n * EVENT_LEN {
+        if n == 0 || n > MAX_PAGE_EVENTS || b.len() != page_len::<E>(n) {
             return Err(HybridError::Encoding);
         }
         let page = Self {
             count: u64::from_be_bytes(b[1..9].try_into().unwrap()),
             events: b[PAGE_HEADER_LEN..]
-                .chunks(EVENT_LEN)
-                .map(KeyEvent::decode)
+                .chunks(E::LEN)
+                .map(E::decode)
                 .collect::<Result<_, _>>()?,
         };
         if !page.well_formed() {
@@ -904,10 +998,10 @@ pub enum Accept {
 /// second history be proven; the events let the contact give the identity
 /// its own log back after a restore or a theft.
 #[derive(Clone, Debug)]
-pub struct Known {
+pub struct Known<E = KeyEvent> {
     /// The verified state.
     pub state: KeyState,
-    events: Vec<KeyEvent>,
+    events: Vec<E>,
     digests: Vec<[u8; 32]>,
     /// Set once duplicity was seen; nothing is trusted until the user
     /// decides (first seen, never unseen).
@@ -915,23 +1009,23 @@ pub struct Known {
     /// The event of the second history that set the conflict, kept with
     /// the mark: with the held event at its sequence number, what the user
     /// is shown.
-    pub evidence: Option<KeyEvent>,
+    pub evidence: Option<E>,
 }
 
-impl Known {
+impl<E: LogEvent> Known<E> {
     /// Starts from a first page, which must start at the inception of the
     /// identity the card names.
-    pub fn first(page: &LogPage, identity: &[u8; 32]) -> Result<Self, HybridError> {
+    pub fn first(page: &LogPage<E>, identity: &[u8; 32]) -> Result<Self, HybridError> {
         if !page.well_formed() {
             return Err(HybridError::Encoding);
         }
-        let mut state = KeyState::incept(&page.events[0])?;
+        let mut state = page.events[0].incept()?;
         if state.identity != *identity {
             return Err(HybridError::Mismatch);
         }
         let mut digests = vec![state.head];
         for ev in &page.events[1..] {
-            state = state.apply(ev)?;
+            state = ev.follow(&state)?;
             digests.push(state.head);
         }
         Ok(Self {
@@ -944,7 +1038,7 @@ impl Known {
     }
 
     /// The log held, inception first.
-    pub fn log(&self) -> &[KeyEvent] {
+    pub fn log(&self) -> &[E] {
         &self.events
     }
 
@@ -958,7 +1052,7 @@ impl Known {
     /// events are verified one by one from the state, and a different event
     /// at a held number is checked as a second history. The page is taken
     /// whole or not at all.
-    pub fn offer(&mut self, page: &LogPage) -> Accept {
+    pub fn offer(&mut self, page: &LogPage<E>) -> Accept {
         if self.conflict {
             return Accept::Duplicity;
         }
@@ -974,9 +1068,9 @@ impl Known {
         let mut added = Vec::new();
         let mut new_events = Vec::new();
         // The event of the page just before the current one, once checked.
-        let mut before: Option<&KeyEvent> = None;
+        let mut before: Option<&E> = None;
         for ev in &page.events {
-            let p = ev.sn;
+            let p = ev.sn();
             if p <= self.state.sn {
                 let held = self.digests[p as usize];
                 if ev.digest() == held {
@@ -992,7 +1086,7 @@ impl Known {
                 // A different event at a held number. The keys it must
                 // carry are those the held event before it committed to.
                 let held_before = &self.events[p as usize - 1];
-                if ev.prev != self.digests[p as usize - 1] {
+                if ev.prev() != self.digests[p as usize - 1] {
                     // First in the page, it may come from a history that
                     // left this one earlier; otherwise the page is no chain.
                     return if before.is_none() {
@@ -1001,25 +1095,21 @@ impl Known {
                         Accept::Invalid
                     };
                 }
-                let second = ev.kind == EventKind::Rotation
-                    && ev.identity == self.state.identity
-                    && ev.keys.commitment() == held_before.next
-                    && ev.signature_verifies();
-                if !second {
+                if !ev.second_after(&self.state.identity, held_before) {
                     return Accept::Invalid;
                 }
                 self.conflict = true;
                 self.evidence = Some(ev.clone());
                 return Accept::Duplicity;
             }
-            match state.apply(ev) {
+            match ev.follow(&state) {
                 Ok(s) => {
                     state = s;
                     added.push(state.head);
                     new_events.push(ev.clone());
                     before = Some(ev);
                 }
-                Err(_) if before.is_none() && ev.prev != state.head => {
+                Err(_) if before.is_none() && ev.prev() != state.head => {
                     // A new event that does not follow the head, with
                     // nothing held in the page to check it against.
                     return Accept::Ask(self.state.sn);
@@ -1079,7 +1169,7 @@ impl Known {
 /// `MAX_EVENTS_PER_CONNECTION` events if it is longer, in pages of at most
 /// `MAX_PAGE_EVENTS`. What is sent depends only on the initiator's own log,
 /// so nothing in it answers to what the responder holds.
-pub fn initiator_pages(log: &[KeyEvent]) -> Vec<LogPage> {
+pub fn initiator_pages<E: LogEvent>(log: &[E]) -> Vec<LogPage<E>> {
     let from = log.len().saturating_sub(MAX_EVENTS_PER_CONNECTION);
     log[from..]
         .chunks(MAX_PAGE_EVENTS)
@@ -1113,30 +1203,30 @@ pub enum Step {
 /// Following a log page by page within one budget, before admission or on
 /// a confirmed session, and the progress to keep for the next one.
 #[derive(Clone, Debug)]
-pub struct Follow {
+pub struct Follow<E = KeyEvent> {
     identity: [u8; 32],
-    known: Option<Known>,
+    known: Option<Known<E>>,
     from: u64,
     taken: usize,
     budget: usize,
 }
 
-impl Follow {
+impl<E: LogEvent> Follow<E> {
     /// Starts, before admission, from what is held (none at a first
     /// contact), with the budget of `MAX_EVENTS_PER_CONNECTION`.
-    pub fn new(identity: [u8; 32], held: Option<Known>) -> Result<Self, HybridError> {
+    pub fn new(identity: [u8; 32], held: Option<Known<E>>) -> Result<Self, HybridError> {
         Self::with_budget(identity, held, MAX_EVENTS_PER_CONNECTION)
     }
 
     /// Starts on a confirmed session, from the log held of the contact,
     /// with the budget of `MAX_EVENTS_PER_SESSION`.
-    pub fn in_session(identity: [u8; 32], held: Known) -> Result<Self, HybridError> {
+    pub fn in_session(identity: [u8; 32], held: Known<E>) -> Result<Self, HybridError> {
         Self::with_budget(identity, Some(held), MAX_EVENTS_PER_SESSION)
     }
 
     fn with_budget(
         identity: [u8; 32],
-        held: Option<Known>,
+        held: Option<Known<E>>,
         budget: usize,
     ) -> Result<Self, HybridError> {
         if held.as_ref().is_some_and(|k| k.state.identity != identity) {
@@ -1159,7 +1249,7 @@ impl Follow {
 
     /// Takes the answer to a request: it must be the page at the sequence
     /// number asked (`Follow::from`), or it ends the connection.
-    pub fn answer(&mut self, page: &LogPage) -> Result<Step, HybridError> {
+    pub fn answer(&mut self, page: &LogPage<E>) -> Result<Step, HybridError> {
         if !page.is_page_at(self.from) {
             return Err(HybridError::Encoding);
         }
@@ -1167,7 +1257,7 @@ impl Follow {
     }
 
     /// Takes one page.
-    pub fn page(&mut self, page: &LogPage) -> Result<Step, HybridError> {
+    pub fn page(&mut self, page: &LogPage<E>) -> Result<Step, HybridError> {
         if self.taken + page.events.len() > self.budget {
             return Ok(Step::OutOfBudget);
         }
@@ -1200,12 +1290,12 @@ impl Follow {
     }
 
     /// What is held so far.
-    pub fn known(&self) -> Option<&Known> {
+    pub fn known(&self) -> Option<&Known<E>> {
         self.known.as_ref()
     }
 
     /// The progress to keep.
-    pub fn into_known(self) -> Option<Known> {
+    pub fn into_known(self) -> Option<Known<E>> {
         self.known
     }
 }
@@ -1483,20 +1573,20 @@ pub fn fetch_request_with(card: &Card, from: u64, nonce: [u8; 16]) -> Vec<u8> {
 /// last), with the page asked for and the current credential, sealed under
 /// a key of the credential the request was made from. Anything else gets
 /// no answer.
-pub fn answer_fetch(
+pub fn answer_fetch<E: LogEvent>(
     request: &[u8],
     accepted: &[&Credential],
-    log: &[KeyEvent],
+    log: &[E],
     current: &Credential,
 ) -> Option<Vec<u8>> {
     answer_fetch_with(request, accepted, log, current, prims::random())
 }
 
 /// An answer with a given salt (test vectors).
-pub fn answer_fetch_with(
+pub fn answer_fetch_with<E: LogEvent>(
     request: &[u8],
     accepted: &[&Credential],
-    log: &[KeyEvent],
+    log: &[E],
     current: &Credential,
     salt: [u8; 16],
 ) -> Option<Vec<u8>> {
@@ -1546,7 +1636,13 @@ fn seal(key: &[u8; 32], request: &[u8], data: &[u8]) -> Vec<u8> {
 }
 
 /// The largest fetch answer.
-pub const MAX_FETCH_ANSWER_LEN: usize = 16 + MAX_PAGE_LEN + CREDENTIAL_LEN + 16;
+pub const MAX_FETCH_ANSWER_LEN: usize = fetch_answer_len::<KeyEvent>(MAX_PAGE_EVENTS);
+
+/// Length of a fetch answer with a page of `n` events of the format `E`,
+/// without the 4-byte length field: salt, sealed page and credential, tag.
+pub const fn fetch_answer_len<E: LogEvent>(n: usize) -> usize {
+    16 + page_len::<E>(n) + CREDENTIAL_LEN + 16
+}
 
 /// The initiator side: opens one answer (16 bytes of salt, then the sealed
 /// page and credential). Verifying them is `Follow`'s and `Known`'s work.
@@ -1555,10 +1651,19 @@ pub fn open_fetch(
     request: &[u8],
     answer: &[u8],
 ) -> Result<(LogPage, Credential), HybridError> {
+    open_fetch_of(card, request, answer)
+}
+
+/// `open_fetch` for any event format.
+pub fn open_fetch_of<E: LogEvent>(
+    card: &Card,
+    request: &[u8],
+    answer: &[u8],
+) -> Result<(LogPage<E>, Credential), HybridError> {
     use chacha20poly1305::aead::{Aead, Payload};
     use chacha20poly1305::{ChaCha20Poly1305, KeyInit};
     if answer.len() < 16 + PAGE_HEADER_LEN + CREDENTIAL_LEN + 16
-        || answer.len() > MAX_FETCH_ANSWER_LEN
+        || answer.len() > fetch_answer_len::<E>(MAX_PAGE_EVENTS)
     {
         return Err(HybridError::Encoding);
     }
@@ -1576,17 +1681,17 @@ pub fn open_fetch(
         )
         .map_err(|_| HybridError::Encoding)?;
     let (page, c) = plain.split_at(plain.len() - CREDENTIAL_LEN);
-    Ok((LogPage::decode(page)?, Credential::decode(c)?))
+    Ok((LogPage::read(page)?, Credential::decode(c)?))
 }
 
 /// The outcome of a fetch on one connection.
 #[derive(Clone, Debug)]
-pub enum Fetched {
+pub enum Fetched<E = KeyEvent> {
     /// The whole log and a credential verified against the card.
-    Done(Known, Credential),
+    Done(Known<E>, Credential),
     /// The connection's limit was reached; the progress to keep with the
     /// pending contact.
-    Partial(Option<Known>),
+    Partial(Option<Known<E>>),
 }
 
 /// A whole fetch on one connection: pages from what is held (none at a
@@ -1595,13 +1700,22 @@ pub enum Fetched {
 pub fn fetch(
     card: &Card,
     held: Option<Known>,
-    mut ask: impl FnMut(&[u8]) -> Option<Vec<u8>>,
+    ask: impl FnMut(&[u8]) -> Option<Vec<u8>>,
 ) -> Result<Fetched, HybridError> {
+    fetch_of(card, held, ask)
+}
+
+/// `fetch` for any event format.
+pub fn fetch_of<E: LogEvent>(
+    card: &Card,
+    held: Option<Known<E>>,
+    mut ask: impl FnMut(&[u8]) -> Option<Vec<u8>>,
+) -> Result<Fetched<E>, HybridError> {
     let mut follow = Follow::new(card.identity, held)?;
     loop {
         let request = fetch_request(card, follow.from());
         let answer = ask(&request).ok_or(HybridError::Refused)?;
-        let (page, credential) = open_fetch(card, &request, &answer)?;
+        let (page, credential) = open_fetch_of(card, &request, &answer)?;
         match follow.page(&page)? {
             Step::More => {}
             Step::OutOfBudget => return Ok(Fetched::Partial(follow.into_known())),
