@@ -100,12 +100,16 @@ the evidence matters:
 - Design. SHA-256 for commitments and digests: collision resistance of 128
   bits and second preimage resistance of 256 bits against a classical
   adversary. Against a quantum adversary Grover's search leaves 128 bits
-  of second preimage resistance; collision resistance stays at about 128
-  bits, because the Brassard-Hoyer-Tapp algorithm needs about 2^85
-  entries of quantum-accessible memory and no known quantum collision
-  search beats classical parallel search once hardware is counted
-  (Bernstein, SHARCS 2009). NIST's category 2 is defined by a collision
-  search on SHA-256 or SHA3-256 (Fact). `CRYPTOGRAPHY.md` section 1.
+  of second preimage resistance. For collisions two measures differ. By
+  query complexity the Brassard-Hoyer-Tapp algorithm needs about 2^85
+  quantum queries, so about 85 bits (Fact). By effective cost, time and
+  hardware together, it also needs about 2^85 entries of
+  quantum-accessible memory, and no known quantum collision search costs
+  less than classical parallel search, about 2^128 (Argued: Bernstein,
+  SHARCS 2009 and 2017); the design takes about 128 bits by cost and
+  claims no more than about 85 by queries. NIST's category 2 is defined
+  by a collision search on SHA-256 or SHA3-256 (Fact). `CRYPTOGRAPHY.md`
+  section 1.
 - Design (PQ-4). ML-DSA-65 is NIST security category 3, ML-KEM-1024
   category 5. The signature is the weaker post-quantum half by that
   measure. It is the pair RFC 10073 registers with Ed25519, which gives a

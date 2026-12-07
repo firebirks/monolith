@@ -117,19 +117,35 @@ Why these.
 - SHA-256 is the hash of the handshake and of every digest and
   commitment. Against a classical adversary it has collision resistance
   of 128 bits and preimage and second preimage resistance of 256. Against
-  a quantum adversary, Grover's search finds a preimage or a second
-  preimage in about 2^128 evaluations made one after another, so that
-  margin is 128 bits (Argued). Collisions do not fall to 85 bits: the
-  Brassard-Hoyer-Tapp algorithm needs about 2^85 queries only with about
-  2^85 entries of memory that the quantum computer can read in
-  superposition, and counted with the hardware it needs, no known quantum
-  collision search beats classical parallel collision search, about
-  2^128 operations for SHA-256 (Argued: Bernstein, SHARCS 2009). NIST's
-  call for post-quantum proposals defines its security category 2 by a
-  collision search on a 256-bit hash, SHA-256 or SHA3-256, above key
-  search on AES-128 for category 1 (Fact). The collision resistance of
-  SHA-256 is therefore taken as about 128 bits against both adversaries
-  (Design). The Noise specification states no preference between
+  a quantum adversary two measures give different numbers, and this
+  document keeps them apart:
+  - Query complexity, a theoretical count of evaluations of the hash.
+    Grover's search finds a preimage or a second preimage in about 2^128
+    evaluations made one after another. The Brassard-Hoyer-Tapp algorithm
+    finds a collision of a 256-bit hash in about 2^85 quantum queries
+    (Fact). In this measure the quantum collision resistance of SHA-256
+    is about 85 bits.
+  - Effective cost, the time and the hardware an attack needs together.
+    Brassard-Hoyer-Tapp reaches 2^85 queries only with about 2^85
+    entries of memory that the quantum computer reads in superposition.
+    Counted as the product of time and hardware, no known quantum
+    collision search costs less than classical parallel collision search
+    (van Oorschot and Wiener), about 2^128 evaluations of SHA-256 (Argued:
+    Bernstein, SHARCS 2009). The algorithm of Chailloux, Naya-Plasencia
+    and Schrottenloher needs no such memory: about 2^102 steps on one
+    quantum processor with about 2^51 entries of classical memory. It
+    lowers the time of one processor below 2^128, not the product: with
+    2^51 classical processors, parallel collision search takes about 2^77
+    steps (Argued: Bernstein, 2017). NIST's call for post-quantum
+    proposals defines its security category 2 by collision search on a
+    256-bit hash, SHA-256 or SHA3-256, above category 1, key search on
+    AES-128, and gives for a SHA3-256 collision a classical cost of 2^146
+    gates and no quantum one (Fact).
+  - Design. Monolith takes the collision resistance of SHA-256 as about
+    128 bits by effective cost against both adversaries. It does not
+    claim more than about 85 bits against a quantum adversary by query
+    complexity; a quantum collision search below 2^128 in cost would
+    change this. The Noise specification states no preference between
   SHA-256 and BLAKE2s; SHA-256 is the more widely analyzed and SHA-2 is
   in the dependency tree anyway. SHA-512 appears only where RFC 10073
   puts it.
@@ -1631,6 +1647,13 @@ Accessed 2026-10-01, and for the entries marked later, 2026-12-07.
   categories; category 2 is a collision search on SHA-256 or SHA3-256):
   https://csrc.nist.gov/CSRC/media/Projects/Post-Quantum-Cryptography/documents/call-for-proposals-final-dec-2016.pdf
   ; later
+- A. Chailloux, M. Naya-Plasencia and A. Schrottenloher, "An Efficient
+  Quantum Collision Search Algorithm and Implications on Symmetric
+  Cryptography", ASIACRYPT 2017 (time about 2^(2n/5), quantum memory
+  O(n), classical memory about 2^(n/5)): https://eprint.iacr.org/2017/847
+  ; later
+- P. C. van Oorschot and M. J. Wiener, "Parallel Collision Search with
+  Cryptanalytic Applications", Journal of Cryptology 12 (1999), 1-28
 - G. Brassard, P. Hoyer and A. Tapp, "Quantum cryptanalysis of hash and
   claw-free functions", LATIN 1998, LNCS 1380, 163-169, and "Quantum
   algorithm for the collision problem":
