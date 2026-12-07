@@ -12,9 +12,13 @@
 //!   A_{i+1}, made by the random source and not by the kit, and commits to
 //!   R_{i+1}; R_i signs it.
 //! - Every verifier refuses an event whose revealed rotation keys share a
-//!   component with the authority keys of the state they leave, or whose
-//!   new authority keys share one with either: rotation keys never become
-//!   authority keys, and authority keys never rotate.
+//!   component with the authority keys of the state they leave, whose new
+//!   authority keys share one with either, or whose commitment is to its
+//!   own authority keys or to the rotation keys it reveals: rotation keys
+//!   never become authority keys, authority keys never rotate, and a kit
+//!   is used once. These checks need only the event and the state it
+//!   leaves; reuse of keys further back in the log is the controller's
+//!   to avoid, and fresh keys from the random source avoid it.
 //!
 //! The primitives, the composite signature, the commitment, the kit and
 //! its derivation are those of `hybrid.rs`. Only the event changes.
@@ -135,12 +139,13 @@ impl Event {
             return Err(HybridError::Chain);
         }
         let abandons = self.next == [0; 32];
-        if abandons != is_none(&self.keys) {
+        if abandons != is_none(&self.keys) || self.rotation.commitment() == self.next {
             return Err(HybridError::Chain);
         }
         if !abandons
             && (shares_component(&self.keys, &self.rotation)
-                || shares_component(&self.keys, keys_before))
+                || shares_component(&self.keys, keys_before)
+                || self.keys.commitment() == self.next)
         {
             return Err(HybridError::Chain);
         }
@@ -206,6 +211,7 @@ impl LogEvent for Event {
             || self.prev != [0; 32]
             || !is_none(&self.rotation)
             || is_none(&self.keys)
+            || self.keys.commitment() == self.next
         {
             return Err(HybridError::Chain);
         }

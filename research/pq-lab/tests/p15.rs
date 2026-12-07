@@ -685,31 +685,39 @@ fn p7_every_verifier_keeps_the_keys_apart() {
         pq: fresh.pq.clone(),
         ed: r.public().ed.clone(),
     };
+    let then = Authority::generate().public();
     // New authority keys equal to the rotation keys, to the authority keys
-    // of the state left, or sharing a component with either.
-    for keys in [r.public(), ctl.current().public(), half] {
+    // of the state left, or sharing a component with either; authority
+    // keys that are also the next rotation keys; the same kit committed to
+    // again.
+    for (keys, next) in [
+        (r.public(), then.clone()),
+        (ctl.current().public(), then.clone()),
+        (half, then.clone()),
+        (fresh.clone(), fresh.clone()),
+        (fresh.clone(), r.public()),
+    ] {
         let mut log = ctl.log.clone();
-        log.push(ctl.transition(&r, Some(&keys), Some(&fresh)));
+        log.push(ctl.transition(&r, Some(&keys), Some(&next)));
         assert_eq!(c::verify_log(&log).err(), Some(HybridError::Chain));
         let mut contact = first(&ctl.log);
         assert_eq!(contact.offer(&LogPage::of(&log, 0)), Accept::Invalid);
     }
-    // Authority keys that would rotate: an inception that committed to its
-    // own authority keys can never be followed.
+    // The same rule at the start: an inception that commits to its own
+    // authority keys is refused.
     let a0 = Authority::generate();
     let mut inception = ctl.log[0].clone();
     inception.keys = a0.public();
     inception.next = a0.public().commitment();
     inception.sign_with(&a0);
-    let s0 = c::verify_log(std::slice::from_ref(&inception)).unwrap();
-    let mut ev = ctl.transition(&a0, Some(&fresh), Some(&fresh));
-    ev.identity = s0.identity;
-    ev.prev = s0.head;
-    ev.sign_with(&a0);
     assert_eq!(
-        c::verify_log(&[inception, ev]).err(),
+        c::verify_log(std::slice::from_ref(&inception)).err(),
         Some(HybridError::Chain)
     );
+    // The rule set accepts the controller's own rotation.
+    let mut log = ctl.log.clone();
+    log.push(ctl.transition(&r, Some(&fresh), Some(&then)));
+    assert!(c::verify_log(&log).is_ok());
 }
 
 // ------------------------------------------------------------ sizes
