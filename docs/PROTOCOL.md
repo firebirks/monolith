@@ -529,8 +529,9 @@ is missing:
   holds and the credential's signature verified with the keys of that
   state, the responder sends the initiator the events of the identity's
   log that follow the last event of the initiator's pages, at most 64,
-  each page of at most 8 in one LogPage frame (section 8.11) carrying the
-  number of events the responder holds as its count. It then sends Close.
+  in the pages of section 17.1, each in one LogPage frame (section 8.11)
+  carrying the number of events the responder holds as its count. It
+  then sends Close.
 - It does so only if the record of the identity is not in conflict and
   not abandoned. It admits nothing, stores nothing and changes nothing.
 - The initiator takes these pages only if it marked itself as restoring
@@ -1150,8 +1151,8 @@ raised (`DESIGN_QUESTIONS.md` P7-4).
     [5079] credential   the sender's credential (section 11.5)
     page                the last events of the sender's log (section 17.1)
 
-The page carries the sender's last events, at most 8, ending at the head
-of its log; the credential is under that head, except after an
+The page carries the sender's last min(8, count) events, ending at the
+head of its log (section 17.1); the credential is under that head, except after an
 abandonment, when it is the sender's last credential, under an earlier
 key state (section 16.4). A page that is not the
 sender's own log (another identity), that does not end at its count, or a
@@ -2823,11 +2824,53 @@ At most 43706 bytes. A page is refused before any signature is checked if
 its length is not 10 + 5462 x n, the suite is not 0x01, n is 0 or above 8,
 an event does not decode (section 16.1), the events are not consecutive
 by sequence number, or the last event's sequence number is not below the
-count. The page of a log that starts at a sequence number `from` holds the
-events from `from` on, at most 8; if `from` is past the last event, it
-starts at the last event.
+count.
+
+The page of a log at a sequence number `from` starts at `from`, or at the
+last event if `from` is past it, and holds every event from there on, up
+to 8: with s its first sequence number, min(8, count - s) events. Every
+page has a shape fixed by where it is sent, and a page of another shape
+is a violation that ends the connection:
+
+- a fetch answer (section 18.2) and a LogPage that answers a LogRequest
+  (section 8.10): the page of the sender's log at the sequence number
+  asked;
+- the initiator's pages after message 4 (section 4.7): the pages of its
+  log at max(0, count - 64), then at each 8 events after it, every one
+  with the same count;
+- the pages of section 4.8: the pages of the responder's log at the
+  sequence number that follows the last event of the initiator's pages,
+  then at each 8 events after it, at most 64 events;
+- an EndpointUpdate (section 8.8): the last min(8, count) events.
+
+Because a page holds every event it can, a page asked for at the head a
+side holds, from a sender whose count is above what the side holds,
+carries at least one event past that head: every answer either takes the
+side forward or decides (section 17.2). A sender cannot stall a side with
+pages that add nothing.
 
 ### 17.2 Taking a page
+
+Two checks are different, and a page needs both:
+
+- The composite signature of an event shows that the holder of that
+  event's authority keys signed it. It does not show that the event is
+  in the identity's history: whoever holds the keys of a key state, the
+  owner twice, a thief, or an adversary who broke both signature
+  families, can sign any number of different events with valid
+  signatures (section 16.4).
+- Membership in a history is shown only by the chain from the inception:
+  the identity is the digest of the inception, and every later event
+  names the digest of the event before it and carries the keys that
+  event committed to (section 16.2). An event is in the history a side
+  holds when the side verified it in that chain, or when its digest is
+  the digest of the event the side holds at its sequence number (the
+  digest covers every field but the signature, S74).
+- A complete history runs from the inception to the sender's count. The
+  count is the sender's statement and proves nothing about events the
+  side has not seen: the side holds the sender's log complete once it
+  holds as many events as the count, and a sender may hold, or another
+  history may have, events no page showed (section 19.3).
 
 A side that holds nothing of the identity takes only a page that starts
 at the inception, and whose inception's digest is the identity it expects
@@ -2835,43 +2878,55 @@ at the inception, and whose inception's digest is the identity it expects
 16.2), event by event. A page that starts elsewhere makes it ask for the
 page at 0.
 
-A side that holds the identity offers it every page, which is taken
-whole or not at all. With p the sequence number of an event of the page,
-and the head the last event held:
+A side that holds the identity offers it every page. The events of the
+page are checked in order, each by the first rule below that applies to
+it; the first event that makes the page invalid, makes the side ask, or
+is a second history ends the check, and the events after it are not
+checked. With p the sequence number of an event, and the head the last
+event held:
 
 1. If the record is in conflict, nothing is taken.
-2. If the page starts after the head plus one, events are missing: it
-   asks for the page at the head.
-3. An event at a held sequence number whose digest is the held digest
-   must still carry a composite signature that verifies with its own
-   authority keys; otherwise the page is invalid.
+2. If the page starts after the head plus one, events are missing: the
+   side asks for the page at the head.
+3. An event at a held sequence number whose digest is the held digest is
+   the held event, in the history by its digest. Its composite signature
+   must still verify with its own authority keys, so that a page carries
+   only valid events; otherwise the page is invalid.
 4. An event at a held sequence number p with another digest is checked as
-   a second history. If p is 0, the page is invalid. The keys it must
-   carry are those the event before it committed to: from the page's
-   previous event, if the page has one before it that passed rule 3; at
-   the head, with nothing before it in the page, the commitment to the
-   head's own authority keys, which are the ones the event before the
-   head committed to. With neither, it asks for the page at p - 7 (at 0 if
-   p is below 7). It is a second history if it is a rotation that names
-   the identity, whose previous digest is the held digest at p - 1, whose
-   authority keys have that commitment, and whose composite signature
-   verifies with them: the record is then marked in conflict (section
-   16.3). If it is not a second history: with nothing before it in the
-   page, it asks for the page at p - 7 (at 0 if p is below 7), since the
-   page may come from a history that left this one earlier; otherwise the
-   page is invalid.
-5. An event past the head must follow the state as section 16.2 says. If
-   it does not, and nothing before it in the page was checked, and its
-   previous digest is not the digest of the state it would follow, it
-   asks for the page at the head. Otherwise the page is invalid.
-6. If every event passed, the new events are taken and the head moves to
-   the last of them. A page that adds nothing changes nothing; with a
-   count below the held one it is an older view (section 16.3).
+   a second history. If p is 0, the page is invalid. If its previous
+   digest is not the digest of the held event at p - 1: when it is the
+   first event of the page, the page may come from a history that left
+   this one before p, and the side asks for the page at p - 7 (at 0 if p
+   is below 7); otherwise the page is invalid. If its previous digest is
+   that digest, it is a second history if it is a rotation that names the
+   identity, whose authority keys have the commitment the held event at
+   p - 1 made, and whose composite signature verifies with them;
+   otherwise the page is invalid. For a second history the side marks the
+   record in conflict and stores the event with the mark as its
+   evidence, in one durable write (S31): the held event and this one are
+   what the user is shown (section 16.3). Nothing of the page is taken.
+5. An event past the head must follow, as section 16.2 says, the event
+   before it: the head, or the event of the page before it once that one
+   passed. If it does not, and it is the first event of the page, and its
+   previous digest is not the head's digest, the side asks for the page
+   at the head. Otherwise the page is invalid.
+6. If every event passed, the new events are taken, with their digests,
+   in one durable write (S31), and the head moves to the last of them. A
+   page that adds nothing changes nothing; with a count below the held
+   count it is an older view (section 16.3).
+
+A page is therefore taken whole or not at all, and the side's state after
+it is the state before it, that state with the page's new events, or that
+state marked in conflict with one event as evidence. Only an event that
+passes rule 4 as a second history sets the mark: an event that fails its
+checks never does, whatever else the page holds, and an invalid page
+changes nothing and ends the connection.
 
 Each request of rule 4 starts strictly earlier than the page that caused
-it, and one at the inception settles the question, so a history that
-parted at any depth is found. An invalid page changes nothing and ends the
-connection; a page that is invalid is never the cause of a conflict mark.
+it, and one at the inception settles the question (rule 4 refuses a
+second inception), so a history that parted at any depth is found within
+p / 7 + 1 requests. Rule 5 asks at most once for a page: the answer at the
+head starts at a held sequence number, where rules 3 and 4 decide.
 
 The sender's log is complete at the side once the side holds as many
 events as the page's count.

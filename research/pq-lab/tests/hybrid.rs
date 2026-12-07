@@ -50,7 +50,7 @@ fn first(log: &[KeyEvent]) -> Known {
 fn follow_all(log: &[KeyEvent]) -> Known {
     let mut f = Follow::new(log[0].digest(), None).unwrap();
     loop {
-        match f.page(&LogPage::of(log, f.from())).unwrap() {
+        match f.answer(&LogPage::of(log, f.from())).unwrap() {
             Step::Done => return f.into_known().unwrap(),
             Step::More => {}
             Step::OutOfBudget => panic!("budget"),
@@ -385,6 +385,8 @@ fn two_histories_of_one_identity_are_duplicity_and_stay_so() {
         Accept::Duplicity
     );
     assert!(first_saw_owner.conflict);
+    // The thief's event is kept with the mark, as the evidence.
+    assert_eq!(first_saw_owner.evidence.as_ref(), Some(&thief[1]));
     // Even the owner's own, valid log is not trusted afterwards.
     assert_eq!(
         first_saw_owner.offer(&LogPage::of(&owner, 0)),
@@ -440,6 +442,49 @@ fn a_history_that_parted_earlier_is_found_by_asking_back() {
         assert_eq!(outcome, Accept::Duplicity, "({na}, {nb})");
         assert!(known.conflict);
     }
+}
+
+#[test]
+fn a_second_history_below_the_head_is_proven_by_the_held_event_before_it() {
+    // The holder of `a` is three events past where `b` parted.
+    let (a, b) = parted(4, 1);
+    let mut known = follow_all(&a);
+    assert_eq!(known.state.sn, 4);
+    // `b`'s event at 1 is checked against the held event at 0 at once,
+    // with no request further back.
+    assert_eq!(known.offer(&LogPage::of(&b, 1)), Accept::Duplicity);
+    assert_eq!(known.evidence.as_ref(), Some(&b[1]));
+    // A different event at 1 that does not name the held event at 0 is
+    // not a second history; first in its page it makes the side ask back.
+    let mut fresh = follow_all(&a);
+    let mut other = b[1].clone();
+    other.prev = [7; 32];
+    let page = LogPage {
+        count: 2,
+        events: vec![other],
+    };
+    assert_eq!(fresh.offer(&page), Accept::Ask(0));
+    assert!(!fresh.conflict);
+}
+
+#[test]
+fn an_answer_must_be_the_whole_page_asked_for() {
+    let ctl = with_rotations(9);
+    let mut f = Follow::new(ctl.identity(), None).unwrap();
+    // A page that starts elsewhere, or holds fewer events than it can.
+    assert_eq!(
+        f.answer(&LogPage::of(&ctl.log, 1)),
+        Err(HybridError::Encoding)
+    );
+    let mut short = LogPage::of(&ctl.log, 0);
+    short.events.truncate(1);
+    assert_eq!(f.answer(&short), Err(HybridError::Encoding));
+    // The page asked for, then the next one from the head: each moves on.
+    assert_eq!(f.answer(&LogPage::of(&ctl.log, 0)), Ok(Step::More));
+    assert_eq!(f.from(), 7);
+    assert_eq!(f.answer(&LogPage::of(&ctl.log, 7)), Ok(Step::Done));
+    // Past the end, the page at the last event.
+    assert!(LogPage::of(&ctl.log, 99).is_page_at(99));
 }
 
 #[test]

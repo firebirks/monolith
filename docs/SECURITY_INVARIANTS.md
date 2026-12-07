@@ -1859,8 +1859,12 @@ tests: Stage 3".
   contact in conflict (section 4.4), a credential of such a record is
   refused (section 11.6, rule 1), and a responder sends the pages of
   section 4.8 only if the record is not in conflict. The mark is durable
-  (S31) and no log clears it: the user may only delete the record. A page
-  that is invalid is never the cause of a mark (section 17.2). The events
+  (S31), stored in one write with the event that set it, which is the
+  evidence the user is shown beside the held one, and no log clears it:
+  the user may only delete the record. The mark is set only by an event
+  that names the held event before it, carries the keys that event
+  committed to and verifies with them; an event that fails its checks
+  never sets it, whatever else its page holds (section 17.2). The events
   prove the duplicity whoever brings them, so the mark is set whatever the
   standing of the peer that brought them (section 4.7).
 - Residual: first seen decides, and two contacts may hold different
@@ -1868,6 +1872,7 @@ tests: Stage 3".
 - Tests: lab model: `tests/hybrid.rs`
   (`two_histories_of_one_identity_are_duplicity_and_stay_so`,
   `a_history_that_parted_earlier_is_found_by_asking_back`,
+  `a_second_history_below_the_head_is_proven_by_the_held_event_before_it`,
   `a_page_of_another_identity_or_a_forged_event_is_refused`,
   `a_gap_a_reordering_or_another_identity_breaks_the_chain`). Product
   tests: Stage 3.
@@ -1995,10 +2000,16 @@ tests: Stage 3".
 - Mechanism: a side that holds nothing of an identity takes only a page
   that starts at the inception, whose digest is the identity it expects,
   and verifies it event by event (PROTOCOL.md sections 16.2 and 17.2). An
-  event at a held sequence number is verified too (rule 3). The verifier
+  event at a held sequence number is verified too (rule 3). A valid
+  signature alone never puts an event in the history: an event is in it
+  only when it was verified in the chain from the inception, or when its
+  digest is the held digest at its sequence number (section 17.2). A page
+  that answers a request must be the whole page asked for (section 17.1),
+  so a sender cannot stall a side with pages that add nothing, and a page
+  is taken whole, in one durable write, or not at all. The verifier
   needs a state of fixed size, 2088 bytes, and no event is taken without
-  it; what a connection bounds is the work, 8 events a page and 64 a
-  connection (section 17.4), not the length of the log, and nothing of the
+  it; what a connection bounds is the work, 8 events a page, 64 before
+  admission and 64 on a confirmed session (section 17.4), not the length of the log, and nothing of the
   log is skipped. What a side kept as progress of a fetch is what it
   verified. A credential under a head the side has not reached is refused
   (section 11.6).
@@ -2007,6 +2018,7 @@ tests: Stage 3".
   `a_gap_a_reordering_or_another_identity_breaks_the_chain`,
   `a_page_of_another_identity_or_a_forged_event_is_refused`,
   `a_log_has_no_length_bound_and_is_followed_across_connections`,
+  `an_answer_must_be_the_whole_page_asked_for`,
   `a_credential_under_a_head_the_contact_has_not_reached_is_refused`),
   `tests/protocol_vectors.rs`
   (`the_events_form_a_valid_log_that_the_kits_rotate_and_abandon`,

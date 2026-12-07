@@ -156,6 +156,24 @@ corrections before Stage 2. Decisions 14 onwards are those corrections.
     reached contact holds makes the rotation a second history, which the
     contacts that hold that event mark as a conflict. No witness, gossip
     or central service is added to close this.
+17. **The rules of pages, restated** (`PROTOCOL.md` sections 17.1 and
+    17.2). A valid signature shows who signed an event, not that it is in
+    the identity's history; membership comes only from the chain from the
+    inception or from equality with a held digest, and a complete history
+    runs to a count that is the sender's statement. Every page has a
+    fixed shape, and an answer is the whole page asked for, so every
+    answer moves a side forward or decides. The events of a page are
+    checked in order and the first that decides ends the check. A second
+    history is checked against the held event before it, which a side
+    always holds, so one below the head needs no request further back;
+    only an event that does not name that held event makes the side ask
+    back. The event that sets a conflict is stored with the mark as its
+    evidence, and a page is taken whole, in one durable write, or not at
+    all. The first text was inconsistent here: a second history followed
+    in its page by events past the head made the page invalid under rule
+    5, and an invalid page never sets the mark, so the duplicity went
+    unmarked; the lab marked it at the event that parted, which is now
+    the rule.
 
 ## Consequences
 

@@ -819,6 +819,18 @@ impl LogPage {
         self.events[0].sn
     }
 
+    /// Whether this is the page of a log of `count` events at `from`: it
+    /// starts at `from`, or at the last event if `from` is past it, and
+    /// holds every event from there on, up to `MAX_PAGE_EVENTS`.
+    pub fn is_page_at(&self, from: u64) -> bool {
+        let Some(last) = self.count.checked_sub(1) else {
+            return false;
+        };
+        let start = from.min(last);
+        let n = (self.count - start).min(MAX_PAGE_EVENTS as u64);
+        self.from() == start && self.events.len() as u64 == n
+    }
+
     fn well_formed(&self) -> bool {
         !self.events.is_empty()
             && self.events.len() <= MAX_PAGE_EVENTS
@@ -900,6 +912,10 @@ pub struct Known {
     /// Set once duplicity was seen; nothing is trusted until the user
     /// decides (first seen, never unseen).
     pub conflict: bool,
+    /// The event of the second history that set the conflict, kept with
+    /// the mark: with the held event at its sequence number, what the user
+    /// is shown.
+    pub evidence: Option<KeyEvent>,
 }
 
 impl Known {
@@ -923,6 +939,7 @@ impl Known {
             events: page.events.clone(),
             digests,
             conflict: false,
+            evidence: None,
         })
     }
 
@@ -973,31 +990,26 @@ impl Known {
                     return Accept::Invalid;
                 }
                 // A different event at a held number. The keys it must
-                // carry are those the event before committed to: known from
-                // the page's previous event, or, at the head, from the
-                // state itself.
-                let commitment = match before {
-                    Some(b) => b.next,
-                    None if p == self.state.sn => self.state.keys.commitment(),
-                    None => return Accept::Ask(back(p)),
-                };
-                let second = ev.kind == EventKind::Rotation
-                    && ev.identity == self.state.identity
-                    && ev.prev == self.digests[p as usize - 1]
-                    && ev.keys.commitment() == commitment;
-                if !second {
-                    // At the head with nothing before it, the page may come
-                    // from a history that left this one earlier.
+                // carry are those the held event before it committed to.
+                let held_before = &self.events[p as usize - 1];
+                if ev.prev != self.digests[p as usize - 1] {
+                    // First in the page, it may come from a history that
+                    // left this one earlier; otherwise the page is no chain.
                     return if before.is_none() {
                         Accept::Ask(back(p))
                     } else {
                         Accept::Invalid
                     };
                 }
-                if !ev.signature_verifies() {
+                let second = ev.kind == EventKind::Rotation
+                    && ev.identity == self.state.identity
+                    && ev.keys.commitment() == held_before.next
+                    && ev.signature_verifies();
+                if !second {
                     return Accept::Invalid;
                 }
                 self.conflict = true;
+                self.evidence = Some(ev.clone());
                 return Accept::Duplicity;
             }
             match state.apply(ev) {
@@ -1143,6 +1155,15 @@ impl Follow {
     /// The sequence number to ask from next.
     pub fn from(&self) -> u64 {
         self.from
+    }
+
+    /// Takes the answer to a request: it must be the page at the sequence
+    /// number asked (`Follow::from`), or it ends the connection.
+    pub fn answer(&mut self, page: &LogPage) -> Result<Step, HybridError> {
+        if !page.is_page_at(self.from) {
+            return Err(HybridError::Encoding);
+        }
+        self.page(page)
     }
 
     /// Takes one page.
