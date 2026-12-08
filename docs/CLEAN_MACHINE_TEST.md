@@ -211,7 +211,7 @@ a download leaves, so that the prompts a tester would see are seen:
 
 Three things are kept apart.
 
-- Building from source: Rust 1.85.1 or newer and a linker. The build needs
+- Building from source: Rust 1.87 or newer and a linker. The build needs
   no development package of the windowing system, whose libraries are
   loaded at run time. P9-S does not test it.
 - The archive: one binary that links only `libc.so.6`, `libm.so.6`,

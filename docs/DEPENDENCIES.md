@@ -36,7 +36,8 @@ desktop client (Phase 6) were checked the same way on 2026-10-14.
   reconsider that ban if the transport review finds a strong technical
   reason. Neither ban is removed without such a record.
 - Every version in `Cargo.lock` must build with the minimum supported Rust
-  version, 1.85.1. CI checks it.
+  version, 1.87 (1.85.1 until PQ-11; `ARCHITECTURE.md` section 10). CI
+  checks it.
 - Monolith's own crates forbid `unsafe`. Dependencies may contain it; where
   they do, the count below says how much, as a pointer for review and not
   as a verdict. The count is the number of lines under `src/` that contain
@@ -72,7 +73,7 @@ Reasons:
   `ed25519-dalek` has had no 2.x release since 2.2.0. A fix that lands only
   in the current generation would have forced the move later, under
   pressure.
-- The current generation supports Rust 1.85, the project's minimum.
+- The current generation supports Rust 1.85, below the project's minimum.
 - It is a coherent family: one `curve25519-dalek`, one `sha2`, one
   `digest`.
 
@@ -688,8 +689,9 @@ Advisories ignored, to be reviewed on 2027-01-15:
   `ctutils` implements with `cmov::CmovEq`, the assembly, and combine the
   results with `Choice::and`; neither calls the mask functions, and
   Monolith builds no 32-bit target. 0.4.4, the fixed release, and 0.4.3
-  need Rust 1.87, above the minimum Rust version. `Cargo.lock` keeps
-  0.4.2.
+  need Rust 1.87. Resolved on 2026-12-07: with the minimum Rust version at
+  1.87 (PQ-11) `Cargo.lock` takes 0.4.9, and the exception is removed from
+  `deny.toml` and `.cargo/audit.toml`.
 - RUSTSEC-2026-0626, `snow` 0.10.0 (2026-12-01, found by CI on the beta
   branch): when a handshake message fails to read or write, the rollback
   of the handshake state restores the hash and chaining key but not the

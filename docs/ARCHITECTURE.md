@@ -490,9 +490,15 @@ For such a change:
 
 - Edition 2024.
 - Two compiler versions are kept apart:
-  - The minimum supported Rust version (MSRV) is 1.85.1, the rustc in
-    Debian 13. It is declared as `rust-version` in the workspace and is what
-    anyone, including a distribution, needs to build Monolith.
+  - The minimum supported Rust version (MSRV) is 1.87. It is declared as
+    `rust-version` in the workspace and is what anyone, including a
+    distribution, needs to build Monolith. It was 1.85.1, the rustc in
+    Debian 13, until Monolith Protocol v1: 1.87 is the lowest version that
+    takes the constant-time fixes of RUSTSEC-2026-0385 in `ctutils`,
+    `ml-kem` and `ml-dsa` (PQ-11, decided by the owner on 2026-12-07, ADR
+    0015). Building from source on Debian 13 therefore needs a newer
+    compiler than the distribution's; the archives are built with the
+    pinned toolchain. The release notes of 0.2.0-beta.1 state it.
   - The developer toolchain is pinned in `rust-toolchain.toml` and may be
     newer. It fixes the versions of rustfmt and clippy so that formatting
     and lints give the same result for everyone. Nobody is required to
@@ -574,9 +580,9 @@ Preconditions beyond review:
 
 ## 13. Open items
 
-A2. Whether to keep the minimum Rust version at Debian stable's. Current
-    dependency candidates build with 1.85, but the ecosystem moves faster
-    than Debian.
+A2. Whether to keep the minimum Rust version at Debian stable's. Closed
+    by PQ-11: 1.87, above Debian 13's 1.85.1, for the constant-time fixes
+    of the post-quantum dependencies (section 10).
 
 A3. Configuration file format: a minimal `key = value` parser in-house, or
     the `toml` crate.

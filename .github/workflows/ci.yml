@@ -16,7 +16,7 @@ env:
   CARGO_INCREMENTAL: 0
   # Minimum supported Rust version. Keep in sync with rust-version in
   # Cargo.toml and with docs/ARCHITECTURE.md section 10.
-  MSRV: "1.85.1"
+  MSRV: "1.87"
 
 jobs:
   # Formatting and lints run on the developer toolchain pinned in
