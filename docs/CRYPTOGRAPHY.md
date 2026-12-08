@@ -242,8 +242,8 @@ history of its keys.
 
 | Key | Type | Used for | Used by |
 | --- | --- | --- | --- |
-| Authority keys | ML-DSA-65 + Ed25519, composite | signing key events and credentials, nothing else | Monolith, when an event or a credential is issued |
-| Next authority keys | ML-DSA-65 + Ed25519, composite | committed to by the current key state; become the authority keys at the next rotation | the recovery kit, offline |
+| Authority keys | ML-DSA-65 + Ed25519, composite, from the CSPRNG | signing the credentials of their key state, and in the inception the inception; nothing else | Monolith, when a credential or the inception is issued |
+| Rotation keys | ML-DSA-65 + Ed25519, composite, derived from a kit | committed to by the current key state; revealed by, and signing, the one event that leaves it (a rotation or an abandonment); never authority keys, never a credential | the recovery kit, offline |
 | Transport keys | X25519 + ML-KEM-1024 | authenticating sessions, as the Noise static keys | the session layer, at every handshake |
 | Onion key | Ed25519 | reachability of an Onion Service | Tor, under Tor's rules |
 
@@ -257,13 +257,14 @@ history of its keys.
   (`PROTOCOL.md` sections 10.3 and 10.4).
 - Independence of generation. The authority keys of the inception, the
   transport keys and the onion key are each generated from CSPRNG output
-  of their own, and none is derived from another or from a shared seed.
+  of their own, and none is derived from another or from a shared seed;
+  so are the authority keys of every later key state.
   The two components of a transport pair, and the two components of an
   authority pair, are made from separate bytes too. The one exception is
   the kit, below.
-- The next authority keys are the only keys derived from a secret. The
+- The rotation keys are the only keys derived from a secret. The
   kit secret, 32 bytes from the CSPRNG, gives
-  both components of the next composite key pair, by HKDF-SHA256 with the
+  both components of the rotation key pair, by HKDF-SHA256 with the
   label as salt (`PROTOCOL.md` section 19.1):
 
       PRK     = HMAC-SHA256(key = "MONOLITH-V1-KIT-SEED", secret)
@@ -278,17 +279,24 @@ history of its keys.
   short enough to be typed (109 bytes in a QR code, 58 characters
   typed). It does not derive one key of the device from another: the
   kit secret is independent of every other secret, and nobody who holds
-  only the keys of the device can compute the next keys. Whoever holds
-  the kit secret holds both components of the next pair, which is what
-  the kit is for. The commitment of the current key state is a SHA-256
-  digest of the next composite public key (`PROTOCOL.md` section 16.1),
+  only the keys of the device can compute the rotation keys. Whoever
+  holds the kit secret holds both components of the rotation pair, which
+  is what the kit is for. The commitment of the current key state is a
+  SHA-256 digest of the rotation composite public key (`PROTOCOL.md`
+  section 16.1),
   so the current key state shows nothing of the secret.
 - The authority keys sign exactly two kinds of input: the signed bytes of
-  a key event, which begin with `MONOLITH-V1-KEY-EVENT`, and of a
-  credential, which begin with `MONOLITH-V1-CREDENTIAL`, each with its own
-  context string (`key-event`, `credential`). They are not needed to run
-  a session, because no signature is made during one. An implementation
-  can keep them locked while it is connected.
+  a credential, which begin with `MONOLITH-V1-CREDENTIAL`, and, for the
+  authority keys of the inception only, those of the inception, which
+  begin with `MONOLITH-V1-KEY-EVENT`; each label has its own context
+  string (`credential`, `key-event`). The rotation keys sign exactly one
+  input, the signed bytes of the event that leaves their state. The two
+  are never the same key: every verifier refuses an event whose rotation
+  keys share a component with the authority keys before or after them,
+  or whose authority keys are committed to as rotation keys (`PROTOCOL.md`
+  section 16.2; S82). The authority keys are not needed to run a session,
+  because no signature is made during one. An implementation can keep
+  them locked while it is connected.
 - The authority keys are used for signatures only. The Ed25519 component
   is never converted to a Curve25519 key and never used in a
   Diffie-Hellman operation, and the two components of the composite are
@@ -329,8 +337,8 @@ owner's side):
 
 | Stolen | The thief can | The thief cannot |
 | --- | --- | --- |
-| Current authority keys (the device, or a backup) | sign credentials with transport keys of its own, until contacts see a rotation; at a contact that holds the active transport keys such a credential stays pending until the user confirms it (F4); from state 1 on, sign a second event at the head's sequence number, which contacts behind the head may follow and contacts at the head mark as a conflict (`PROTOCOL.md` section 16.5) | extend the log past the head (the next keys are not on the device once the kit is confirmed); read past sessions |
-| Recovery kit | rotate the identity to keys of its own, first; contacts that see its rotation first follow it; once the owner has used it, everything the current keys allow, as in the row above | read past sessions; issue credentials before it or the owner rotates with it |
+| Current authority keys (the device, or a backup) | sign credentials with transport keys of its own, until contacts see a rotation; at a contact that holds the active transport keys such a credential stays pending until the user confirms it (F4) | sign any key event: a rotation, an abandonment or a second event at any state (the rotation keys are not on the device once the kit is confirmed); read past sessions |
+| Recovery kit | rotate the identity to keys of its own, first; contacts that see its rotation first follow it; abandon it; once the owner has used it, sign a second event at the state the owner made, which contacts behind that state may follow and contacts past it mark as a conflict (`PROTOCOL.md` section 16.5) | read past sessions; issue a credential before it rotates with it, or with a sheet the owner has used |
 | Current authority keys and the kit | everything the identity can do: rotate, abandon, issue; indistinguishable from the owner inside the protocol | read past sessions |
 | Transport keys | authenticate as the identity when it dials, and answer in its name when it is dialed, at contacts that still hold them active | issue credentials; read past sessions; act against a contact that has promoted a successor |
 | Onion private key | receive the connections made to that address | complete a handshake; learn who connects |
@@ -587,7 +595,7 @@ Deniability, as in the classical baseline: none. No signature is made
 during a session, but a credential and a key event are signed statements,
 and a peer that holds one can show it (section 5.5). The responder's
 ephemeral ML-KEM key is 1568 bytes sent and never used. Traffic volume
-shows the length of the initiator's log, 5462 bytes an event, at most 64
+shows the length of the initiator's log, 7446 bytes an event, at most 64
 events a connection, to an observer inside Tor.
 
 ### 4.10 Formal verification
@@ -794,15 +802,15 @@ F5. A transport key, an ephemeral key or a ciphertext that does not pass
 The rules of the key event log (`PROTOCOL.md` sections 16 and 17;
 `IDENTITY_LIFECYCLE.md`):
 
-L1. A log is valid only if its inception verifies with its own keys and
-    every later event is a rotation signed with the keys that the event
-    before it committed to, with the next sequence number and the previous
-    event's digest. The keys of the previous state play no part in a
-    rotation: whoever holds only the current authority keys cannot extend
-    the log past the head. From state 1 on it can sign a second event at
-    the head's sequence number, which contacts at the head mark as
-    duplicity (L2) and contacts behind it may follow (`PROTOCOL.md`
-    section 16.5).
+L1. A log is valid only if its inception verifies with its own authority
+    keys and every later event is a rotation that reveals the rotation
+    keys the event before it committed to and is signed with them, with
+    the next sequence number and the previous event's digest, and with the
+    keys kept apart (`PROTOCOL.md` section 16.2). Authority keys play no
+    part in a rotation: whoever holds authority keys, current or past,
+    signs no event. Whoever holds a copy of a used kit can sign a second
+    event at the state it made, which contacts past it mark as duplicity
+    (L3) and contacts behind it may follow (`PROTOCOL.md` section 16.5).
     The identity is the digest of the inception and never changes.
 
 L2. First seen, extension, older view. A side takes the first valid log it
@@ -943,10 +951,12 @@ Ed25519 broken, an adversary can also publish descriptors for an onion
 address and turn connections away, which costs availability and does not
 authenticate anyone, because a redirected endpoint fails the log and
 credential checks or the handshake. With both signature families broken,
-the adversary signs for every authority key it can see: credentials
-under any head, and a second event at every published state from 1 on,
-which contacts behind that state may follow and contacts past it mark as
-duplicity. It cannot rotate past a head, whose next keys the commitment
+the adversary signs for every key it can see: credentials under any
+head, with the published authority keys, and a second event at every
+published state from 1 on, with the rotation keys that the event after
+it revealed, which contacts behind that state may follow and contacts
+past it mark as duplicity. It cannot rotate past a head, whose rotation
+keys the commitment
 hides until the owner publishes them. Sessions with a contact that holds
 the identity's active transport keys stay authenticated and sealed by
 the transport and ephemeral keys; F4 keeps a credential with new
@@ -964,12 +974,12 @@ a stolen identity key in the classical baseline.
 - Post-quantum anonymity. Tor's own onion service cryptography is
   classical. Monolith's guarantees (confidentiality, identity hiding,
   authentication, unforgeability of credentials and events, forward
-  secrecy, that only the pre-rotated keys can extend the log, that no
-  second history is made from published keys) do not depend on
-  Tor's cryptography. Anonymity, unlinkability and availability do: with
-  Tor's curves broken, an adversary links circuits, onion addresses and
-  timing, and can hijack an onion address. Monolith Protocol v1 does not
-  claim post-quantum anonymity and must not be described as giving it
+  secrecy, that only the committed rotation keys can extend the log, that
+  no second history is made from published keys) do not depend on Tor's
+  cryptography. Anonymity, unlinkability and availability do: with Tor's
+  curves broken, an adversary links circuits, onion addresses and timing,
+  and can hijack an onion address. Monolith Protocol v1 does not claim
+  post-quantum anonymity and must not be described as giving it
   (`THREAT_MODEL.md`, PQ-12).
 - Both families broken. If X25519 and ML-KEM both fall, recorded and live
   sessions are readable; if Ed25519 and ML-DSA both fall, credentials and
@@ -987,24 +997,24 @@ a stolen identity key in the classical baseline.
 - Rotation and recovery, and their limits (`IDENTITY_LIFECYCLE.md`
   sections 6 and 7). The classical baseline had no rotation of the
   identity key and no recovery from its theft. Monolith Protocol v1 has
-  pre-rotation and the kit, and claims these things and no more:
+  pre-rotation and the kit, with rotation keys kept apart from authority
+  keys (ADR 0019), and claims these things and no more:
   - A stolen authority key with the kit safe and the active transport
     keys safe: the thief can sign newer credentials, and they reach
     contacts only as pending successors. They do not replace the active
     keys unless the user confirms one. The owner rotates with the kit,
     after which credentials of the superseded state are refused. Towards a
     party that holds no record of the identity, the thief is the
-    identity until it learns better. From state 1 on the thief can also
-    sign a second event at the head, which contacts behind the head may
-    follow and contacts at the head mark as duplicity (`PROTOCOL.md`
-    section 16.5, P15).
+    identity until it learns better. The thief signs no key event.
   - A stolen kit is a takeover. Whoever reads it can rotate the identity
     to keys of its own; contacts that see its rotation first follow it,
     those that see both mark duplicity. The owner can only race it, or
     rotate pre-emptively when it suspects the kit was seen. A kit that the
-    owner has used holds the current authority keys of the state it made:
-    a thief of the old sheet is a thief of the current keys, until the
-    owner rotates again. Destroying the old sheet is the user's job.
+    owner has used holds rotation keys that the log has revealed: they
+    sign no credential, but a thief of the old sheet can sign a second
+    event at the state the owner made, which contacts behind that state
+    may follow (R1 of ADR 0019, accepted). Destroying the old sheet is
+    the user's job.
   - Without witnesses, first seen is local. Two contacts can first see two
     histories, and neither learns of the other unless they compare;
     Monolith's contacts do not gossip. Duplicity is detected where both
@@ -1014,18 +1024,19 @@ a stolen identity key in the classical baseline.
     adversary inside the protocol. Only another anchor helps: the user
     comparing fingerprints out of band, and a new identity. KERI and TUF
     state the same limit.
-  - A device before its kit is confirmed holds the next keys; a theft in
-    that time is a theft of the identity. A user who declines the kit has
-    an identity that can never rotate, be recovered or be abandoned.
+  - A device before its kit is confirmed holds the rotation keys; a theft
+    in that time is a theft of the identity. A user who declines the kit
+    has an identity that can never rotate, be recovered or be abandoned.
   - A stolen transport key alone authenticates as the identity towards any
     party that still holds it active. Rotating the transport keys retires
     it at each contact that promotes the successor; until then it works. A
     party that has never seen the identity, or never saw a newer
     credential, accepts a stale one: it has nothing to compare it with.
-  - A stolen backup gives its thief the current keys of its time, until
-    the owner's next rotation. A device behind its own log is recovered
-    with the kit and the events its contacts give it; with no backup at
-    all there is no recovery (section 11, P12).
+  - A stolen backup gives its thief the authority keys of its time, which
+    sign credentials and no event, until the owner's next rotation. A
+    device behind its own log is recovered with the kit and the events its
+    contacts give it; with no backup at all there is no recovery (section
+    11, P12).
   - After a recovery, the device's transport keys are those of the backup;
     the device therefore issues a credential with new transport keys.
   There is no automatic healing, and no revocation of an invitation
@@ -1110,7 +1121,7 @@ There is no in-band rekey. The Noise `Rekey()` function is not used. A
 reconnect is a complete new handshake with new ephemeral keys of both
 families, which is simpler to reason about than a rekeyed session and
 gives new forward secrecy. It costs 14840 bytes of handshake and the
-initiator's log (5462 bytes an event, at most 64 events), a cost that
+initiator's log (7446 bytes an event, at most 64 events), a cost that
 the 24-hour age limit makes small. The side that reaches a limit sends
 Close and dials again; unacknowledged messages are resent on the new
 session.
@@ -1125,8 +1136,8 @@ reduced values exists only in test builds of the session crate.
 
 | Secret | Generated | Lifetime | Stored | Cloned | Erased |
 | --- | --- | --- | --- | --- | --- |
-| Authority seeds (ML-DSA-65 seed and Ed25519 key) | by Monolith, at the inception, or derived from the kit at a rotation | until the next rotation | vault, or memory in ephemeral mode | no | by its type on drop |
-| Kit secret, and the next authority seeds derived from it | by Monolith, with each key state | until the user confirms or refuses the kit | on the device only until then (S80); never in a backup | no | on confirmation or refusal, and by its type on drop |
+| Authority seeds (ML-DSA-65 seed and Ed25519 key) | by Monolith, from the CSPRNG, at the inception and at every rotation | until the next rotation | vault, or memory in ephemeral mode | no | by its type on drop |
+| Kit secret, and the rotation seeds derived from it | by Monolith, with each key state | until the user confirms or refuses the kit | on the device only until then (S80); never in a backup | no | on confirmation or refusal, and by its type on drop |
 | X25519 transport private key | by Monolith, independently | until replaced by a newer credential under the rules of `PROTOCOL.md` section 11.4 | vault, or memory in ephemeral mode | one copy per handshake, into the engine | by its type on drop; the copy when the handshake ends |
 | ML-KEM-1024 transport seed `d \|\| z` | by Monolith, independently | as the X25519 key; the decapsulation key is expanded from the seed when needed | vault, or memory in ephemeral mode | the expanded key for the handshake | by its type on drop; the copy when the handshake ends |
 | Onion Service private key | by Tor or by Monolith | until the endpoint is retired | vault, or memory in ephemeral mode | no | by its type on drop |
@@ -1533,8 +1544,9 @@ decision.
      handling and the restore rule (S77, S81);
   4. the credential checks and the fetch exchange, including probing,
      amplification and what the responder reveals of what it holds (S79);
-  5. the recovery kit: its derivation, its forms, the separation of the
-     current and next keys (S80) and what the user is told;
+  5. the recovery kit: its derivation, its forms, the separation of
+     authority keys and rotation keys (S80, S82) and what the user is
+     told;
   6. the rules F1 to F5 as carried over from the classical baseline, and
      L1 to L6;
   7. the dependency set and its constant-time properties;
@@ -1548,8 +1560,8 @@ decision.
   learn the head of its own log, and the typed kit names no event; such
   an identity is unrecoverable.
 - P15, a second event at a published state (`PROTOCOL.md` sections 16.5
-  and 21). Rotations are signed only by the keys they introduce; whether
-  to sign them also with the keys of the state before is for the owner.
+  and 21). Closed on 2026-12-07: rotation keys are kept apart from
+  authority keys (ADR 0019); the owner accepted R1 to R6.
 - P2, binding the session to the onion service key. Not bound; section
   5.5.
 - P8, a responder that tries message 1 against two pairs of transport

@@ -10,7 +10,7 @@ were written for the classical baseline, the unreleased design that the
 product crates still implement. They keep their numbers and their titles
 (adapted only where a term changed). Monolith Protocol v1 leaves some of
 them as they were and extends others; the extension is stated in the entry,
-under "Protocol v1". S73 to S81 are new and have a part of their own at the
+under "Protocol v1". S73 to S82 are new and have a part of their own at the
 end. The protocol is `docs/PROTOCOL.md`; a section number in an entry is a
 section of that document.
 
@@ -36,7 +36,7 @@ an entry has no such test and no product test of Protocol v1 yet, it says
 The invariants are grouped by topic, so the numbers are not in order.
 S29 to S52 were added after the first list was written; S53 to S57 (the
 messaging runtime), S58 to S62 (the desktop client) and S63 to S72 (file
-transfer) with their phases; S73 to S81 are the invariants of Monolith
+transfer) with their phases; S73 to S82 are the invariants of Monolith
 Protocol v1.
 
 | Part | Invariants |
@@ -52,7 +52,7 @@ Protocol v1.
 | Data handling | S14 to S16, S28, S29 |
 | Cryptography and secrets | S17, S18, S34, S35, S37 |
 | Platform | S25, S31, S32 |
-| Monolith Protocol v1 | S73 to S81 |
+| Monolith Protocol v1 | S73 to S82 |
 
 What the crates implement today, which is the classical baseline. In the
 protocol core: the frame and field bounds of
@@ -74,7 +74,7 @@ runtime: S53 to S57, and the parts of S12, S18 and S32 named in their
 entries. Since Phase 6, the desktop client: S58 to S62, and the parts of
 S15, S16, S25 and S29 named in their entries. Since Phase 8, file
 transfer: S63 to S72, and S13 and S14 as their entries now say. None of
-the extensions marked "Protocol v1" and none of S73 to S81 is implemented
+the extensions marked "Protocol v1" and none of S73 to S82 is implemented
 in the product yet.
 
 Each invariant names the mechanism that enforces it and the tests that check
@@ -252,10 +252,9 @@ Test area names refer to `docs/TEST_PLAN.md`.
   reported to the user and never resolved automatically.
 - Protocol v1: a rotation of the authority keys is a change of key state
   within the identity, not a change of identity. It is accepted only as
-  the log verifies: each event is signed by the keys the event before it
-  committed to (section 16.2), so a holder of the current authority keys
-  alone cannot extend the log past the head. It can sign a second event
-  at the head's own sequence number, from state 1 on (section 16.5). A
+  the log verifies: each event after the inception is signed by the
+  rotation keys the event before it committed to (section 16.2), so a
+  holder of authority keys, current or past, signs no event (S82). A
   second valid history of one identity, two different events at one
   sequence number, is duplicity (section 16.3):
   the contact is marked in conflict, every session of the identity is
@@ -279,15 +278,19 @@ Test area names refer to `docs/TEST_PLAN.md`.
 
 - Mechanism: key separation, for every key of PROTOCOL.md section 10.6 and
   every component of it: the authority keys (a composite of an ML-DSA-65
-  and an Ed25519 key), the next authority keys, the transport keys (an
+  and an Ed25519 key), the rotation keys, the transport keys (an
   X25519 and an ML-KEM-1024 key) and the Onion Service key. They are
   generated independently, each from bytes of its own, and held in
   different types (`IdentityPublicKey`, `TransportPublicKey` and
-  `OnionServiceKey` in the baseline). The authority keys sign key events
-  and credentials and nothing else, and no session code holds them. The
-  two components of a composite are made for it and used for nothing else
-  (section 10.5). The next authority keys are derived from the secret of
-  the recovery kit and never from another key (sections 10.6 and 19.1). A
+  `OnionServiceKey` in the baseline). The authority keys sign the
+  credentials of their key state, and those of the inception the
+  inception, and nothing else; the rotation keys sign the one event that
+  leaves their state and nothing else (S82); no session code holds
+  either. The two components of a composite are made for it and used for
+  nothing else (section 10.5). The rotation keys are derived from the
+  secret of the recovery kit and never from another key, and no key is
+  both an authority key and a rotation key (sections 10.6, 16.2 and
+  19.1). A
   credential in which the endpoint is the Ed25519 component of the
   authority keys of the head, or in which the X25519 transport key is the
   Montgomery form of that component or of the endpoint, is refused by the
@@ -413,9 +416,8 @@ Test area names refer to `docs/TEST_PLAN.md`.
   the record its session was admitted for.
 - Residual: a holder of the authority keys and the active transport keys
   can produce continuity and is indistinguishable from the identity
-  (`THREAT_MODEL.md` adversary Q). It cannot extend the log past the
-  head without the recovery kit (S80), though from state 1 on it can sign
-  a second event at the head (PROTOCOL.md section 16.5).
+  (`THREAT_MODEL.md` adversary Q). It signs no key event without the
+  recovery kit (S80, S82).
 - Protocol v1: unchanged (rule F4 on credentials, PROTOCOL.md section
   11.4). Continuity comes from a session authenticated under both key
   families (section 4.9), and an EndpointUpdate carries the credential
@@ -441,7 +443,7 @@ Test area names refer to `docs/TEST_PLAN.md`.
   CR9, CS1 to CS6, CS49, CS50 and CS54.
 - Lab model (design evidence, not product tests): `tests/hybrid.rs`
   (`an_older_epoch_than_the_card_is_a_rollback_and_a_newer_one_a_successor`,
-  `a_rotation_consumes_the_kit_and_its_sheet_then_holds_the_current_keys`).
+  `a_rotation_reveals_the_kit_and_never_makes_its_keys_authority_keys`).
 - Product tests: Stage 3.
 
 ### S49. A session of a retired transport key or of a superseded key state delivers nothing after the retirement
@@ -1273,8 +1275,8 @@ listed in `mutation/README.md`.
   the padded size of a page of at most 8 events in LogExchange, one
   maximum frame after. The two reads whose size the peer states are
   bounded before the allocation too: the length of a fetch answer must be
-  5121 + 5462 x n with n from 1 to 8 (section 18.4), at most 48821 bytes
-  with its own length, and a page whose length is not 10 + 5462 x n, or
+  5121 + 7446 x n with n from 1 to 8 (section 18.4), at most 64693 bytes
+  with its own length, and a page whose length is not 10 + 7446 x n, or
   whose count of events is 0 or above 8, is refused before any signature
   is checked (section 17.1). No other allocation size comes from peer
   input. A log has no length bound but is never read whole: a connection
@@ -1297,9 +1299,10 @@ listed in `mutation/README.md`.
   no unbounded read function. All maxima live in
   `monolith_protocol::limits`.
 - Protocol v1: the new maxima are those of PROTOCOL.md sections 16.1
-  (event, 5462 bytes), 11.5 (credential, 5079 bytes), 17.1 and 17.4 (8
-  events a page, 64 events a connection before admission, 64 a confirmed
-  session), 18 (8 fetch requests a stream, an answer of at most 48817
+  (event, 7446 bytes), 11.5 (credential, 5079 bytes), 17.1 and 17.4 (8
+  events a page, 7 in an EndpointUpdate, 64 events a connection before
+  admission, 64 a confirmed session), 18 (8 fetch requests a stream, an
+  answer of at most 64689
   bytes after its length) and 19.2 (the forms of the kit), with the values
   of `RESOURCE_LIMITS.md`.
 - Lab model (design evidence, not product tests): `tests/hybrid.rs`
@@ -1342,7 +1345,7 @@ listed in `mutation/README.md`.
 ### S26. The parser never buffers an attacker-controlled amount of data
 
 - Mechanism: the largest unit the parser holds is one frame (S10): at most
-  a fetch answer of 48821 bytes, read after its length was checked, in
+  a fetch answer of 64693 bytes, read after its length was checked, in
   Protocol v1. No message spans frames. A log is read one page at a time,
   and one connection gives at most 64 events before admission and 64 on
   its session (PROTOCOL.md section 17.4).
@@ -1539,7 +1542,7 @@ listed in `mutation/README.md`.
   fallback. In Protocol v1 the same source and the same rule
   cover the ephemeral X25519 and ML-KEM keys and the random input of every
   encapsulation of a handshake, the nonces and salts of the fetch, the seeds
-  of the authority, transport and next keys and the secret of the kit, and
+  of the authority, transport and rotation keys and the secret of the kit, and
   the 32 random bytes of every hedged ML-DSA signature (PROTOCOL.md
   sections 4.1, 10.3 to 10.6, 18 and 19.1). A
   handshake with fixed ephemeral keys can be built only in the tests of
@@ -1575,7 +1578,7 @@ listed in `mutation/README.md`.
   identifier, the events of the runtime carry no message text, and the
   key of the message store prints `[redacted]`.
 - Protocol v1: unchanged. The new types are secret or identifying and get
-  a redacted `Debug` the same way: the authority, next authority and
+  a redacted `Debug` the same way: the authority, rotation and
   transport keys, the kit and its forms, the log and its events, the
   credential, the pages and the fetch request and answer.
 - Tests: unit tests per type (among them `messages::tests` and
@@ -1776,7 +1779,7 @@ tests: Stage 3".
 - Mechanism: every signature is a composite signature that is valid only
   if both components verify; there is no mode that checks one (PROTOCOL.md
   section 10.5). A key event and a credential carry one (sections 16.1 and
-  11.5), and the commitment to the next keys covers the whole composite
+  11.5), and the commitment to the rotation keys covers the whole composite
   public key. A transport key is a pair, an X25519 and an ML-KEM-1024 key,
   each of which must be valid (sections 10.2 and 10.3), and the transport
   commitment of a card and of a credential covers both (section 11.1). A
@@ -1878,11 +1881,11 @@ tests: Stage 3".
   prove the duplicity whoever brings them, so the mark is set whatever the
   standing of the peer that brought them (section 4.7).
 - Residual: first seen decides, and two contacts may hold different
-  histories (`IDENTITY_LIFECYCLE.md` section 7). Whoever holds the
-  authority keys of a published state from 1 on, the current ones
-  included, can sign a second event there; contacts past that state mark
-  the conflict, and contacts behind it may follow the second history
-  (PROTOCOL.md section 16.5, P15).
+  histories (`IDENTITY_LIFECYCLE.md` section 7). Whoever holds a copy of a
+  used kit sheet can sign a second event at the state it made; contacts
+  past that state mark the conflict, and contacts behind it may follow
+  the second history (PROTOCOL.md section 16.5; accepted by the owner,
+  ADR 0019, R1). Authority keys sign no such event (S82).
 - Tests: lab model: `tests/hybrid.rs`
   (`two_histories_of_one_identity_are_duplicity_and_stay_so`,
   `a_history_that_parted_earlier_is_found_by_asking_back`,
@@ -1991,28 +1994,29 @@ tests: Stage 3".
   and 2776 offered to a contact that holds it. The two exceptions have no
   lab test. Product tests: Stage 3.
 
-### S80. The device holds the next authority keys only between the making of a kit and its confirmation or refusal, and no backup holds them
+### S80. The device holds rotation keys only between the making of a kit and its confirmation or refusal, and no backup holds them
 
-- Rationale: the next keys are what a rotation, a recovery and an
-  abandonment need; whoever holds them with the current keys can take the
-  identity over, so they must not stay on the device or in anything copied
-  from it.
-- Mechanism: the next authority keys are derived from the secret of the
+- Rationale: the rotation keys are what a rotation, a recovery and an
+  abandonment need; whoever holds them can take the identity over, so
+  they must not stay on the device or in anything copied from it.
+- Mechanism: the rotation keys are derived from the secret of the
   recovery kit (PROTOCOL.md section 19.1) and live, after the user has
   confirmed the kit, in the kit alone (section 10.6). The device keeps
   them from the making of a kit until the user confirms or refuses it, and
   a rotation stores the new kit only until that confirmation (section
   16.4). A backup never holds them (`IDENTITY_LIFECYCLE.md` section 5.2).
-  A kit is used only to rotate, and only against the commitment of the
-  head the device holds (section 19.3).
-- Residual: before the kit is confirmed the device holds the next keys; a
-  user who declines the kit has an identity that can never rotate.
+  A kit is used only to rotate or to abandon, and only against the
+  commitment of the head the device holds (section 19.3).
+- Residual: before the kit is confirmed the device holds the rotation
+  keys; a user who declines the kit has an identity that can never
+  rotate. A used sheet holds rotation keys that sign no credential but can
+  sign a second event at the state it made (S82).
 - Tests: lab model: `tests/hybrid.rs`
-  (`the_device_erases_the_next_keys_once_the_kit_is_confirmed`,
-  `a_rotation_consumes_the_kit_and_its_sheet_then_holds_the_current_keys`,
+  (`the_device_erases_the_rotation_keys_once_the_kit_is_confirmed`,
+  `a_rotation_reveals_the_kit_and_never_makes_its_keys_authority_keys`,
   `without_a_kit_the_identity_cannot_rotate_recover_or_be_abandoned`,
   `the_kit_gives_the_committed_keys_and_its_forms_catch_typing_errors`).
-  Product tests: Stage 3 (including that no backup holds the next keys).
+  Product tests: Stage 3 (including that no backup holds rotation keys).
 
 ### S81. Every event a contact takes is verified from the inception of its own copy of the log, and no state is taken on trust
 
@@ -2046,4 +2050,39 @@ tests: Stage 3".
   `the_pages_hold_the_logs`). Following 64 events in one connection costs
   19641 microseconds, 57 of them verified, median of 201 runs
   (`research/pq-lab/results/bench-hybrid-windows.md`). Product tests:
+  Stage 3.
+
+### S82. Authority keys and rotation keys are kept apart
+
+- Rationale: if the keys that sign credentials also signed key events, a
+  thief of the device or of a backup could make a second history of the
+  identity, and a used kit would sign credentials of the state it made
+  (PROTOCOL.md section 21, P15; ADR 0019).
+- Mechanism: authority keys come from the operating system's random
+  source, never from a kit, and sign the credentials of their key state;
+  those of the inception also sign the inception, the one event an
+  authority key signs (PROTOCOL.md section 16.1). Rotation keys are
+  derived from a kit (section 19.1) and sign one event, the one that
+  leaves the state that committed to them and reveals them; they never
+  sign a credential. Every verifier refuses an event whose rotation keys
+  share a component with the authority keys of the state they leave or
+  are committed to again, whose new authority keys share a component
+  with the rotation keys or with the authority keys of the state left,
+  or whose authority keys are the keys it commits to, the inception
+  included (section 16.2). No proof of possession of new authority keys
+  is asked: a credential names its identity and key state, so naming
+  keys one does not hold gains nothing (ADR 0019).
+- Residual: the checks see the event and the state it leaves; reuse of
+  keys further back in the log is the controller's to avoid, and keys
+  from the random source and fresh kits avoid it. A copy of a used kit
+  sheet still signs a second event at the state it made (S76; ADR 0019,
+  R1).
+- Tests: lab model: `tests/hybrid.rs`
+  (`the_authority_keys_of_a_state_sign_no_event_but_a_used_kit_signs_a_second_one`,
+  `a_rotation_reveals_the_kit_and_never_makes_its_keys_authority_keys`,
+  `a_thief_of_the_current_keys_cannot_rotate`), `tests/p15.rs` (option A
+  beside option C, point by point, and the checks of the keys kept
+  apart), `tests/protocol_vectors.rs`
+  (`the_events_form_a_valid_log_that_the_kits_rotate_and_abandon`,
+  `the_credentials_and_cards_verify_with_their_logs`). Product tests:
   Stage 3.

@@ -22,11 +22,16 @@ state only from the identity itself, in their sessions.
 - **Identity.** The digest of the inception event (`PROTOCOL.md` section
   16). It never changes; the fingerprint is the identity.
 - **Key state.** At any time one pair of authority keys (ML-DSA-65 +
-  Ed25519) speaks for the identity, and the state commits to the digest
-  of the next pair. A state is identified by the digest of the event that
-  made it.
-- **Events.** Inception (state 0) and rotations (state k + 1, signed by
-  the keys the state k committed to). Nothing else changes a key state.
+  Ed25519), from the random source, speaks for the identity, and the
+  state commits to the digest of a pair of rotation keys, which the
+  recovery kit derives. A state is identified by the digest of the event
+  that made it.
+- **Events.** Inception (state 0, signed by its authority keys) and
+  rotations (state k + 1, which reveal the rotation keys the state k
+  committed to and are signed by them). The two families of keys are
+  never mixed: authority keys sign credentials, and the inception;
+  rotation keys sign the one event that leaves their state (ADR 0019).
+  Nothing else changes a key state.
   Credentials (transport keys, epoch, endpoint) are signed under a state
   and do not change it.
 - **Log.** The events from the inception. It has no length bound (PQ-13).
@@ -36,18 +41,19 @@ What authorizes what:
 | Act | Signed by | Prevents |
 | --- | --- | --- |
 | a credential (transport keys, endpoint) | the current authority keys | anyone else stating keys for the identity |
-| a rotation | the next keys, which the current state committed to | a thief of the current keys extending the log past the head (it can still sign a second event at the head: section 7) |
-| an abandonment (revocation of the identity) | the next keys, with a zero commitment | a thief of the current keys revoking |
+| a rotation | the rotation keys, which the current state committed to | a thief of authority keys, current or past, signing any event |
+| an abandonment (revocation of the identity) | the rotation keys, with no authority keys and a zero commitment | a thief of authority keys revoking |
 
-The current keys live on the device. The next keys live on the recovery
-kit, away from the device (section 5).
+The current authority keys live on the device. The rotation keys live on
+the recovery kit, away from the device (section 5).
 
 ## 2. What a contact holds
 
 For each remote identity, a contact holds (durably, S31, in the vault):
 
-- the state at the head (identity, sequence number, digest, current keys,
-  next commitment) and every event it has accepted, with its digest;
+- the state at the head (identity, sequence number, digest, current
+  authority keys, commitment to the rotation keys) and every event it has
+  accepted, with its digest;
 - the credential in force and its F4 state, carried over from the
   classical baseline (active, authorized successor, pending successor,
   retired);
@@ -74,18 +80,20 @@ Rules (`PROTOCOL.md` sections 16.3 and 17; tested in `tests/hybrid.rs`):
 
 ### 3.1 Scheduled rotation (voluntary)
 
-The owner scans or types the recovery kit. Its keys sign the rotation and
-become the current keys; the device makes a new kit for the new next
-keys, issues a new credential under the new state with epoch 1 (the
-transport keys may stay; credentials are ordered by key state, then
-epoch, so it is newer than every credential of the earlier states,
-`PROTOCOL.md` section 11.4), and sends the new events and credential
-to each contact in an EndpointUpdate (`PROTOCOL.md` section 8.8). The
-change is durable before the new keys answer, dial or are handed out (as
-S48 requires of transport keys). The new kit is printed and confirmed as
-at the inception (section 5.2); the old sheet now holds the current keys
-and is destroyed (T:
-`a_rotation_consumes_the_kit_and_its_sheet_then_holds_the_current_keys`).
+The owner scans or types the recovery kit. Its rotation keys sign the
+rotation, which reveals them and states new authority keys from the random
+source; the device makes a new kit, to whose rotation keys the rotation
+commits, issues a new credential under the new state with epoch 1 (the
+transport keys may stay; credentials are ordered by key state, then epoch,
+so it is newer than every credential of the earlier states, `PROTOCOL.md`
+section 11.4), and sends the new events and credential to each contact in
+an EndpointUpdate (`PROTOCOL.md` section 8.8). The change is durable
+before the new keys answer, dial or are handed out (as S48 requires of
+transport keys). The new kit is printed and confirmed as at the inception
+(section 5.2). The old sheet holds rotation keys that the log has
+revealed: they sign no credential, but they can sign a second event at the
+state the rotation made, so the sheet is destroyed (T:
+`a_rotation_reveals_the_kit_and_never_makes_its_keys_authority_keys`).
 
 Contacts see a change of key state proven by pre-rotation. It needs no
 confirmation by the user and is shown as information: the fingerprint is
@@ -106,15 +114,15 @@ protocol limits how many rotations an identity has.
 
 ## 4. Revocation
 
-- **Of the identity.** Abandonment: a rotation, signed with the kit, that
-  commits to nothing. Contacts end the relationship. The terminal event
-  proves itself, so the device propagates it without signing anything
-  more (`PROTOCOL.md` section 16.4): it stores it first, sends it with its
-  last credential on every session and in the pages of a dial to each
-  contact, and answers fetches with it, until the user removes the
-  identity. A contact it never reaches is not told. A thief of the
-  current keys cannot abandon the identity past the head (section 7 gives
-  what it can do at the head).
+- **Of the identity.** Abandonment: an event signed with the kit's
+  rotation keys that states no authority keys and commits to nothing.
+  Contacts end the relationship. The terminal event proves itself, so the
+  device propagates it without signing anything more (`PROTOCOL.md`
+  section 16.4): it stores it first, sends it with its last credential on
+  every session and in the pages of a dial to each contact, and answers
+  fetches with it, until the user removes the identity. A contact it never
+  reaches is not told. A thief of authority keys cannot abandon the
+  identity.
 - **Of a transport credential.** As in the classical baseline: a newer
   credential retires the old key at each contact that promotes the
   successor (F4); a rotation of the key state withdraws every session
@@ -128,14 +136,15 @@ protocol limits how many rotations an identity has.
 
 ### 5.1 What it is
 
-The recovery kit is the next authority keys, written on paper or another
-medium the user keeps away from the device. It is made from 32 random
-bytes, the kit secret, from which both components of the next keys are
-derived (`PROTOCOL.md` section 19). It has two forms, which carry the same
-secret:
+The recovery kit is the rotation keys of the current key state, written on
+paper or another medium the user keeps away from the device. It is made
+from 32 random bytes, the kit secret, from which both components of the
+rotation keys are derived (`PROTOCOL.md` section 19). It has two forms,
+which carry the same secret:
 
 - **A QR code** of 109 bytes: version, identity, the sequence number and
-  digest of the event that committed to the kit's keys, the secret, and 4
+  digest of the event that committed to the kit's rotation keys, the
+  secret, and 4
   check bytes over the identity and the secret.
 - **A typed code** of 58 characters (base32 of the secret and the check
   bytes), printed in groups. Spaces, hyphens and lower case are accepted
@@ -149,21 +158,21 @@ the years between two rotations would lose the identity, and the kit's
 protection is where it is kept. Whoever holds the kit can take the
 identity over (section 7).
 
-### 5.2 Separation of the current and the next keys
+### 5.2 Separation of the authority keys and the rotation keys
 
 - At the inception, and after each rotation, the device makes a kit and
   shows it. The device holds the kit secret only until the user confirms
   the kit, by scanning it or typing it back; when the kit read back is
   the one the head committed to, the device erases its copy (T:
-  `the_device_erases_the_next_keys_once_the_kit_is_confirmed`). From then
-  on the device holds the current keys only.
-- A backup of the device holds the log and the current keys, never the
-  kit secret, confirmed or not.
+  `the_device_erases_the_rotation_keys_once_the_kit_is_confirmed`). From
+  then on the device holds the authority keys only, which sign no event.
+- A backup of the device holds the log and the current authority keys,
+  never the kit secret, confirmed or not.
 - The user may confirm later. Until then the identity is marked as having
-  no recovery set up, and the device holds the next keys: a theft of the
-  device in that time is a theft of the identity.
-- The user may decline the kit. The device then erases the next keys all
-  the same: the identity works with its current keys and can never
+  no recovery set up, and the device holds the rotation keys: a theft of
+  the device in that time is a theft of the identity.
+- The user may decline the kit. The device then erases the rotation keys
+  all the same: the identity works with its authority keys and can never
   rotate, be recovered or be abandoned (T:
   `without_a_kit_the_identity_cannot_rotate_recover_or_be_abandoned`).
   Keeping them on the device instead would undo the separation for every
@@ -197,11 +206,11 @@ settled at Stage 4; what it must convey:
 | What the adversary holds | What it can do | What the owner can do |
 | --- | --- | --- |
 | the transport keys | answer in the identity's name to contacts that dial it (as in the classical baseline) | issue a new credential (rotation of transport keys, F4) |
-| the current authority keys (the device, or a backup) | issue credentials, with keys of its own, until contacts see a rotation; the F4 rule keeps a new transport key pending at contacts that hold the active one, until their user confirms it; from state 1 on, sign a second event at the head, which contacts behind the head and new contacts with an older card may follow, and contacts at the head mark as a conflict | rotate with the kit; afterwards credentials of the superseded state are refused; contacts that followed the second history are in conflict once the rotation reaches them |
+| the current authority keys (the device, or a backup) | issue credentials, with keys of its own, until contacts see a rotation; the F4 rule keeps a new transport key pending at contacts that hold the active one, until their user confirms it; no key event | rotate with the kit; afterwards credentials of the superseded state are refused |
 | the device before the kit is confirmed | rotate first; contacts that see its rotation first follow it | nothing within the identity: duplicity at contacts that saw the owner's rotation first, and a new identity, verified out of band |
-| the kit | rotate first, with keys of its own; contacts that see its rotation first follow it | the same as the row above. If the owner rotates first, the stolen sheet holds the current keys of the new state: the row of the current authority keys applies until the owner rotates once more |
+| the kit | rotate first, with keys of its own; contacts that see its rotation first follow it; abandon the identity | the same as the row above. If the owner rotates first, the stolen sheet is a used kit: it signs no credential, but can sign a second event at the state the owner made, which contacts behind that state and new contacts with an older card may follow, and contacts past it mark as a conflict (R1 of ADR 0019) |
 | one cryptographic family (algorithmic) | nothing alone: every signature is composite | rotate to fresh keys at leisure |
-| both families | credentials under any head, and a second event at every published state from 1 on; not a rotation past the head, whose keys the commitment hides | rotate, which leaves the forged credentials behind at contacts that follow; contacts behind a forged state, or that took a forged history first, are lost or in conflict |
+| both families | credentials under any head, and a second event at every published state from 1 on, with the rotation keys the log revealed; not a rotation past the head, whose rotation keys the commitment hides | rotate, which leaves the forged credentials behind at contacts that follow; contacts behind a forged state, or that took a forged history first, are lost or in conflict |
 
 ### 6.2 Recovery after a theft or a loss
 
@@ -209,7 +218,7 @@ The owner, on a new device, needs the kit and the identity's log up to
 the state the kit names. The device checks that the kit is the one the
 head of that log committed to, rotates with it at once, issues a new
 credential, and sends both to its contacts; whatever a thief holds of
-the old current keys stops being the head's (T:
+the old authority keys stops being the head's (T:
 `a_stolen_device_is_recovered_from_the_kit_and_the_thief_is_left_behind`).
 
 The log comes from a backup (section 6.3). A backup older than the last
@@ -234,15 +243,15 @@ by mistake must not lead to a second event at a held sequence number
    every contact of the backup it can reach. The furthest log they give
    is what the device knows of its head: a lower bound, not a proof that
    no later event exists.
-4. It rotates (section 3.1) and issues a new credential under the new
-   head only under the conditions of `PROTOCOL.md` section 19.3: its log
+4. It rotates (section 3.1) and issues a new credential under the new head
+   only under the conditions of `PROTOCOL.md` section 19.3: its log
    verifies and extends the backup's; it asked every contact it could
    reach and holds the furthest head they gave; none showed a second
-   history; the head committed to the kit's keys (and the QR code names
-   that head); and the user confirms that the kit is the last one made.
-   A kit whose keys are those of an event it holds below the head is a
-   used kit and is refused; a kit that matches nothing makes it go on
-   asking.
+   history; the head committed to the kit's rotation keys (and the QR code
+   names that head); and the user confirms that the kit is the last one
+   made. A kit whose rotation keys an event it holds below the head
+   committed to is a used kit and is refused; a kit that matches nothing
+   makes it go on asking.
 
 What a contact shows, and to whom: the identity's own events, which the
 identity hands to every holder of its card, and that it still holds the
@@ -278,7 +287,7 @@ Limits:
 
 ### 6.3 Backups and rollback
 
-A backup holds the log and the current keys of its time, never the kit.
+A backup holds the log and the authority keys of its time, never the kit.
 Restored, the device may be behind the head:
 
 - **The device restored never signs blind.** After a restore it signs no
@@ -301,27 +310,27 @@ Restored, the device may be behind the head:
   with the current kit, under the conditions of `PROTOCOL.md` section
   19.3, and starts at epoch 1 under the new state (`PROTOCOL.md` section
   11.4, "Restoring a backup").
-- **Behind:** its current keys are superseded; it needs the current kit
+- **Behind:** its authority keys are superseded; it needs the current kit
   and the missing events, which its contacts give it (section 6.2), or a
   new identity.
 - **Contacts never roll back:** an older log changes nothing (T:
   `a_contact_follows_rotations_and_ignores_older_views`), and a credential
   of a superseded state opens no session (S36 extended).
-- **A stolen backup** gives its thief the current keys of its time: they
-  speak for the identity until the owner's next rotation, which the
-  owner then makes with the kit.
+- **A stolen backup** gives its thief the authority keys of its time:
+  they sign credentials for the identity, and no event, until the
+  owner's next rotation, which the owner then makes with the kit.
 
 ## 7. Limits
 
-- **A second history from published keys.** Rotations are signed by the
-  keys they introduce, so the authority keys of every state from 1 on,
-  the current ones included, can sign a second event at that state's
-  sequence number (`PROTOCOL.md` section 16.5). A thief of the device, of
-  an old backup or of a used kit sheet can do it at the state of its
-  time. Contacts past that state mark the conflict; contacts behind it,
-  and new contacts with an older card, may follow it. The alternative,
-  rotations signed also by the previous state's keys, is for the owner
-  (`PROTOCOL.md` section 21, P15).
+- **A second history from a used kit sheet.** Every event after the
+  inception reveals the rotation keys that sign it, and those keys could
+  sign another event at the same sequence number (`PROTOCOL.md` section
+  16.5). A thief of the device or of a backup holds no rotation keys and
+  signs no event; a thief of a used kit sheet can sign a second event at
+  the state the owner made with it. Contacts past that state mark the
+  conflict; contacts behind it, and new contacts with an older card, may
+  follow it. The owner accepted it (ADR 0019, R1): destroying the used
+  sheet is what prevents it.
 - **A stolen kit is a takeover.** Whoever reads the kit can rotate the
   identity to keys of its own; contacts that see its rotation first follow
   it, those that see both mark duplicity. The owner can only race it, or
@@ -331,15 +340,15 @@ Restored, the device may be behind the head:
   two histories, and neither learns of the other unless they compare;
   Monolith's contacts do not gossip. Duplicity is detected where both
   histories reach one contact.
-- **When every credential is compromised** (the current keys and the kit,
-  or both families), the owner cannot be told apart from the adversary
-  inside the protocol. Only another anchor helps: the user comparing
-  fingerprints and talking out of band, and a new identity. KERI and TUF
-  state the same limit; no source found claims to avoid it without
+- **When every credential is compromised** (the authority keys and the
+  kit, or both families), the owner cannot be told apart from the
+  adversary inside the protocol. Only another anchor helps: the user
+  comparing fingerprints and talking out of band, and a new identity. KERI
+  and TUF state the same limit; no source found claims to avoid it without
   witnesses or a threshold of independent keys.
 - **The log has no bound** (PQ-13), and is verified one event at a time
   from a state of fixed size. A long log costs time and bytes at a first
-  contact (5462 bytes and one composite verification an event) and
+  contact (7446 bytes and one composite verification an event) and
   nothing after; pages and connections bound the work of each step
   (`PROTOCOL.md` section 17.4). There are no checkpoints: a contact never
   takes a state it has not verified from the inception.
