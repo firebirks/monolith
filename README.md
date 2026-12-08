@@ -46,7 +46,7 @@ high-stakes or production use yet.
 Monolith's first public release will use Monolith Protocol v1, a hybrid
 protocol whose confidentiality and authenticity hold if either the
 classical (X25519, Ed25519) or the post-quantum (ML-KEM, ML-DSA) family
-of primitives holds (ADRs 0016 to 0018). `docs/PROTOCOL.md`,
+of primitives holds (ADRs 0016 to 0019). `docs/PROTOCOL.md`,
 `docs/CRYPTOGRAPHY.md`, `docs/THREAT_MODEL.md`,
 `docs/SECURITY_INVARIANTS.md` and `docs/RESOURCE_LIMITS.md` specify it;
 the code does not implement it yet (`docs/IMPLEMENTATION_PLAN.md`). The

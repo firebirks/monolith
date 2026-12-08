@@ -1,7 +1,10 @@
 # Monolith Protocol v1: implementation plan (hybrid design)
 
 Status: Stage 0 closed on 2026-12-05 (`DESIGN_QUESTIONS.md` section
-17.4, ADR 0017); no later stage is started. Each stage starts only on the
+17.4, ADR 0017). Stage 1 accepted on 2026-12-07: the specification of
+Monolith Protocol v1 is frozen (ADRs 0018 and 0019,
+`DESIGN_QUESTIONS.md` section 17.8), and the owner authorized Stage 2
+the same day. Stage 3 is not authorized. Each stage starts only on the
 owner's brief, as every phase of the product has (release convergence
 rules: finite gates, no open-ended verification). It replaces the
 migration plan written earlier the same day for a "version 2" beside
@@ -64,7 +67,8 @@ green. The tag stays on c9071fc as it is.
 2. **The invariants keep their numbers.** S1 to S72 of
    `SECURITY_INVARIANTS.md` keep their numbers and their tests; the ones
    Monolith Protocol v1 extends get new tests besides; the invariants the
-   design added, H1 to H9, are S73 to S81 (ADR 0018).
+   design added, H1 to H9, are S73 to S81 (ADR 0018), and the separation
+   of authority keys and rotation keys is S82 (ADR 0019).
 3. **The scenarios of the private Tor network test** of the baseline
    (first contact, request and acceptance, messages, transfers, rotation,
    restart) run on the hybrid candidate with the same expected outcomes.
@@ -124,7 +128,7 @@ protocol numberings are independent.
 | 0 Decisions | close the questions of `DESIGN_QUESTIONS.md` section 17 that block the specification | owner | closed on 2026-12-05: PQ-4, PQ-6, PQ-9, PQ-13, PQ-15, PQ-16 and PQ-17 decided, PQ-14 run, PQ-2 settled without a reviewer (section 17.4, ADR 0017) |
 | 1 Specification | on an implementation branch made from `baseline-classical`: the two CI failures of the baseline fixed first (section 2); the documents of `docs/hybrid/` merged into `docs/PROTOCOL.md` and the documents of section 4, complete and normative (every message, every check in order, every limit); the items `PROTOCOL.md` section 12 leaves to this stage; the classical text leaves the tree and stays at the baseline commit; test vectors for the events, the credential, the card, the recovery kit, the log pages, the fetch and the handshake, the handshake ones written by `clatter` | Stage 0 | vectors exist for every structure; the ProVerif model matches the specification (rerun if the handshake changes); the open items of section 12 are specified; the owner accepts the specification |
 | 2 Cryptographic layer | `monolith-identity` and `monolith-session` rebuilt on the hybrid layer (ADR 0015); `snow`, the resolver and the advisory exception removed; Rust 1.87; the regression table of section 3 started | Stage 1; the owner's decision on PQ-10 and PQ-11 | the vectors pass; the engine matches recorded `clatter` and `snow` vectors in CI, written by a separate tool as the lab's `xcheck` writes them, so neither is a dependency of the product; fuzz targets for every new decoder run without findings for the agreed time; no `unsafe`; the lints of the workspace |
-| 3 Protocol and core | the fetch, the handshake, key confirmation, the initiator's log after message 4, the contact store with logs, progress and conflicts, F4 under key states, EndpointUpdate and LogRequest, the restore rule; vault records with the new seeds (vault format version 2); resource limits; the profile rule of PQ-17 | Stage 2 | every invariant of `SECURITY_INVARIANTS.md` that Monolith Protocol v1 extends or adds (S73 to S81 among them) has its mechanism and its tests; targeted mutation on the new authentication paths; the regression table has a row for every test of the baseline |
+| 3 Protocol and core | the fetch, the handshake, key confirmation, the initiator's log after message 4, the contact store with logs, progress and conflicts, F4 under key states, EndpointUpdate and LogRequest, the restore rule; vault records with the new seeds (vault format version 2); resource limits; the profile rule of PQ-17 | Stage 2 | every invariant of `SECURITY_INVARIANTS.md` that Monolith Protocol v1 extends or adds (S73 to S82 among them) has its mechanism and its tests; targeted mutation on the new authentication paths; the regression table has a row for every test of the baseline |
 | 4 Front ends | the card text and QR code; the fingerprint; the recovery kit (sheet, confirmation, refusal, rotation, recovery) and its wording; rotation, conflict, abandonment and restore in the desktop client and the CLI; the notice for a profile of a classical build | Stage 3 | the screens of `IDENTITY_LIFECYCLE.md` sections 5.3 and 8; QR codes of the card and the kit read by at least two phones from a screen and from paper at the sizes of the specification |
 | 5 Verification | the regression of section 3; the private Tor network test extended (first contact, reconnection, a log of more than 8 events, rotation, conflict, restore, recovery with the kit) | Stage 4 | the full test, fuzz and Tor network gates pass on the candidate; the regression table is complete |
 | 6 First public beta | the first public beta of Monolith, 0.2.0-beta.1, on Monolith Protocol v1; `RELEASE.md` and `BETA_TESTING.md` revised for it | Stage 5 | the release checklist of `RELEASE.md` |
@@ -164,27 +168,28 @@ processor reported as family 25 model 68; CPU times vary by up to two
 between runs on this shared machine, and ProVerif ran in WSL during the
 run of `bench-hybrid-windows.md`.
 
-Sizes (`bench-hybrid-windows.md`, the design after ADR 0017):
+Sizes (`bench-hybrid-windows.md`, the design after ADR 0019):
 
 | Item | Bytes |
 | --- | ---: |
 | card (with capability) | 145 (161); QR version 9 (10) at M |
 | recovery kit | 109 in its QR code (version 7 at M); 58 characters typed |
-| key event | 5462 |
+| key event | 7446 |
 | credential | 5079 |
-| log page, 1 event / 8 events | 5472 / 43706 |
-| connection, initiator's log of 1 event | 3184 + 3184 + 6872 + 1600 + 5488 = 20328 |
-| connection, initiator's log of 8 events | 3184 + 3184 + 6872 + 1600 + 43722 = 58562 |
-| the most one connection carries in pages (64 events) | 349648 |
-| fetch answer, page of 8 events and credential | 48817, and 4 bytes of length |
+| log page, 1 event / 8 events | 7456 / 59578 |
+| connection, initiator's log of 1 event | 3184 + 3184 + 6872 + 1600 + 7472 = 22312 |
+| connection, initiator's log of 8 events | 3184 + 3184 + 6872 + 1600 + 59594 = 74434 |
+| the most one connection carries in pages (64 events) | 476624 |
+| fetch answer, page of 8 events and credential | 64689, and 4 bytes of length |
 
 The lab sends each page as one frame of its length plus a tag, without
 the padding of `PROTOCOL.md` section 5. Padded, a frame of a page of 1
-event is 6160 bytes and one of 8 events 44048, so the two connections
-above are 21000 and 58888 bytes, and 64 events at most 352384 bytes of
+event is 8208 bytes and one of 8 events 60432, so the two connections
+above are 23048 and 75272 bytes, and 64 events at most 483456 bytes of
 frames (`RESOURCE_LIMITS.md` section 11.1).
 
-CPU (median):
+CPU (median; the run before ADR 0019, which adds no operation and 1984
+signed bytes an event: `bench-hybrid-windows.md`):
 
 | Operation | Time |
 | --- | ---: |
@@ -197,7 +202,7 @@ CPU (median):
 | responder: refuse an invalid fetch request | 0.003 ms |
 
 Memory: a responder state waiting for message 3 holds at most 15.3 KiB;
-following a log for one connection peaks at about 405 KiB.
+following a log for one connection peaks at about 534 KiB.
 
 Across the private Tor network the design was measured before ADR 0017
 (`tor-chutney-v2.csv`, 20 handshakes each, median; the same run gave the
@@ -209,15 +214,15 @@ classical baseline's XK 57 ms), and not again since:
 | reconnection: hybrid XK, keys cached, compact card | 9761 | 112 ms | 127 ms |
 | first contact: hybrid XXpsk0 with both bundles, no fetch | 38902 | 304 ms | 342 ms |
 
-What changed since: a reconnection carries 20328 bytes instead of 9761,
+What changed since: a reconnection carries 22312 bytes instead of 9761,
 because message 3 always carries the credential and the initiator's log
-follows on every connection (PQ-6); a first contact with logs of one
-event carries about 31 KB instead of 37 KB, because events and
-credentials are smaller with ML-DSA-65. In that run the round trip was
-about 50 ms and the bytes cost a few milliseconds per kilobyte; an
-earlier run of the same network showed no cost for up to 15 KB
-(`docs/POST_QUANTUM_RESEARCH.md` section 9.3). On the public network an
+follows on every connection (PQ-6); a first contact with logs of one event
+carries about 35 KB instead of 37 KB (a fetch answer of 12571 bytes and a
+connection of 22312, derived, not measured on that network). In that run
+the round trip was about 50 ms and the bytes cost a few milliseconds per
+kilobyte; an earlier run of the same network showed no cost for up to 15
+KB (`docs/POST_QUANTUM_RESEARCH.md` section 9.3). On the public network an
 onion service round trip had a median of about 430 ms in November 2026
-(OnionPerf, Reported): a reconnection then costs about one round trip
-more than the classical baseline, and a first contact two more. Stage 5
+(OnionPerf, Reported): a reconnection then costs about one round trip more
+than the classical baseline, and a first contact two more. Stage 5
 measures the design as built across the private network.

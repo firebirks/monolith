@@ -1,11 +1,12 @@
 # ADR 0018: The specification of Monolith Protocol v1 (Stage 1)
 
-Status: proposed, 2026-12-07. Stage 1 is accepted when the owner accepts
-the specification (`IMPLEMENTATION_PLAN.md` section 5); the choices below
-are part of what the owner accepts or sends back. The owner's review of
-2026-12-07 was favourable to the architecture and made the acceptance
-depend on the corrections of decisions 14 to 18; its decisions are
-decision 19.
+Status: accepted by the owner on 2026-12-07, with ADR 0019, which closed
+P15 and changed decision 18; Stage 1 is accepted and Stage 2 authorized
+(`IMPLEMENTATION_PLAN.md` section 5). The owner's review of 2026-12-07
+was favourable to the architecture and made the acceptance depend on the
+corrections of decisions 14 to 18; its decisions are decision 19. Where
+a decision below gives a size or a rule of the log that ADR 0019
+changed, ADR 0019 and `PROTOCOL.md` hold.
 Date: 2026-12-07.
 
 ## Context
@@ -83,15 +84,16 @@ and the two items the design left open.
    inception, in base32: 52 characters, 120 bits in its compact form. It
    does not change with a rotation.
 8. **The fetch on the wire.** An answer is a 4-byte length, then the salt
-   and the sealed page and credential (at most 48821 bytes); the length
-   is checked against the 8 possible sizes before anything is read. A
-   responder answers at most 8 requests on one stream and computes the
-   tag under each credential it accepts, in constant time. The fetch has
-   its own deadline, `FETCH_TIMEOUT`, from the start of the stream;
-   `HANDSHAKE_TIMEOUT` runs from the end of the last answer. A stream
-   that fetches holds a slot of `MAX_INBOUND_HANDSHAKES` like any stream
-   not yet authenticated; the design's "budget of unknown sessions" for
-   fetch answers counted authenticated peers and is not used.
+   and the sealed page and credential (at most 48821 bytes as first
+   specified, 64693 under ADR 0019); the length is checked against the 8
+   possible sizes before anything is read. A responder answers at most 8
+   requests on one stream and computes the tag under each credential it
+   accepts, in constant time. The fetch has its own deadline,
+   `FETCH_TIMEOUT`, from the start of the stream; `HANDSHAKE_TIMEOUT` runs
+   from the end of the last answer. A stream that fetches holds a slot of
+   `MAX_INBOUND_HANDSHAKES` like any stream not yet authenticated; the
+   design's "budget of unknown sessions" for fetch answers counted
+   authenticated peers and is not used.
 9. **Two counts of events, before admission and on the session**
    (corrected by the review; the first text had one count per
    connection). `MAX_EVENTS_PER_CONNECTION` covers the pages a side takes
@@ -206,7 +208,10 @@ corrections before Stage 2. Decisions 14 onwards are those corrections.
     Nothing is changed in the protocol: the alternative, rotations signed
     also by the previous state's keys, and its costs are put to the owner
     as P15. A used kit sheet is not used up: it holds the current keys of
-    the state it made.
+    the state it made. Superseded by ADR 0019: rotation keys are kept
+    apart from authority keys, the thief of authority keys signs no
+    event, and the second history that remains is that of a copy of a
+    used kit sheet (R1).
 19. **The owner's decisions of 2026-12-07.** PQ-10: a Noise engine
     dedicated to the one hybrid XK pattern, as ADR 0015 proposed. PQ-11:
     Rust 1.87, with dependencies that carry the fixes of
@@ -244,9 +249,8 @@ corrections before Stage 2. Decisions 14 onwards are those corrections.
   state of their time.
 - The crates still implement the classical baseline, and their comments
   cite the classical sections; Stages 2 and 3 replace both.
-- Still to be decided by the owner: the acceptance of the specification
-  with the corrections of decisions 14 to 20, which accepts Stage 1, and
-  P15, a second event at a published state (`PROTOCOL.md` section 21).
-  Stage 2 does not start before the acceptance. On 2026-12-07 the owner
-  accepted the corrections on the basis of the report and left the freeze
-  of the specification to P15, whose last revision is ADR 0019.
+- On 2026-12-07 the owner accepted the corrections on the basis of the
+  report, closed P15 with option C (ADR 0019), and accepted the
+  specification with both: Monolith Protocol v1 is frozen, Stage 1 is
+  accepted and Stage 2 is authorized. Stage 3 needs its own
+  authorization.

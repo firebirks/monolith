@@ -4009,3 +4009,33 @@ Open, for the owner:
 
 - P15: A, B or C (ADR 0019 recommends C), then the freeze of the
   specification.
+
+### 17.8 C adopted and the specification frozen (2026-12-07)
+
+The owner adopted C for good and accepted ADR 0019, with the inception
+signed by A_0 as the one exception to the rule that authority keys sign
+only credentials, the two checks of keys kept apart that the lab's
+review added, no proof of possession of new authority keys,
+`MAX_PAGE_EVENTS` 8 and `MAX_UPDATE_EVENTS` 7. The residual
+counterexamples R1 to R6 are accepted with their conditions and limits.
+P13 and P14 stay at Stage 3, with the costs of C. Monolith has never
+been released, so nothing of earlier experimental identities,
+credentials, kits or vaults is kept, converted or migrated.
+
+Done:
+
+- C is in `PROTOCOL.md` (sections 5.1, 8.8, 16, 17, 18, 19 and 21, where
+  P15 is closed), in `THREAT_MODEL.md`, `CRYPTOGRAPHY.md`,
+  `IDENTITY_LIFECYCLE.md`, `RESOURCE_LIMITS.md` and
+  `SECURITY_INVARIANTS.md`, with the new invariant S82, and in ADRs 0018
+  and 0019, both accepted.
+- The lab's log is C; A stays only for `tests/p15.rs`. The vectors were
+  made again, and the handshake vectors with them, since the identities
+  changed; the Noise pattern did not. The ProVerif model leaves out the
+  log and stays applicable, so it was not rerun.
+- The tag `baseline-classical` still names c9071fc.
+
+The specification of Monolith Protocol v1 is frozen. With it the owner
+accepted Stage 1 and authorized Stage 2 of `IMPLEMENTATION_PLAN.md`;
+Stage 3 needs its own authorization. The priority is the first public
+beta.

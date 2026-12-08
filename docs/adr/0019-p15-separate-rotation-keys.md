@@ -1,18 +1,19 @@
 # ADR 0019: P15, authority keys and rotation keys kept apart
 
-Status: proposed, 2026-12-07. The last revision of P15 (`PROTOCOL.md`
-section 21), for the owner's decision. The specification still describes
-A and changes only when the owner decides.
+Status: accepted by the owner on 2026-12-07, as written below and with
+the decisions of the section "The owner's decision". It closes P15
+(`PROTOCOL.md` section 21), and the specification, the security
+documents and the vectors describe C.
 Date: 2026-12-07.
 
 ## Context
 
-In Monolith Protocol v1 as specified (A), a rotation is signed only by
-the authority keys it introduces, which the recovery kit of the state
+In Monolith Protocol v1 as first specified (A), a rotation is signed only
+by the authority keys it introduces, which the recovery kit of the state
 before derives. Whoever holds the authority keys of a state made by a
 rotation can therefore sign a second event at that state (`PROTOCOL.md`
-section 16.5, Hi): the thief of a device at the head, of an old backup
-or of a used kit sheet at the state of its time, and anyone once both
+section 16.5, Hi): the thief of a device at the head, of an old backup or
+of a used kit sheet at the state of its time, and anyone once both
 signature families are broken. P15 put option B to the owner: rotations
 signed also by the authority keys of the state before.
 
@@ -24,20 +25,21 @@ mandatory signature by the previous operational keys. The lab was to
 check seven points, the exact costs, the frame limit of EndpointUpdate,
 and the wording on quantum collisions of SHA-256.
 
-The lab models C in `research/pq-lab/src/separated.rs`, beside the
-protocol's log, and runs it through the same page, follow and fetch code
-(the `LogEvent` trait of `src/hybrid.rs`). The tests are in
-`research/pq-lab/tests/p15.rs`; A runs beside C where a point compares
-them.
+While P15 was open the lab modelled C beside the protocol's log and ran
+it through the same page, follow and fetch code (the `LogEvent` trait of
+`research/pq-lab/src/hybrid.rs`). Since the decision the protocol's log
+in `src/hybrid.rs` is C, and `src/option_a.rs` keeps A for the
+comparison. The tests are in `research/pq-lab/tests/p15.rs`; A runs
+beside C where a point compares them.
 
-## Decision (proposed)
+## Decision
 
 1. **Two families of keys, never mixed.**
    - The authority keys A_i of key state i sign the credentials of that
      state, and A_0 also signs the inception. They come from the
      operating system's random source, never from a kit.
    - The rotation keys R_i are derived from recovery kit i exactly as
-     section 19.1 derives the next authority keys now. They sign one
+     section 19.1 derived the next authority keys of A. They sign one
      event: the one that takes the identity from state i to state
      i + 1, a rotation or an abandonment.
    - Event E_i states A_i and commits to R_i. E_{i+1} reveals R_i,
@@ -59,9 +61,9 @@ them.
    | 4041 | 32 | commitment to the rotation keys R_i (all zero: abandoned) |
    | 4073 | 3373 | composite signature, context `key-event`: by the authority keys in the inception, by the revealed rotation keys in every later event |
 
-   7446 bytes, 1984 more than now. The signed bytes are the label and
-   the suite, as now, and the first seven fields: 4095 bytes. The
-   digest, the identity and the commitment are computed as now.
+   7446 bytes, 1984 more than in A. The signed bytes are the label and
+   the suite, as in A, and the first seven fields: 4095 bytes. The
+   digest, the identity and the commitment are computed as in A.
    Decoding: the length is 7446 bytes, the kind is 0x00 or 0x01, and
    each key field is all zero or has a valid Ed25519 component (section
    10.1).
@@ -94,10 +96,10 @@ them.
    A_{i+2} equal to R_i for example, is not checked: keys from the random
    source and fresh kits avoid it, it harms only the controller that
    does it, and no check stops a kit holder in any case. One composite
-   verification an event, as now.
+   verification an event, as in A.
 
 4. **Rotation and abandonment** (section 16.4). The device checks the
-   kit against the head of its log, as now; makes a new kit and new
+   kit against the head of its log, as in A; makes a new kit and new
    authority keys from the random source; signs with the kit's rotation
    keys the event that reveals them, states the new authority keys and
    commits to the new kit's rotation keys; and signs the new credential
@@ -124,8 +126,8 @@ them.
      other page keeps up to 8 events, and every other limit of section
      17.4 is unchanged.
    - A fetch answer is 12571 to 64693 bytes with its length field
-     (section 18.2), 48821 at most now (`RESOURCE_LIMITS.md` section
-     14.1).
+     (section 18.2), against 48821 at most in A (`RESOURCE_LIMITS.md`
+     section 14.1).
    - The largest message other than a FileChunk becomes the LogPage of
      8 events, 59578 bytes (section 5.1). P = 1024 and T = 16 still
      qualify, and so would any P up to 4096; P = 8192 would need pages
@@ -152,9 +154,9 @@ them.
    above the largest message body for P = 1024 and T = 16 (64508): the
    owner's observation holds. Seven events are 57211 bytes, in a frame
    of 57360. The options:
-   - `MAX_UPDATE_EVENTS` of 7 for EndpointUpdate alone (proposed). A
+   - `MAX_UPDATE_EVENTS` of 7 for EndpointUpdate alone (decided). A
      receiver more than 7 events behind asks with LogRequest, in pages
-     of 8, as one more than 8 behind does now; rule 4 still asks at
+     of 8, as one more than 8 behind did in A; rule 4 still asks at
      p - 7. No other limit moves.
    - `MAX_PAGE_EVENTS` of 7 everywhere. 64 events then need 10 pages,
      so `MAX_FETCH_REQUESTS_PER_STREAM` and
@@ -165,7 +167,7 @@ them.
    A, at 48785 bytes, has room for 8 events; B has room for 6.
 
 9. **SHA-256 collisions against a quantum adversary**
-   (`CRYPTOGRAPHY.md` section 1, `THREAT_MODEL.md`). The text now keeps
+   (`CRYPTOGRAPHY.md` section 1, `THREAT_MODEL.md`). The text keeps
    two measures apart. By query complexity, the Brassard-Hoyer-Tapp
    algorithm finds a collision in about 2^85 quantum queries (Fact). By
    effective cost, time and hardware together, it needs about 2^85
@@ -318,24 +320,53 @@ Recommendation: C, with `MAX_UPDATE_EVENTS` of 7. R1, R2 and R6 stay,
 documented: under the constraints they are the price of a kit that
 recovers alone, without witnesses or gossip.
 
-## If the owner adopts C
+## The owner's decision
 
-The specification changes in `PROTOCOL.md` sections 5.1, 8.8, 16.1 to
-16.5, 17.1, 17.2, 18.2, 18.4, 19 (the kit's keys become rotation keys)
-and 21; the Hi column of `THREAT_MODEL.md` section 8;
-`IDENTITY_LIFECYCLE.md` on rotation and the kit; the sizes in
-`RESOURCE_LIMITS.md`, `SECURITY_INVARIANTS.md` and `CRYPTOGRAPHY.md`;
-and new invariants: authority keys come from the random source, rotation
-keys only from a kit, and a rotation key signs one event. New vectors
-for the inception, a rotation, an abandonment and a page (section 20),
-and the lab's own log moves to C. Stage 2 does not start before the
-acceptance of the specification.
+On 2026-12-07 the owner adopted C for good and decided:
+
+- ADR 0019 is accepted.
+- The inception, signed by A_0, is the one exception to the rule that
+  authority keys sign only credentials.
+- The two checks added in the lab's review of C are kept: an event
+  never commits to its own authority keys, the inception's included, nor
+  to the rotation keys it reveals, so a kit is used once (point 3).
+- No proof of possession of new authority keys is added (point 7).
+- `MAX_PAGE_EVENTS` is 8 and `MAX_UPDATE_EVENTS` is 7 (point 8).
+- The residual counterexamples R1 to R6 are accepted, with their
+  conditions and limits as written above.
+- P13 and P14 stay at Stage 3, with the costs of C (the table above).
+- Monolith has never been released: there is no requirement of
+  compatibility, migration, conversion or preservation of the
+  identities, credentials, kits or vaults of earlier experimental
+  implementations.
+
+## What adopting C changed
+
+The specification in `PROTOCOL.md` sections 5.1, 8.8, 16.1 to 16.5,
+17.1, 17.2, 17.4, 18.2, 18.4, 18.5, 19 (the kit's keys are rotation
+keys) and 21, where P15 is closed; the Hi column and adversaries Q and W
+of `THREAT_MODEL.md`; `IDENTITY_LIFECYCLE.md` on rotation and the kit;
+the sizes in `RESOURCE_LIMITS.md`, `SECURITY_INVARIANTS.md` and
+`CRYPTOGRAPHY.md`; and invariant S82: authority keys come from the
+random source, rotation keys only from a kit, a rotation key signs one
+event, and every verifier keeps the two apart. The vectors of
+`docs/vectors/protocol-v1.txt` were made again for C (the inception, a
+rotation signed by kit 0 with new authority keys, an abandonment signed
+by kit 1, the credentials, the pages and the fetch). The identities
+changed with them, so `docs/vectors/handshake-v1.txt` was made again
+from the same Noise pattern: only the prologue, which holds the
+responder's identity, and what follows from it differ. The owner then
+accepted the specification as the end of Stage 1 and authorized Stage
+2 of `IMPLEMENTATION_PLAN.md`.
 
 ## Consequences
 
-- P15 stays open (`PROTOCOL.md` section 21) until the owner chooses A, B
-  or C; the specification describes A until then.
-- The lab holds C as a model beside A (`separated.rs`); nothing in the
-  crates changes.
-- The wording on SHA-256 collisions is corrected now, whatever the
-  choice (point 9).
+- P15 is closed (`PROTOCOL.md` section 21). Monolith Protocol v1 is
+  frozen; a change needs an ADR and the owner's decision.
+- The lab's log is C (`research/pq-lab/src/hybrid.rs`); A stays in
+  `src/option_a.rs` only so that `tests/p15.rs` can show what C changes.
+  Nothing in the crates changes before Stage 3.
+- The wording on SHA-256 collisions is corrected (point 9).
+- P13 and P14 are decided at Stage 3 from the costs of C: about 50 s
+  for 64 events at the floor, 37 events within 30 s, and about 16 % more
+  bytes held an event than A.
