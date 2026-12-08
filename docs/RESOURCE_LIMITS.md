@@ -44,7 +44,7 @@ compile otherwise (`DESIGN_QUESTIONS.md` P7-5).
 | `HANDSHAKE_MSG3_LEN` | 6872 | fixed: the initiator's two transport keys, its card and its credential, each encrypted, each with a tag |
 | `HANDSHAKE_MSG4_LEN` | 1600 | fixed: KEM ciphertext to the initiator's ML-KEM key, encrypted (1584), tag (16) |
 | `FETCH_REQUEST_LEN` | 56 | fixed: nonce (16), `from` (8), tag (32); section 14.1 |
-| fetch answer | 10587 to 48821 | a length field of 4 bytes, then 5121 + 5462 x n for a page of n events, n from 1 to 8; section 14.1 |
+| fetch answer | 12571 to 64693 | a length field of 4 bytes, then 5121 + 7446 x n for a page of n events, n from 1 to 8; section 14.1 |
 | `FRAME_LENGTH_PREFIX_LEN` | 2 | big-endian |
 | `FRAME_PADDING_BLOCK_LEN` | 1024 | plaintext is a multiple of this; provisional value, see ADR 0003 |
 | `MIN_FRAME_CIPHERTEXT_LEN` | 1040 | one block plus tag |
@@ -58,7 +58,7 @@ preamble (ADR 0002). A peer that has not completed the handshake can make
 Monolith read, as responder, at most 8 fetch requests of 56 bytes, 3184
 bytes of message 1 and, only after a message 1 that Noise accepted, 6872
 bytes of message 3. As initiator it reads at most 8 fetch answers (each
-at most 48821 bytes, its length field compared with 5121 + 5462 x n,
+at most 64693 bytes, its length field compared with 5121 + 7446 x n,
 n from 1 to 8, before the rest is read), then 3184 bytes of message 2 and,
 after message 3, 1600 bytes of message 4. Each handshake message is read
 into an array of exactly its size. After message 4 the responder reads
@@ -92,11 +92,11 @@ frame size only after the session is confirmed as a contact session.
 | `MAX_ACTIVE_ENDPOINTS` | 1 | - | Endpoints in one credential. The credential has exactly one typed endpoint (type 3, length 32), so the bound is the layout; the row stays so that a later endpoint type, which needs a new layout, has a number to change. |
 | `MAX_CONTACT_CARD_LEN` | 161 | 8192 | Fixed layout: 145 bytes without an invitation capability, 161 with one. The card is the unsigned anchor. |
 | credential | 5079 | - | One encoding: identity, key state, epoch, X25519 key (32), ML-KEM-1024 key (1568), endpoint and a composite signature (3373). |
-| key event | 5462 | - | One encoding: authority keys (a composite public key of 1984), commitment to the next keys, composite signature (3373). |
-| log page | 5472 to 43706 | - | 10 + 5462 x n bytes for n events, n from 1 to 8 (section 14.1). |
-| LogRequest, LogPage | 8, 5472 to 43706 | - | Body sizes of messages 0x0032 and 0x0033. |
+| key event | 7446 | - | One encoding: authority keys (a composite public key of 1984), the rotation keys it reveals (1984, zero in the inception), commitment to the next rotation keys, composite signature (3373). |
+| log page | 7456 to 59578 | - | 10 + 7446 x n bytes for n events, n from 1 to 8 (section 14.1). |
+| LogRequest, LogPage | 8, 7456 to 59578 | - | Body sizes of messages 0x0032 and 0x0033. A LogPage of 8 events is the largest message other than a FileChunk, so it sets the lower bound on the largest frame (`PROTOCOL.md` section 5.1): 60432 bytes with padding. |
 | ContactRequest | 150 to 806 | - | Body: the card (145), the capability flag and the capability (16) if present, a display name (at most 128 bytes) and an introduction (at most 512 bytes), each with a 2-byte length. |
-| endpoint update | 10551 to 48785 | 4096 | EndpointUpdate carries a credential (5079) and a page (5472 to 43706). The largest message other than a FileChunk, so it sets the lower bound on the largest frame (`PROTOCOL.md` section 5.1): 49168 bytes with padding. |
+| endpoint update | 12535 to 57211 | 4096 | EndpointUpdate carries a credential (5079) and a page of at most `MAX_UPDATE_EVENTS`, 7, events (7456 to 52132): 57360 bytes with padding. A page of 8 would not fit the largest message body with the credential (section 14.1). |
 | `MAX_FILE_CHUNK_LEN` | 64490 | 65536 | A 64 KiB chunk cannot fit in a frame that is itself capped at 64 KiB. This is the largest chunk that fills a maximum frame. |
 | handshake message | 3184 / 3184 / 6872 / 1600 | 8192 | Fixed sizes. |
 | `MAX_CONTACT_CARD_TEXT_LEN` | 512 bytes | - | Input bound for the textual card parser. The longest valid card text is 268 characters (242 without a capability), so the bound leaves room for whitespace mixed into the text: spaces, tabs and line breaks are removed before decoding. The value is not changed from the classical baseline. |
@@ -171,7 +171,7 @@ stays a constant of the protocol.
 | Constant | Value | Purpose |
 | --- | --- | --- |
 | `CONNECT_TIMEOUT` | 120 s | Outbound stream through Tor. Onion connections need a descriptor fetch, an introduction and a rendezvous. |
-| `HANDSHAKE_TIMEOUT` | 30 s, under review | From the end of the fetch (from stream open when there is none) to the end of the initiator's pages: four messages, then, on the responder, the pages the initiator sends after message 4 (`PROTOCOL.md` section 4.5). This is the slowloris bound for unauthenticated streams: a handshake message or page that arrives later is refused, and a peer that sends a valid first message and then nothing holds its pending handshake for this long. The 30 s was chosen for three messages of 331 bytes; whether it holds for eight pages of 43706 bytes over Tor is an open point, section 14.2. |
+| `HANDSHAKE_TIMEOUT` | 30 s, under review | From the end of the fetch (from stream open when there is none) to the end of the initiator's pages: four messages, then, on the responder, the pages the initiator sends after message 4 (`PROTOCOL.md` section 4.5). This is the slowloris bound for unauthenticated streams: a handshake message or page that arrives later is refused, and a peer that sends a valid first message and then nothing holds its pending handshake for this long. The 30 s was chosen for three messages of 331 bytes; whether it holds for eight pages of 59578 bytes over Tor is an open point, section 14.2. |
 | `FETCH_TIMEOUT` | 30 s, provisional | From stream open to the end of the fetch exchange: at most 8 requests and answers (`PROTOCOL.md` section 18.5). The handshake that follows has its own `HANDSHAKE_TIMEOUT`. The reasoning and what bounds the value are in section 14.2; set at Stage 3 after it is measured. |
 | `UNKNOWN_SESSION_TIMEOUT` | 20 s | Longest time in `AuthenticatedUnknown`, measured from authentication. Then the session is closed with Close. |
 | `UNKNOWN_FIRST_MESSAGE_TIMEOUT` | 10 s | A peer that is not a contact for the session must send its first message within this time, measured from authentication. Then the session is closed with Close. |
@@ -367,9 +367,9 @@ What section 11 becomes with 8 identities: contact sessions are bounded by
 the process ceiling, 512 sessions or about 64 MiB of buffers; handshakes
 by 32; strangers by 4 per identity with as many evicted ones still
 draining, 64 links in all; pending requests by 256 in all, each holding
-the log of its sender, so up to about 86 MiB in all (section 14.3); each
-identity has its control connection and listener. The contact lists are per
-identity, so 8 identities may hold 8000 contacts, and the duplicate
+the log of its sender, so up to about 117 MiB in all (section 14.3); each
+identity has its control connection and listener. The contact lists are
+per identity, so 8 identities may hold 8000 contacts, and the duplicate
 windows of section 11, which the session manager will keep per contact,
 could then reach about 125 MiB. A process-wide ceiling on contacts, or on
 the windows, is not set yet; it comes with the session manager
@@ -592,22 +592,22 @@ Memory that a peer can influence, with every budget full:
 | Item | Bound |
 | --- | --- |
 | Contact sessions: 256 x (read buffer + write buffer, one frame each) | about 32 MiB |
-| Streams in the handshake: 16 x the largest of a fetch answer (48821 bytes), a pending handshake (`PENDING_HANDSHAKE_BYTES`, at most 15.3 KiB in the lab) and the initiator's log being read (64 events, 405 KiB peak in the lab) | about 6.3 MiB |
+| Streams in the handshake: 16 x the largest of a fetch answer (64693 bytes), a pending handshake (`PENDING_HANDSHAKE_BYTES`, at most 15.3 KiB in the lab) and the initiator's log being read (64 events, 534 KiB peak in the lab) | about 8.3 MiB |
 | Unconfirmed sessions: one frame of one block each, plus about 2 KiB of session state | under 1 MiB |
-| The verified log of each unconfirmed stranger, in memory with its session: 4 held and 4 evicted still draining, 351616 bytes each (section 14.3) | about 2.7 MiB |
+| The verified log of each unconfirmed stranger, in memory with its session: 4 held and 4 evicted still draining, 478592 bytes each (section 14.3) | about 3.7 MiB |
 | Message store: the state in memory, and at a write a copy of it, its encoding and the sealed file (measured, P7-20) | 16 to 46 MiB between writes, more for many short messages; 64 to 100 MiB at a write |
 | UI event queue: 256 events, none of them with message text | under 0.1 MiB |
 | Active transfers: 4 x (one chunk + hash state) | about 0.3 MiB |
 | Pending file offers | under 0.1 MiB |
-| Pending requests: 32 x the verified log of the sender, 351616 bytes each (section 14.3) | about 10.7 MiB |
+| Pending requests: 32 x the verified log of the sender, 478592 bytes each (section 14.3) | about 14.6 MiB |
 | Contacts with profiles, block and declined lists | about 2 MiB |
-| Total | about 156 MiB |
+| Total | about 163 MiB |
 
 The total does not include what an ephemeral installation stages in memory,
 up to `MAX_EPHEMERAL_STAGED_BYTES`, 256 MiB (section 13.1). It is the
 total of the classical baseline, 136 MiB, with the three rows that hold
 logs added and the row of pending handshakes replaced; it is for one
-local identity. The queues of 8 identities hold logs up to about 86 MiB
+local identity. The queues of 8 identities hold logs up to about 117 MiB
 (section 5.1). The figures of the lab are upper bounds for a responder,
 which Stage 3 measures again.
 
@@ -674,7 +674,7 @@ What a responder does for one inbound stream, by how far the peer gets:
 | --- | --- | --- | --- |
 | nothing, or fewer than 56 bytes | none | none | none; closed at the timeout of section 14.2 |
 | 56 bytes that are not a fetch request | the request's tag computed under each credential accepted for fetching, two at most | 0.003 ms | none; the 56 bytes are taken as the start of message 1 |
-| a valid fetch request | the tag, then the page and the credential sealed | 0.011 ms for a page of 1 event; for a page of 8 events to be measured at Stage 3 | the answer, 10587 to 48821 bytes |
+| a valid fetch request | the tag, then the page and the credential sealed | 0.011 ms for a page of 1 event; for a page of 8 events to be measured at Stage 3 | the answer, 12571 to 64693 bytes |
 | a message 1 of 3184 bytes that Noise rejects | one ML-KEM decapsulation and one X25519 operation | 0.11 ms (a random message 1) | none |
 | a valid message 1 | in all one decapsulation, one encapsulation, two X25519 operations and the generation of an ephemeral pair | 0.30 ms, with the writing of message 2 | message 2, 3184 bytes; a pending handshake until message 3 or `HANDSHAKE_TIMEOUT` |
 | a valid message 3 | one more X25519 operation, one more encapsulation and the checks of `PROTOCOL.md` section 4.4 | to be measured at Stage 3 | message 4, 1600 bytes |
@@ -696,12 +696,12 @@ Memory and bytes:
 | Item | Value |
 | --- | --- |
 | Bytes on the wire for the four handshake messages | 3184 + 3184 + 6872 + 1600 = 14840 |
-| The initiator's pages after them | 5488 bytes for a log of 1 event and 43722 for a page of 8 events, as the lab counts them: the page and the 16-byte tag, without padding. With the padding of section 1 a frame is 6160 and 44048 bytes. |
-| A whole connection, initiator's log of 1 event | 20328 bytes in the lab, 21000 with padding |
-| A whole connection, initiator's log of 64 events | at most about 367 KB: 14840 + 8 x 44048 = 367224 bytes of frames, derived |
+| The initiator's pages after them | 7472 bytes for a log of 1 event and 59594 for a page of 8 events, as the lab counts them: the page and the 16-byte tag, without padding. With the padding of section 1 a frame is 8208 and 60432 bytes. |
+| A whole connection, initiator's log of 1 event | 22312 bytes in the lab, 23048 with padding |
+| A whole connection, initiator's log of 64 events | at most about 498 KB: 14840 + 8 x 60432 = 498296 bytes of frames, derived |
 | State of one pending inbound handshake | 15.3 KiB on the heap in the lab, with each state holding its own copy of the responder's keys, so an upper bound; the product shares them. `PENDING_HANDSHAKE_BYTES` is set at Stage 3. |
-| A log followed or read for one connection, 64 events taken | 405 KiB peak on the heap above what was held before (lab, the initiator side) |
-| What a contact holds of an identity | the state, 2088 bytes, and 5494 bytes for each event: the event and its digest |
+| A log followed or read for one connection, 64 events taken | 534 KiB peak on the heap above what was held before (lab, the initiator side) |
+| What a contact holds of an identity | the state, 2088 bytes, and 7478 bytes for each event: the event and its digest |
 | State of one session, without frame buffers | about 2 KiB in the classical baseline; to be measured at Stage 3 |
 
 Consequences:
@@ -712,7 +712,7 @@ Consequences:
   processor time a minute; no inbound rate is enforced (section 6), so the
   bound is how fast Tor brings streams, 16 at a time at most.
 - A caller with the card can have the responder seal up to 8 answers of
-  at most 48821 bytes each for requests of 56 bytes, inside Tor, and can
+  at most 64693 bytes each for requests of 56 bytes, inside Tor, and can
   make it do the first half of a handshake, about 0.3 ms, and hold a
   pending handshake until `HANDSHAKE_TIMEOUT`. `MAX_INBOUND_HANDSHAKES`
   bounds the second at 16 x `PENDING_HANDSHAKE_BYTES`.
@@ -720,7 +720,7 @@ Consequences:
   checks before the pages, can make the responder verify up to 64 events
   and one credential, about 22 ms by the figures above, against 0.3 ms
   for the classical baseline. It makes its log once and sends the same
-  log on every connection, so repeating costs it the 351 KB of the pages
+  log on every connection, so repeating costs it the 477 KB of the pages
   and no signature. The responder verifies every event whether it holds
   it or not (`PROTOCOL.md` section 4.7), so this work does not depend on
   what the responder holds. It is bounded by the 16 handshake slots, by
@@ -1087,14 +1087,15 @@ checked.
 
 | Constant | Value | What it bounds | Why |
 | --- | --- | --- | --- |
-| `MAX_PAGE_EVENTS` | 8 | Events in one page: 43706 bytes at most (10 + 5462 x 8). | The most one page makes a side verify is 8 composite signatures, 2.8 ms in the lab. |
-| `MAX_EVENTS_PER_CONNECTION` | 64 | Events one side takes from one connection before its session is confirmed (fetch answers, the pages after message 4, the pages for a device behind its log), repeated events included: 8 pages, 349648 bytes of pages, about 350 KB. | A side that starts from nothing and asks again with one event of overlap takes 57 new events (8 + 7 x 7). It bounds the work to about 20 ms (19.6 ms in the lab for 64 taken and 57 verified) and the memory to about 405 KiB. Beyond it a fetching initiator ends the stream, a responder reads at most 8 pages after message 4, and a restoring initiator connects again. |
+| `MAX_PAGE_EVENTS` | 8 | Events in one page: 59578 bytes at most (10 + 7446 x 8). | The most one page makes a side verify is 8 composite signatures, 2.8 ms in the lab. Confirmed by the owner on 2026-12-07 (ADR 0019). |
+| `MAX_UPDATE_EVENTS` | 7 | Events in the page of an EndpointUpdate: 52132 bytes at most, 57211 with the credential. | The credential (5079) and a page of 8 events (59578) would be 64657 bytes, more than `MAX_MESSAGE_BODY_LEN` (64508). A sender with more events sends the last 7; a receiver further behind asks for the rest with LogRequest (`PROTOCOL.md` section 8.8). Set by the owner on 2026-12-07 (ADR 0019). |
+| `MAX_EVENTS_PER_CONNECTION` | 64 | Events one side takes from one connection before its session is confirmed (fetch answers, the pages after message 4, the pages for a device behind its log), repeated events included: 8 pages, 476624 bytes of pages, about 477 KB. | A side that starts from nothing and asks again with one event of overlap takes 57 new events (8 + 7 x 7). It bounds the work to about 20 ms (19.6 ms in the lab for 64 taken and 57 verified) and the memory to about 534 KiB. Beyond it a fetching initiator ends the stream, a responder reads at most 8 pages after message 4, and a restoring initiator connects again. |
 | `MAX_EVENTS_PER_SESSION` | 64 | Events one side takes on one confirmed session, from EndpointUpdate pages and LogPage answers, repeated events included, counted from 0 when the session is confirmed. | Kept apart from the count before confirmation: an initiator whose log has 64 events or more fills that count in every handshake, and must still be able to send an EndpointUpdate. It bounds the work of a session to 64 composite verifications of events, about 20 ms. Beyond it a side sends no more LogRequest, and ends the session with Close on an EndpointUpdate whose page would pass it. |
-| `MAX_FETCH_REQUESTS_PER_STREAM` | 8 | Fetch answers on one stream. The next 56 bytes are taken as the start of message 1 without a check. | The limit of a connection before admission, 64 events, in pages of 8. At most 8 x 48821 = 390568 bytes of answers a stream. |
+| `MAX_FETCH_REQUESTS_PER_STREAM` | 8 | Fetch answers on one stream. The next 56 bytes are taken as the start of message 1 without a check. | The limit of a connection before admission, 64 events, in pages of 8. At most 8 x 64693 = 517544 bytes of answers a stream. |
 | `MAX_LOG_REQUESTS_PER_SESSION` | 8 | LogRequest messages one side sends on one session, one outstanding at a time. A ninth is a violation. | `MAX_EVENTS_PER_SESSION` in pages of 8. The events of EndpointUpdate count against the same 64, so with an EndpointUpdate page the requests that can still be answered are fewer. |
 | pages after message 4 | 8 | Pages the initiator sends, and the responder reads, after message 4: at most 64 events. The count of the first page gives their number; every later page carries the same count. | The initiator's log is a function of its own log alone (`PROTOCOL.md` section 4.7). |
-| length of a log | none | Nothing bounds the number of events of a log. The sequence number is 64 bits, and one that would pass 2^64 - 1 is invalid. | A verifier checks one event at a time from a state of 2088 bytes (identity, sequence number and digest of the head, authority keys, commitment). What bounds the work is the page and the connection, not the life of the identity. |
-| fetch answer, amplification | 48821 bytes for 56 | Largest answer, its length field included, for one request, inside Tor, towards holders of the card only. | A page of 8 events (43706), the credential (5079), the salt (16), the tag (16) and the length field (4): 5121 + 5462 x 8 + 4 = 48821. |
+| length of a log | none | Nothing bounds the number of events of a log. The sequence number is 64 bits, and one that would pass 2^64 - 1 is invalid. | A verifier checks one event at a time from a state of 2088 bytes (identity, sequence number and digest of the head, authority keys, commitment to the rotation keys). What bounds the work is the page and the connection, not the life of the identity. |
+| fetch answer, amplification | 64693 bytes for 56 | Largest answer, its length field included, for one request, inside Tor, towards holders of the card only: a factor of 1155. | A page of 8 events (59578), the credential (5079), the salt (16), the tag (16) and the length field (4): 5121 + 7446 x 8 + 4 = 64693. |
 
 All of these are part of the wire protocol. The sizes of the recovery
 kit, the card and its text form (109 bytes and 58 characters; 145 and 161
@@ -1106,16 +1107,17 @@ bytes; 242 and 268 characters) are in section 2.
 values are open points, not decisions of this document.
 
 `FETCH_TIMEOUT`, 30 s, provisional. A fetch is at most 8 round trips and,
-at the limit, 390568 bytes of answers; a first contact with a log of one
-event is one round trip of 10587 bytes. On the private Tor network a
+at the limit, 517544 bytes of answers; a first contact with a log of one
+event is one round trip of 12571 bytes. On the private Tor network a
 first contact, fetch included, took a median of 306 ms and at most 392 ms
 to the end of the handshake (20 runs, 37334 bytes, the design before ADR
 0017, `research/pq-lab/results/tor-chutney-v2.csv`). The round trip of
 an onion service on the public network was reported at a median of about
 430 ms in November 2026 (`IMPLEMENTATION_PLAN.md` appendix, not measured
 here), so 8 round trips take about 3.4 s. At the throughput floor of file
-transfer, `MIN_TRANSFER_THROUGHPUT` of 10 KB/s (section 13.3), the 390568
-bytes of a full fetch would take 39 s: more than 30 s. A fetch that
+transfer, `MIN_TRANSFER_THROUGHPUT` of 10 KB/s (section 13.3), the 517544
+bytes of a full fetch would take 52 s: more than 30 s, which holds 4 full
+answers at the floor. A fetch that
 ends at the timeout is not lost, because an initiator keeps what it
 verified and goes on at the next connection (`PROTOCOL.md` section 18.4).
 The value is also the time a stream may hold a handshake slot before the
@@ -1129,9 +1131,9 @@ messages of 331 bytes. It now covers four messages, which are 14840 bytes,
 and on the responder the pages the initiator sends after message 4, which
 `PROTOCOL.md` section 4.5 counts inside it. What the repository has:
 
-- Bytes: a connection with the initiator's log of 1 event is 20328 bytes
-  in the lab and 21000 with padding; with 8 events, 58562 and about
-  58.9 KB; with 64 events, at most about 367 KB (section 11.1). A log
+- Bytes: a connection with the initiator's log of 1 event is 22312 bytes
+  in the lab and 23048 with padding; with 8 events, 74434 and about
+  75.3 KB; with 64 events, at most about 498 KB (section 11.1). A log
   has one event more than the identity has rotations, so an identity
   that never rotated sends one.
 - Time across the private Tor network, in the design before ADR 0017
@@ -1143,12 +1145,12 @@ and on the responder the pages the initiator sends after message 4, which
   above. Nothing was measured for a connection with 8 pages, or on the
   public network. `IMPLEMENTATION_PLAN.md` says that Stage 5 measures the
   design across the private network.
-- Arithmetic, not measurement: two round trips of 430 ms are 0.9 s. At
-  the 10 KB/s floor of section 13.3, 21 KB take 2 s, 58.9 KB take 5.9 s
-  and 367 KB take 37 s. So 30 s holds at the floor for logs of 8 events
-  or fewer, and not for a log of 64 events. The responder keeps nothing
-  of an initiator it has not authenticated (`PROTOCOL.md` section 4.7),
-  so such an initiator on a slow circuit fails at every attempt.
+- Arithmetic, not measurement: two round trips of 430 ms are 0.9 s. At the
+  10 KB/s floor of section 13.3, 23 KB take 2.3 s, 75.3 KB take 7.5 s and
+  498 KB take 50 s. So 30 s holds at the floor for logs of 37 events or
+  fewer, and not for a log of 64 events. The responder keeps nothing of an
+  initiator it has not authenticated (`PROTOCOL.md` section 4.7), so such
+  an initiator on a slow circuit fails at every attempt.
 
 The open points: whether 30 s stays, grows with the number of pages the
 count of the first page announces, or is replaced by a deadline that
@@ -1167,7 +1169,7 @@ Fetch answers. A stream that fetches holds one of the
 `MAX_INBOUND_HANDSHAKES` slots from its start, as every stream that is
 not yet authenticated does, and the fetch has no budget of its own
 (`PROTOCOL.md` section 18.5). The bounds are the 16 slots,
-`FETCH_TIMEOUT`, 8 answers a stream and 48821 bytes an answer: about 6.2
+`FETCH_TIMEOUT`, 8 answers a stream and 64693 bytes an answer: about 8.3
 MB for 16 streams at most. Fetching peers share the slots with every
 other stream that is not yet authenticated, as section 12 describes for
 a flood; they do not touch `MAX_UNKNOWN_SESSIONS` or
@@ -1191,14 +1193,14 @@ count ends with Close and the next one starts from 0.
 
 Memory held for a stranger's log. A responder that reads the pages of an
 initiator it holds nothing of keeps the verified log, at most 64 events
-of 5494 bytes with their digests, 351616 bytes, in memory with the session
+of 7478 bytes with their digests, 478592 bytes, in memory with the session
 and not in the stores (`PROTOCOL.md` section 4.7). It holds it as follows:
 
 | Where | Bytes each | Held |
 | --- | --- | --- |
-| while the pages are read, in a handshake slot | 405 KiB peak in the lab (the figure of a side following a log; the responder's own is to be measured at Stage 3) | up to `HANDSHAKE_TIMEOUT`; 16 slots, 6.3 MiB |
-| with an unconfirmed session of a stranger | 351616 | up to `UNKNOWN_FIRST_MESSAGE_TIMEOUT`, 10 s, then until a request is queued or dropped; 4 held and 4 evicted still draining, 2.7 MiB |
-| in a queued request | 351616 | until the user accepts, declines or blocks it; `MAX_PENDING_CONTACT_REQUESTS`, 32, so 10.7 MiB for one identity, 85.8 MiB for the 256 of 8 identities |
+| while the pages are read, in a handshake slot | 534 KiB peak in the lab (the figure of a side following a log; the responder's own is to be measured at Stage 3) | up to `HANDSHAKE_TIMEOUT`; 16 slots, 8.3 MiB |
+| with an unconfirmed session of a stranger | 478592 | up to `UNKNOWN_FIRST_MESSAGE_TIMEOUT`, 10 s, then until a request is queued or dropped; 4 held and 4 evicted still draining, 3.7 MiB |
+| in a queued request | 478592 | until the user accepts, declines or blocks it; `MAX_PENDING_CONTACT_REQUESTS`, 32, so 14.6 MiB for one identity, 116.8 MiB for the 256 of 8 identities |
 
 The queue is the only one of these that is not bounded in time. The
 bound is the count: 32 requests, 8 for one capability. Whether a queued
@@ -1217,7 +1219,7 @@ sized by a peer is allocated for it: the messages are fixed arrays.
 ### 14.4 Storage held for logs (open)
 
 A contact holds the state of the head (2088 bytes), each event it
-accepted with its digest (5494 bytes), a conflict mark and its progress
+accepted with its digest (7478 bytes), a conflict mark and its progress
 (`PROTOCOL.md` section 16.3), and up to three credentials of 5079 bytes
 (section 5). Nothing bounds the number of events by definition: a contact
 that rotates its identity adds events, and each connection adds at most
@@ -1225,9 +1227,10 @@ that rotates its identity adds events, and each connection adds at most
 0.44 ms an event in the lab, so the only bounds are the connections it
 makes and the rates of section 6.
 
-With one event and one credential a record is about 12.7 KB, so 1000
-contacts (`MAX_CONTACTS`) are about 12.7 MB, against `MAX_VAULT_FILE_LEN`
-of 16 MiB (section 9). A contact with a successor and a few events
+With one event and one credential a record is about 14.6 KB (14645
+bytes), so 1000 contacts (`MAX_CONTACTS`) are about 14.6 MB, 87 percent
+of `MAX_VAULT_FILE_LEN`, 16 MiB (section 9): 1145 such records fit, and
+758 with two events each. A contact with a successor and a few events
 exceeds the average by more. Whether the logs are kept in the vault, in
 a store of their own, or are pruned, and what bounds the events kept for
 one contact, belongs to the storage design of Stage 3 (vault format
@@ -1239,11 +1242,11 @@ here.
 ### 14.5 What the limits of logs do not prevent
 
 - A holder of a card and a log of its own can make a responder verify 64
-  events a connection (section 11.1) as often as it can send 351 KB
+  events a connection (section 11.1) as often as it can send 477 KB
   through Tor, and cannot be told from a contact before the credential
   verifies; a responder that holds nothing of it does the same work as
   one that holds all.
-- A card holder can fetch up to 8 answers of 48821 bytes a stream. A
+- A card holder can fetch up to 8 answers of 64693 bytes a stream. A
   card is a bearer anchor of the identity (`PROTOCOL.md` section 11.3):
   anyone who has it can do this, and Monolith does not hide it.
 - An initiator whose log is longer than 64 events is read in full and
