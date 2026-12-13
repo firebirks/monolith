@@ -99,6 +99,8 @@ and prehashed signing).
 Production dependencies of the library crates and of the `monolith`
 binary. Phase 3 added `tokio` and `hmac` for the Tor adapter; Phase 4 added
 `argon2`, `hkdf`, `rustix` and `unicode-normalization` for the vault.
+Stage 2 of Monolith Protocol v1 added `ml-kem` and `ml-dsa` (ADR 0015) and
+moved `sha3` to 0.12, the release those two build on.
 Phase 6 added the desktop client; its crates are listed under "Desktop
 client" below, and none of them is a dependency of the library crates of
 the core or of the `monolith` binary.
@@ -115,7 +117,9 @@ the core or of the `monolith` binary.
 | `chacha20poly1305` | 0.11.0, pinned exactly | Apache-2.0 OR MIT | 1.85 | the session cipher; XChaCha20-Poly1305 of the vault | `zeroize`; no default features |
 | `getrandom` | 0.3.4 | MIT OR Apache-2.0 | 1.63 | the random source of the operating system | none; no default features |
 | `zeroize` | 1.9.0 | Apache-2.0 OR MIT | 1.85 | erasing key bytes on their way into a key type, and invitation capabilities | none; no default features. The desktop crates add `alloc`. |
-| `sha3` | 0.11.0 | MIT OR Apache-2.0 | 1.85 | the checksum of an onion address | none; no default features |
+| `sha3` | 0.12.0 | MIT OR Apache-2.0 | 1.85 | the checksum of an onion address | none; no default features |
+| `ml-kem` | 0.3.7, pinned exactly | Apache-2.0 OR MIT | 1.87 | ML-KEM-1024 of the Protocol v1 handshake | `hazmat`, `zeroize`; no default features |
+| `ml-dsa` | 0.1.3, pinned exactly | Apache-2.0 OR MIT | 1.87 | ML-DSA-65, the post-quantum half of the Protocol v1 composite signature | `alloc`, `rand_core`, `zeroize`; no default features |
 | `tokio` | 1.53.3 | MIT | 1.71 | the runtime of the Tor adapter: sockets, timeouts, channels | `io-util`, `net`, `sync`, `time`; no default features. Tests add `rt` and `test-util`; the desktop adds `macros`. |
 | `hmac` | 0.13.0 | MIT OR Apache-2.0 | 1.85 | HMAC-SHA256 of SAFECOOKIE control authentication | none; no default features |
 | `argon2` | 0.6.0, pinned exactly | MIT OR Apache-2.0 | 1.85 | Argon2id, the key-encryption key of the vault from the passphrase | `alloc`, `zeroize`; no default features |
@@ -315,9 +319,54 @@ the core or of the `monolith` binary.
   address, SHA3-256 over `.onion checksum`, the key and the version, as
   the onion service specification defines it. `monolith-identity` builds
   and parses ServiceIDs with it; every ServiceID Tor returns is checked.
-- Advisories: none. Unsafe: one line, in the reader of the hash state.
-  The Keccak permutation is in `keccak`, whose unsafe code is the ARMv8
-  SHA3 instruction back end only; the portable permutation has none.
+- 0.12.0 since Stage 2 of Protocol v1: `ml-kem` and `ml-dsa` build on it,
+  and one version stays in the tree. The digest interface is the same.
+- Advisories: none. Unsafe: none; the sponge state is read through
+  `sponge-cursor`. The Keccak permutation is in `keccak`, whose unsafe
+  code is the ARMv8 SHA3 instruction back end only; the portable
+  permutation has none.
+
+`ml-kem`
+
+- Maintained by RustCrypto, in the generation of `sha2` 0.11
+  (`hybrid-array` 0.4, `sha3` 0.12). Added in Stage 2 of Protocol v1.
+- Used for ML-KEM-1024 in the hybrid handshake (`PROTOCOL.md` section 4):
+  key pairs from the 64-byte seed `d || z`, the modulus check of a received
+  encapsulation key (FIPS 203 section 7.2, `PROTOCOL.md` section 10.3),
+  encapsulation, and decapsulation with implicit rejection.
+- Version: 0.3.4 is the first release with the constant-time fixes of
+  RUSTSEC-2026-0385 (through `ctutils`); 0.3.8 needs Rust 1.89, above the
+  minimum. Pinned at 0.3.7.
+- Enabled: `zeroize` (decapsulation keys are wiped when dropped) and
+  `hazmat`, which only makes the documentation show
+  `encapsulate_deterministic`. That is FIPS 203 `Encaps_internal`: the
+  caller supplies the 32 random bytes `m`. Monolith takes them from
+  `getrandom`, so there is one encapsulation path for production and for
+  the test vectors, which supply fixed bytes. Not enabled: `alloc`,
+  `getrandom`, `pkcs8`, `pem`.
+- Review: no public audit is known.
+- Advisories: RUSTSEC-2026-0385 (variable-time code in `ctutils` below
+  0.4.4), fixed in the releases in use. Unsafe: none.
+
+`ml-dsa`
+
+- Maintained by RustCrypto, in the same generation. Added in Stage 2 of
+  Protocol v1.
+- Used for ML-DSA-65 inside the composite signature
+  `id-MLDSA65-Ed25519-SHA512` (`PROTOCOL.md` section 9): key pairs from a
+  32-byte seed, hedged signing with a context string, verification.
+- Version: 0.1.2 returns an error, instead of panicking, when signing
+  exhausts its rejection sampling loop, and carries the same constant-time
+  fixes. Pinned at 0.1.3.
+- Enabled: `zeroize`; `alloc`, so the expanded keys (tens of KiB) live on
+  the heap and not on the stack of the calling thread; `rand_core`, for
+  `sign_randomized`, the signing call that returns that error. Its random
+  input is 32 bytes from `getrandom`, handed over through a source that
+  yields exactly those bytes; the test vectors hand over 32 zero bytes,
+  which is the deterministic variant of FIPS 204. Not enabled:
+  `getrandom`, `pkcs8`.
+- Review: no public audit is known.
+- Advisories: none against 0.1.3. Unsafe: none.
 
 `argon2`
 
@@ -390,7 +439,7 @@ the core or of the `monolith` binary.
 | `hybrid-array` | 0.4.15 | MIT OR Apache-2.0 | `digest` | 37 |
 | `typenum` | 1.20.1 | MIT OR Apache-2.0 | `hybrid-array` | 0 |
 | `zeroize` | 1.9.0 | Apache-2.0 OR MIT | `ed25519-dalek` | 15 |
-| `keccak` | 0.2.2 | Apache-2.0 OR MIT | `sha3` | 11 |
+| `keccak` | 0.2.2 | Apache-2.0 OR MIT | `sha3`, `shake` | 11 |
 | `mio` | 1.2.3 | MIT | `tokio` | 176 |
 | `socket2` | 0.6.5 | MIT OR Apache-2.0 | `tokio` | 247 |
 | `bytes` | 1.12.1 | MIT | `tokio` | 151 |
@@ -403,9 +452,14 @@ the core or of the `monolith` binary.
 | `cipher` | 0.5.2 | MIT OR Apache-2.0 | `chacha20` | 0 |
 | `inout` | 0.2.2 | MIT OR Apache-2.0 | `aead`, `cipher` | 29 |
 | `universal-hash` | 0.6.1 | MIT OR Apache-2.0 | `poly1305` | 0 |
-| `ctutils` | 0.4.2 | Apache-2.0 OR MIT | `universal-hash` | 0 |
+| `ctutils` | 0.4.9 | Apache-2.0 OR MIT | `universal-hash`, `hybrid-array`, `ml-kem`, `ml-dsa` | 0 |
 | `cmov` | 0.5.4 | Apache-2.0 OR MIT | `ctutils` | 25 |
-| `rand_core` | 0.10.1 | MIT OR Apache-2.0 | `x25519-dalek` | 0 |
+| `rand_core` | 0.10.1 | MIT OR Apache-2.0 | `x25519-dalek`, `ml-dsa` | 0 |
+| `kem` | 0.3.0 | Apache-2.0 OR MIT | `ml-kem` | 0 |
+| `module-lattice` | 0.2.7 | Apache-2.0 OR MIT | `ml-kem`, `ml-dsa` | 0 |
+| `num-traits` | 0.2.19 | MIT OR Apache-2.0 | `module-lattice` | 1 |
+| `shake` | 0.1.0 | MIT OR Apache-2.0 | `ml-dsa`, `module-lattice` | 0 |
+| `sponge-cursor` | 0.1.0 | MIT OR Apache-2.0 | `sha3`, `shake` | 5 |
 | `libc` | 0.2.189 | MIT OR Apache-2.0 | `getrandom`, `mio`, `socket2`, on Linux | bindings |
 | `blake2` | 0.11.0 | MIT OR Apache-2.0 | `argon2` | 1 |
 | `base64ct` | 1.8.3 | Apache-2.0 OR MIT | `argon2` | 5 |
@@ -435,8 +489,17 @@ particular processors, which are selected at run time through
 place. `cmov` is the conditional move behind the constant-time comparison
 of authentication tags.
 
-`rand_core` is a crate of traits. It contains no generator, and Monolith
-uses none of it.
+`rand_core` is a crate of traits. It contains no generator. Monolith
+implements its fallible source trait once, for the 32 bytes handed to
+ML-DSA signing.
+
+`kem` holds the encapsulation traits of `ml-kem`. `module-lattice` is the
+polynomial and module arithmetic shared by `ml-kem` and `ml-dsa`; its
+dependency `num-traits` has one unsafe line, an unchecked float to integer
+cast; the lattice code works on integers only. `shake` is SHAKE128 and
+SHAKE256. `sponge-cursor` reads and writes the bytes of a Keccak state:
+two of its unsafe lines are unreachable hints and three view the state as
+bytes.
 
 `blake2` is the hash inside Argon2; RUSTSEC-2019-0019 (HMAC-BLAKE2 with
 long keys) was fixed in 0.8.1 and does not apply to 0.11.0. `base64ct` is the constant-time Base64
