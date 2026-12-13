@@ -23,6 +23,9 @@
 //! - [`session`]: session states, the standing of a peer, contact
 //!   confirmation.
 //! - [`duplicate`]: the duplicate-session rule.
+//! - [`v1`]: the credential, card and log page of Monolith Protocol v1,
+//!   which replace the classical card and credential when the product
+//!   switches over.
 //!
 //! What is not here: the handshake and frame encryption. They are in the
 //! session crate, which drives [`session::Session`] with what the handshake
@@ -41,6 +44,7 @@ pub mod frame;
 pub mod limits;
 pub mod session;
 pub mod text;
+pub mod v1;
 
 mod error;
 mod message;
