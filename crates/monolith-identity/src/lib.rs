@@ -7,14 +7,20 @@
 //! `docs/PROTOCOL.md` sections 10 and 11.
 //!
 //! This crate validates keys, signs and verifies, and derives fingerprints.
-//! It does not generate keys: a secret key is built from 32 bytes that the
-//! caller supplies.
+//! The classical types at the crate root do not generate keys: a secret key
+//! is built from 32 bytes that the caller supplies.
+//!
+//! Module [`v1`] holds the identity layer of Monolith Protocol v1, which
+//! replaces the classical types (`docs/IMPLEMENTATION_PLAN.md`). The two
+//! stand side by side only until the product switches over; nothing in one
+//! accepts a value of the other.
 
 // Tests build their own inputs and do arithmetic and indexing on them.
 #![cfg_attr(test, allow(clippy::arithmetic_side_effects))]
 
 pub mod base32;
 pub mod redact;
+pub mod v1;
 
 mod endpoint;
 mod error;

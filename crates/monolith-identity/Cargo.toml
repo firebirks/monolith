@@ -12,9 +12,10 @@ ed25519-dalek.workspace = true
 sha2.workspace = true
 sha3.workspace = true
 getrandom.workspace = true
+hkdf.workspace = true
 ml-dsa.workspace = true
 ml-kem.workspace = true
-zeroize.workspace = true
+zeroize = { workspace = true, features = ["alloc"] }
 
 [dev-dependencies]
 proptest.workspace = true

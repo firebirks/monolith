@@ -2009,6 +2009,7 @@ version = "0.1.0-beta.2"
 dependencies = [
  "ed25519-dalek",
  "getrandom",
+ "hkdf",
  "ml-dsa",
  "ml-kem",
  "proptest",

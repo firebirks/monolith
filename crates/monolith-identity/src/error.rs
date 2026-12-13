@@ -20,6 +20,22 @@ pub enum IdentityError {
     /// The text is not the ServiceID of an Onion Service v3: wrong length,
     /// characters, version or checksum.
     InvalidOnionAddress,
+    /// A Monolith Protocol v1 structure has the wrong length or a field
+    /// with a value its format does not allow.
+    Malformed,
+    /// The check bytes of a card or a recovery kit do not match: copied or
+    /// typed wrongly, or a kit of another identity.
+    CheckMismatch,
+    /// The operating system's random source failed. Nothing was made.
+    RandomSource,
+    /// Signing failed; no signature was made.
+    SigningFailed,
+    /// The keys are not kept apart as `docs/PROTOCOL.md` sections 10.6 and
+    /// 16.2 require, so nothing was signed.
+    KeySeparation,
+    /// The recovery kit is not the one the head of the log committed to,
+    /// so nothing was signed.
+    WrongKit,
 }
 
 impl fmt::Display for IdentityError {
@@ -30,6 +46,12 @@ impl fmt::Display for IdentityError {
             Self::InvalidEpoch => "invalid endpoint epoch",
             Self::InvalidBase32 => "invalid base32",
             Self::InvalidOnionAddress => "invalid onion address",
+            Self::Malformed => "malformed structure",
+            Self::CheckMismatch => "check bytes do not match",
+            Self::RandomSource => "random source failed",
+            Self::SigningFailed => "signing failed",
+            Self::KeySeparation => "keys not kept apart",
+            Self::WrongKit => "recovery kit does not match the log",
         })
     }
 }

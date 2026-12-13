@@ -116,14 +116,14 @@ the core or of the `monolith` binary.
 | `x25519-dalek` | 3.0.0, pinned exactly | BSD-3-Clause | 1.85 | X25519 for the session handshake | `static_secrets`, `zeroize`; no default features |
 | `chacha20poly1305` | 0.11.0, pinned exactly | Apache-2.0 OR MIT | 1.85 | the session cipher; XChaCha20-Poly1305 of the vault | `zeroize`; no default features |
 | `getrandom` | 0.3.4 | MIT OR Apache-2.0 | 1.63 | the random source of the operating system | none; no default features |
-| `zeroize` | 1.9.0 | Apache-2.0 OR MIT | 1.85 | erasing key bytes on their way into a key type, and invitation capabilities | none; no default features. The desktop crates add `alloc`. |
+| `zeroize` | 1.9.0 | Apache-2.0 OR MIT | 1.85 | erasing key bytes on their way into a key type, and invitation capabilities | none; no default features. `monolith-identity` (the recovery kit's text and secret buffers) and the desktop crates add `alloc`. |
 | `sha3` | 0.12.0 | MIT OR Apache-2.0 | 1.85 | the checksum of an onion address | none; no default features |
 | `ml-kem` | 0.3.7, pinned exactly | Apache-2.0 OR MIT | 1.87 | ML-KEM-1024 of the Protocol v1 handshake | `hazmat`, `zeroize`; no default features |
 | `ml-dsa` | 0.1.3, pinned exactly | Apache-2.0 OR MIT | 1.87 | ML-DSA-65, the post-quantum half of the Protocol v1 composite signature | `alloc`, `rand_core`, `zeroize`; no default features |
 | `tokio` | 1.53.3 | MIT | 1.71 | the runtime of the Tor adapter: sockets, timeouts, channels | `io-util`, `net`, `sync`, `time`; no default features. Tests add `rt` and `test-util`; the desktop adds `macros`. |
 | `hmac` | 0.13.0 | MIT OR Apache-2.0 | 1.85 | HMAC-SHA256 of SAFECOOKIE control authentication | none; no default features |
 | `argon2` | 0.6.0, pinned exactly | MIT OR Apache-2.0 | 1.85 | Argon2id, the key-encryption key of the vault from the passphrase | `alloc`, `zeroize`; no default features |
-| `hkdf` | 0.13.0, pinned exactly | MIT OR Apache-2.0 | 1.85 | HKDF-SHA256, the payload key of the vault from the vault key | none; no default features |
+| `hkdf` | 0.13.0, pinned exactly | MIT OR Apache-2.0 | 1.85 | HKDF-SHA256, the payload key of the vault from the vault key; the rotation keys of a Protocol v1 recovery kit from its secret | none; no default features |
 | `rustix` | 1.1.6 since Phase 9 (1.1.5 in the verified build of Phase 8) | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 1.65 | the vault directory: `openat` without following links, `fstat`, the user id, `flock`, `fsync` of the directory | `std`, `fs`, `process`; no default features |
 | `unicode-normalization` | 0.1.25, pinned exactly | MIT OR Apache-2.0 | 1.36 | NFC of the vault passphrase | none; no default features |
 
@@ -261,7 +261,9 @@ the core or of the `monolith` binary.
 - Unsafe: 91 lines, in the per-platform back ends that call the operating
   system.
 - The only source of randomness in Monolith (S17): ephemeral handshake
-  keys and generated transport keys. An error from it fails the operation.
+  keys and generated transport keys; in Protocol v1 also authority keys,
+  recovery kit secrets, the 32 bytes of every hedged ML-DSA signature and
+  of every ML-KEM encapsulation. An error from it fails the operation.
 
 `zeroize`
 
