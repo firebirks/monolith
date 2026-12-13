@@ -62,6 +62,7 @@ mod handshake;
 mod key;
 mod resolver;
 mod session;
+pub mod v1;
 
 #[cfg(test)]
 mod testing;

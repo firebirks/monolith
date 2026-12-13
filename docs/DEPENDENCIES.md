@@ -114,16 +114,16 @@ the core or of the `monolith` binary.
 | `subtle` | 2.6.1 | BSD-3-Clause | not declared | constant-time comparison of invitation capabilities | no default features |
 | `snow` | 0.10.0, pinned exactly | Apache-2.0 OR MIT | 1.85 | the Noise state machine of the session handshake and transport | none; no default features |
 | `x25519-dalek` | 3.0.0, pinned exactly | BSD-3-Clause | 1.85 | X25519 for the session handshake | `static_secrets`, `zeroize`; no default features |
-| `chacha20poly1305` | 0.11.0, pinned exactly | Apache-2.0 OR MIT | 1.85 | the session cipher; XChaCha20-Poly1305 of the vault | `zeroize`; no default features |
+| `chacha20poly1305` | 0.11.0, pinned exactly | Apache-2.0 OR MIT | 1.85 | the session cipher; the cipher states of the Protocol v1 handshake engine and the sealed fetch answer; XChaCha20-Poly1305 of the vault | `zeroize`; no default features |
 | `getrandom` | 0.3.4 | MIT OR Apache-2.0 | 1.63 | the random source of the operating system | none; no default features |
 | `zeroize` | 1.9.0 | Apache-2.0 OR MIT | 1.85 | erasing key bytes on their way into a key type, and invitation capabilities | none; no default features. `monolith-identity` (the recovery kit's text and secret buffers) and the desktop crates add `alloc`. |
 | `sha3` | 0.12.0 | MIT OR Apache-2.0 | 1.85 | the checksum of an onion address | none; no default features |
-| `ml-kem` | 0.3.7, pinned exactly | Apache-2.0 OR MIT | 1.87 | ML-KEM-1024 of the Protocol v1 handshake | `hazmat`, `zeroize`; no default features |
+| `ml-kem` | 0.3.7, pinned exactly | Apache-2.0 OR MIT | 1.87 | ML-KEM-1024 of the Protocol v1 handshake: the transport and ephemeral key pairs of `monolith-session::v1`, the key checks of `monolith-identity::v1` | `hazmat`, `zeroize`; no default features |
 | `ml-dsa` | 0.1.3, pinned exactly | Apache-2.0 OR MIT | 1.87 | ML-DSA-65, the post-quantum half of the Protocol v1 composite signature | `alloc`, `rand_core`, `zeroize`; no default features |
 | `tokio` | 1.53.3 | MIT | 1.71 | the runtime of the Tor adapter: sockets, timeouts, channels | `io-util`, `net`, `sync`, `time`; no default features. Tests add `rt` and `test-util`; the desktop adds `macros`. |
-| `hmac` | 0.13.0 | MIT OR Apache-2.0 | 1.85 | HMAC-SHA256 of SAFECOOKIE control authentication | none; no default features |
+| `hmac` | 0.13.0 | MIT OR Apache-2.0 | 1.85 | HMAC-SHA256 of SAFECOOKIE control authentication; the tag of a Protocol v1 fetch request | none; no default features |
 | `argon2` | 0.6.0, pinned exactly | MIT OR Apache-2.0 | 1.85 | Argon2id, the key-encryption key of the vault from the passphrase | `alloc`, `zeroize`; no default features |
-| `hkdf` | 0.13.0, pinned exactly | MIT OR Apache-2.0 | 1.85 | HKDF-SHA256, the payload key of the vault from the vault key; the rotation keys of a Protocol v1 recovery kit from its secret | none; no default features |
+| `hkdf` | 0.13.0, pinned exactly | MIT OR Apache-2.0 | 1.85 | HKDF-SHA256, the payload key of the vault from the vault key; the rotation keys of a Protocol v1 recovery kit from its secret; the HKDF of Noise in the Protocol v1 handshake engine | none; no default features |
 | `rustix` | 1.1.6 since Phase 9 (1.1.5 in the verified build of Phase 8) | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 1.65 | the vault directory: `openat` without following links, `fstat`, the user id, `flock`, `fsync` of the directory | `std`, `fs`, `process`; no default features |
 | `unicode-normalization` | 0.1.25, pinned exactly | MIT OR Apache-2.0 | 1.36 | NFC of the vault passphrase | none; no default features |
 
@@ -311,7 +311,10 @@ the core or of the `monolith` binary.
 
 - Maintained by RustCrypto, the same generation as `sha2` 0.11, so no
   second `digest`. HMAC is not written by hand.
-- Used for the two HMAC-SHA256 values of SAFECOOKIE. No unsafe code.
+- Used for the two HMAC-SHA256 values of SAFECOOKIE and, in
+  `monolith-session::v1`, for the tag of a Protocol v1 fetch request
+  (`PROTOCOL.md` section 18.1), checked with its constant-time
+  `verify_slice`. No unsafe code.
 
 `sha3`
 
@@ -390,8 +393,13 @@ the core or of the `monolith` binary.
 
 `hkdf`
 
-- Maintained by RustCrypto. Used once: extract with an empty salt and
-  expand with the label of `STORAGE.md` section 3.2, over `sha2`.
+- Maintained by RustCrypto. Used over `sha2` for three things: the
+  payload key of the vault (extract with an empty salt, expand with the
+  label of `STORAGE.md` section 3.2); the rotation keys of a Protocol v1
+  recovery kit (`PROTOCOL.md` section 16.4); and the HKDF of Noise in the
+  Protocol v1 handshake engine, which is HKDF-SHA256 with the chaining key
+  as the salt and an empty info (Noise section 4.3; a test checks it
+  against HMAC written out).
 - Advisories: none. Unsafe: none.
 
 `rustix`
