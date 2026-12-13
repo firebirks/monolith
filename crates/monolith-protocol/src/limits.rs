@@ -103,7 +103,7 @@ pub const MAX_MESSAGE_BODY_LEN: usize = MAX_FRAME_PLAINTEXT_LEN - MESSAGE_HEADER
 // The frame length prefix is 16 bits wide and the session cipher refuses
 // messages above 65535 bytes.
 const _: () = assert!(MAX_FRAME_CIPHERTEXT_LEN <= MAX_FRAME_LENGTH_VALUE);
-const _: () = assert!(MAX_FRAME_PLAINTEXT_LEN % FRAME_PADDING_BLOCK_LEN == 0);
+const _: () = assert!(MAX_FRAME_PLAINTEXT_LEN.is_multiple_of(FRAME_PADDING_BLOCK_LEN));
 
 // ---------------------------------------------------------------------------
 // Identifiers and fixed-size fields
@@ -772,7 +772,7 @@ const _: () = {
     assert!(MAX_TRANSFER_SIZE <= MAX_STAGED_OUTGOING_BYTES);
     assert!(MAX_TRANSFER_SIZE <= MAX_STAGED_INCOMING_BYTES);
     assert!(MAX_TRANSFER_SIZE <= MAX_EPHEMERAL_STAGED_BYTES);
-    assert!(MAX_TRANSFER_STORE_FILE_LEN % TRANSFER_STORE_PADDING_BLOCK_LEN as u64 == 0);
+    assert!(MAX_TRANSFER_STORE_FILE_LEN.is_multiple_of(TRANSFER_STORE_PADDING_BLOCK_LEN as u64));
 
     assert!(PING_INTERVAL_MIN.as_secs() < PING_INTERVAL_MAX.as_secs());
     assert!(PING_INTERVAL_MAX.as_secs() + PONG_TIMEOUT.as_secs() <= IDLE_TIMEOUT.as_secs());
@@ -802,7 +802,7 @@ const _: () = {
     assert!(MAX_CHAT_TEXT_LEN < MAX_CONVERSATION_STORE_LEN);
     assert!(MAX_CONVERSATION_STORE_LEN as u64 <= MAX_MESSAGE_STORE_FILE_LEN);
     assert!((MAX_QUEUED_MESSAGE_BYTES as u64) * 2 <= MAX_MESSAGE_STORE_FILE_LEN);
-    assert!(MAX_MESSAGE_STORE_FILE_LEN % MESSAGE_STORE_PADDING_BLOCK_LEN as u64 == 0);
+    assert!(MAX_MESSAGE_STORE_FILE_LEN.is_multiple_of(MESSAGE_STORE_PADDING_BLOCK_LEN as u64));
     assert!(MAX_CONTACTS <= MAX_CONVERSATIONS_PER_IDENTITY);
     assert!(MESSAGE_ACK_TIMEOUT.as_secs() < SESSION_LINGER.as_secs());
     assert!(SESSION_LINGER.as_secs() < IDLE_TIMEOUT.as_secs());

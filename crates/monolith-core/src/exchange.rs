@@ -148,7 +148,7 @@ pub(crate) struct Exchange {
 /// Whether `offset` can be an offset of a FileAccept of a transfer of
 /// `size` bytes: whole chunks, or the size.
 const fn valid_offset(offset: u64, size: u64) -> bool {
-    offset == size || (offset < size && offset % CHUNK == 0)
+    offset == size || (offset < size && offset.is_multiple_of(CHUNK))
 }
 
 /// The bytes of the chunk at `offset` of a transfer of `size` bytes.

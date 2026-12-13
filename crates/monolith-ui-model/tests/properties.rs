@@ -1843,7 +1843,7 @@ impl Env {
         let (outcome, tells) = match (command, outcome) {
             (Command::LoadIdentity(asked), Outcome::Identity(mut snapshot)) => {
                 let foreign = self.foreign_contact(*asked, k);
-                if k % 2 == 0 {
+                if k.is_multiple_of(2) {
                     // The snapshot of another identity.
                     let other = foreign.identity();
                     let snapshot = self
@@ -1881,7 +1881,7 @@ impl Env {
                 },
             ) => {
                 let other = self.other_contact(*asked, k);
-                if k % 2 == 0 {
+                if k.is_multiple_of(2) {
                     // The messages of another conversation.
                     let messages = vec![forged_message(other, 1)];
                     (
@@ -2440,7 +2440,7 @@ impl Env {
             5 => RuntimeEvent::ContactAccepted(contact),
             6 => RuntimeEvent::RequestReceived {
                 identity: owner,
-                queued: pick % 2 == 0,
+                queued: pick.is_multiple_of(2),
             },
             7 => RuntimeEvent::IdentityClosed(owner),
             8 => {
@@ -2497,7 +2497,7 @@ impl Env {
             4 => Outcome::Failed(Failure::NoSuchIdentity),
             5 => Outcome::ContactAdded {
                 contact,
-                invitation: pick % 2 == 0,
+                invitation: pick.is_multiple_of(2),
             },
             6 => Outcome::MessageQueued(UiMessageId::new(contact, 1)),
             7 => Outcome::RequestAccepted(contact),
@@ -3924,7 +3924,7 @@ impl World {
     fn stale_answer(&mut self, pick: u8, kind: u8) {
         let answered: Vec<CommandId> = self.env.answered.iter().copied().collect();
         let id = match choose(&answered, pick / 2) {
-            Some(old) if pick % 2 == 0 => old,
+            Some(old) if pick.is_multiple_of(2) => old,
             _ => CommandId::new(self.track.last.map_or(0, |last| last.get() + 1) + u64::from(pick)),
         };
         assert!(!self.env.waiting.contains(&id));
