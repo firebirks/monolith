@@ -606,6 +606,14 @@ fn malformed_pages_are_refused_before_any_signature() {
         b.extend_from_slice(events[1]);
         assert_eq!(LogPage::decode(&b).err(), Some(V1Error::PageOrder));
     }
+    // A gap: the inception, then the abandonment at sequence number 2,
+    // with a count that covers it.
+    let abandonment = v("responder", "abandonment");
+    let mut b = page0[..10].to_vec();
+    b[1..9].copy_from_slice(&3_u64.to_be_bytes());
+    b.extend_from_slice(inception);
+    b.extend_from_slice(&abandonment);
+    assert_eq!(LogPage::decode(&b).err(), Some(V1Error::PageOrder));
     // An event that does not decode.
     let mut b = page0.clone();
     b[10] = 7;

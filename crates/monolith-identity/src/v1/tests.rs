@@ -710,3 +710,70 @@ fn kits_read_wrongly_are_refused() {
         Some(IdentityError::WrongKit)
     );
 }
+
+/// A field changed after signing, the signature kept: the signature
+/// check refuses the event, for an inception and for a rotation, whatever
+/// field it is.
+#[test]
+fn an_event_changed_after_signing_is_refused() {
+    let inception = v("initiator", "inception");
+    // The next commitment, a byte of the ML-DSA-65 part of the authority
+    // keys and a byte of the signature: no check before the signature's
+    // can refuse them.
+    for offset in [4041, 4072, 100, 5000] {
+        let mut b = inception.clone();
+        b[offset] ^= 0x01;
+        let event = KeyEvent::decode(&b).unwrap();
+        assert_eq!(
+            KeyState::incept(&event).err(),
+            Some(LogError::Signature),
+            "inception, offset {offset}"
+        );
+    }
+    let state = KeyState::incept(&KeyEvent::decode(&v("responder", "inception")).unwrap()).unwrap();
+    let rotation = v("responder", "rotation");
+    for offset in [4041, 100, 5000] {
+        let mut b = rotation.clone();
+        b[offset] ^= 0x01;
+        let event = KeyEvent::decode(&b).unwrap();
+        assert_eq!(
+            state.apply(&event).err(),
+            Some(LogError::Signature),
+            "rotation, offset {offset}"
+        );
+    }
+}
+
+/// The Ed25519 half of a composite signature with S replaced by S + L,
+/// the group order: the same point equation holds, and the signature must
+/// still be refused (section 10.1, strict verification), so that a
+/// signature has one encoding.
+#[test]
+fn a_non_canonical_ed25519_scalar_in_a_composite_is_refused() {
+    const L: [u8; 32] = [
+        0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde,
+        0x14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10,
+    ];
+    let key = CompositeSecretKey::from_seed(&[9; 64]).unwrap();
+    let signature = key.sign(SignatureContext::Credential, b"m").unwrap();
+    key.public_key()
+        .verify(SignatureContext::Credential, b"m", &signature)
+        .unwrap();
+    let mut bytes = *signature.as_bytes();
+    let s = &mut bytes[COMPOSITE_SIGNATURE_LEN - 32..];
+    let mut carry = 0_u16;
+    for (byte, l) in s.iter_mut().zip(L) {
+        let sum = u16::from(*byte) + u16::from(l) + carry;
+        *byte = (sum & 0xff) as u8;
+        carry = sum >> 8;
+    }
+    assert_eq!(carry, 0);
+    assert_eq!(
+        key.public_key().verify(
+            SignatureContext::Credential,
+            b"m",
+            &CompositeSignature::from_bytes(bytes)
+        ),
+        Err(IdentityError::InvalidSignature)
+    );
+}
