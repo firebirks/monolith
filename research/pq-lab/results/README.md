@@ -42,3 +42,9 @@ it.
 `vectors/clatter-hybrid.txt` was written by `clatter` with a test
 prologue that still reads `MONOLITH-SESSION-V2`; it is test data, not a
 label of the protocol, and is kept so that the vectors reproduce.
+
+`vectors/snow-xk.txt` (2026-12-14) was written by `snow` 0.10.0 through
+`xsnow/`: two classical `Noise_XK_25519_ChaChaPoly_SHA256` handshakes
+with transport messages in both directions, for the product's Protocol
+v1 handshake engine to replay. Its first prologue has the shape of the
+protocol's with an arbitrary identity; it is test data.

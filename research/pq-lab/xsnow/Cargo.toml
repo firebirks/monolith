@@ -1,0 +1,17 @@
+[package]
+name = "pq-lab-xsnow"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "MIT"
+description = "Writes classical Noise XK vectors with snow, an independent implementation, for the product's handshake engine to check against."
+
+# A project of its own, so that neither the lab nor the product depends on
+# it: the product's tests read only the file it writes.
+[workspace]
+
+[dependencies]
+snow = { version = "=0.10.0", default-features = false, features = ["default-resolver", "use-chacha20poly1305", "use-sha2", "use-curve25519", "use-getrandom"] }
+# snow builds a random source for every handshake, even with the fixed
+# ephemeral keys used here; nothing is drawn from it.
+sha2 = "0.10"

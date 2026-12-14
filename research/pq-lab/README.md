@@ -71,6 +71,11 @@ replaced by an oracle that gives out secrets.
   `tests/vectors.rs` and `tests/composite.rs` run them.
 - `xcheck/`: a project of its own that writes the `clatter` vectors of
   `results/vectors/` (it cannot share a dependency graph with `ml-kem` 0.3).
+- `xsnow/`: a project of its own that writes `results/vectors/snow-xk.txt`,
+  classical XK handshakes and transport messages run by `snow` 0.10.0.
+  The product's Protocol v1 handshake engine replays them in its tests
+  (`crates/monolith-session/src/v1/snow_vectors.rs`), so that its Noise
+  core is checked against `snow` as well as `clatter`.
 - `formal/`: a ProVerif model of the handshake of Monolith Protocol v1, a
   script for its variants per broken family, and `RESULTS.md`, the
   results of ProVerif 2.05 with their assumptions and limits.
@@ -84,6 +89,7 @@ replaced by an oracle that gives out secrets.
     cargo run --release --bin bench > results/bench-windows.md
     cargo run --release --bin bench_hybrid > results/bench-hybrid-windows.md
     (cd xcheck && cargo run --release > ../results/vectors/clatter-hybrid.txt)
+    (cd xsnow && cargo run --release > ../results/vectors/snow-xk.txt)
 
 The Tor measurement runs in the image of the product's private network
 test (Tor, Chutney and cargo), with nothing reaching the public network:
