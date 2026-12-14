@@ -1,0 +1,229 @@
+# Monolith Protocol v1: regression against the classical baseline
+
+The table that `IMPLEMENTATION_PLAN.md` section 3 asks for, started in
+Stage 2. The baseline is the tag `baseline-classical` (commit c9071fc).
+The candidate is the branch `implementation/protocol-v1`.
+
+Stage 2 adds the cryptographic layer of Protocol v1 beside the classical
+code and wires none of it into the product (`DESIGN_QUESTIONS.md`
+section 17.9). Every row below has to be read with that in mind. Nothing
+a user runs has changed yet, so most of the product's behaviour cannot
+have regressed. What can already be compared is the size of the new
+structures, the dependencies, the toolchain and the tests. Time, memory,
+binary size and traffic on a network are compared when Stage 3 wires the
+layer in.
+
+Classes:
+
+- *expected PQ regression*: a cost that the post-quantum design accepts
+  (ADRs 0015 to 0019);
+- *avoidable regression*: a cost that the design does not need;
+- *improvement*;
+- *unchanged*;
+- *not yet measured*: no measurement exists for the product;
+- *inconclusive*: a measurement exists but cannot carry a conclusion,
+  for example because the machine was shared.
+
+## 1. Tests of the baseline
+
+Every test of the baseline is listed by name with `cargo test --workspace
+-- --list` at the baseline and on the candidate, built from a clean
+extraction of the tag with its own target directory.
+
+| | Baseline | Candidate (Stage 2) |
+| --- | ---: | ---: |
+| tests listed | 1382 | 1475 |
+| tests of the baseline present by name | | 1381 (1378 distinct names at the tag, 1377 here) |
+| tests of the baseline gone | | 1 |
+| new tests | | 94, all in the `v1` modules: `monolith-identity` 45, `monolith-session` 35, `monolith-protocol` 14 |
+
+Classification of the baseline's tests, in the terms of
+`IMPLEMENTATION_PLAN.md` section 3:
+
+- *unchanged*: 1379. Present by name, passing as they are (section 5).
+  The property tests of `monolith-ui-model` `tests/properties.rs` are
+  among them: their generator writes `k % 2 == 0` as
+  `k.is_multiple_of(2)`, which clippy asks for at Rust 1.87 (0590135);
+  the expression is the same.
+- *adapted*: 2.
+  - `monolith-core` `tests/structure.rs`
+    `only_the_contact_store_admits_a_responder_and_only_dial_writes_message_3`
+    (S51): the same assertion, but the search for `Message3` matches
+    whole identifiers, because the new engine has type names that contain
+    it (bc7ee0e).
+  - `monolith-cli` `tests::a_trusted_filter_gets_the_ports_of_its_range`:
+    its assertions on a Tor without a filter moved to a new test,
+    `tor_without_a_filter_takes_any_port`, which runs on Unix only, where
+    the default cookie path is absolute. This is the Stage 1 fix of the
+    baseline's failing `test-windows` job (475775c, section 2 of the
+    plan).
+- *removed*: 1, `monolith-session` `tests::vectors::
+  the_vectors_are_the_ones_in_the_specification`. It compared the
+  classical vectors with the text of `PROTOCOL.md`, which since Stage 1
+  (commit fa3e970) specifies Protocol v1. The classical vectors are still
+  checked byte for byte by `the_handshake_reproduces_the_published_vectors`,
+  against constants taken from the text of the baseline commit.
+- *replaced*: none yet. The classical card, credentials, contact store
+  and handshake are replaced in Stage 3, and their tests with them.
+
+The table above counts; it does not yet list the 1382 tests one by one.
+A row per test is an acceptance criterion of Stage 3, when tests start
+to be replaced. The lists are reproduced with `cargo test --workspace
+--locked -- --list` at the tag and on the candidate.
+
+## 2. Metrics
+
+| Metric | Baseline | Stage 2 | Class | Source |
+| --- | --- | --- | --- | --- |
+| Functional correctness | the workspace tests pass | the workspace tests pass, the baseline's included | unchanged | section 5 |
+| Test coverage | 1382 tests | 1381 of them kept, plus the v1 tests | improvement in count; line coverage not yet measured | no coverage tool is installed on the machine |
+| Identity as others see it | 32 bytes (Ed25519 public key) | 32 bytes (digest of the inception) | unchanged | `PROTOCOL.md` 10.6 |
+| Signing key, public | 32 bytes | 1984 bytes (ML-DSA-65 + Ed25519) | expected PQ regression | 10.5 |
+| Signature | 64 bytes | 3373 bytes | expected PQ regression | 10.5 |
+| Identity secret | 32-byte seed | 64-byte authority seed and a 32-byte recovery kit secret | expected PQ regression | 10.6, 16.4 |
+| Card, binary | 171 bytes | 145 bytes (161 with a capability) | improvement | 11.2; baseline `CONTACT_CARD_FIXED_LEN` and one endpoint |
+| Card, text | 284 characters | 242 characters (268 with a capability) | improvement | base32 of the binary card and the 10-character prefix |
+| Structures the baseline does not have | | key event 7446, credential 5079, log page 10 + 7446 n, recovery kit 109 (QR) and 58 characters (typed), state a contact keeps 2088 + 7478 per event | expected PQ regression | 11.5, 16, 17, 19 |
+| Transport public keys | 32 bytes (X25519) | 32 + 1568 bytes (X25519 + ML-KEM-1024) | expected PQ regression | 10.6 |
+| Transport secret | 32 bytes | 32 + 64 bytes (X25519, ML-KEM seed) | expected PQ regression | 10.3 |
+| Handshake messages | 48 / 48 / 235, 331 bytes, 3 messages | 3184 / 3184 / 6872 / 1600, 14840 bytes, 4 messages | expected PQ regression | section 4; the vectors |
+| Traffic of a first connection, before application frames | 331 bytes | 14840 + 8210 (the initiator's log of one event, one padded frame) = 23050 bytes, plus 60 + 12567 when a fetch precedes it | expected PQ regression | from the vectors and sections 5 and 18; not measured on a network |
+| Latency of a connection over Tor | measured in the lab only | not yet measured | not yet measured | section 3 |
+| CPU time of the handshake | | not yet measured | not yet measured | section 3 |
+| Memory: pending handshake, peak of a connection | | not yet measured | not yet measured | section 3 |
+| Binary size | | not yet measured | not yet measured | the layer is not linked into any binary until Stage 3 |
+| Packages in `Cargo.lock` | 445 | 455 | expected PQ regression | +`ml-kem`, `ml-dsa`, `kem`, `module-lattice`, `shake`, `sponge-cursor`; `const-oid`, `der`, `pkcs8` and `spki` are in the lock only, as optional dependencies of `ml-kem` and `ml-dsa` that no feature enables |
+| Compiled dependencies of the workspace (normal, all targets) | 368 | 374 | expected PQ regression | `cargo tree --workspace -e normal --target all` |
+| Compiled dependencies of `monolith-identity`, `-protocol`, `-session` | 39 | 48 | expected PQ regression | +`ml-kem`, `ml-dsa`, `kem`, `module-lattice`, `num-traits`, `shake`, `sponge-cursor`, `hkdf`, `hmac` (the last two were already in the workspace); `sha3` 0.11 to 0.12, `ctutils` 0.4.2 to 0.4.9 |
+| Direct dependencies | identity 3, session 6 | identity 8, session 9 | expected PQ regression | `DEPENDENCIES.md` |
+| Unsafe code in new dependencies | | `num-traits` 1 block, `sponge-cursor` 5 | expected PQ regression | `DEPENDENCIES.md`; none in Monolith |
+| `snow` | present | present, removed at Stage 3 | unchanged | section 17.9 |
+| Minimum Rust version | 1.85 | 1.87 | expected PQ regression | PQ-11; `ml-kem` and `ml-dsa` need 1.87 |
+| Platforms | Linux and Windows in CI | built and tested on Windows x86_64 here; CI not run on the Stage 2 commits, which are not pushed | not yet measured | the new crates are pure Rust, with no assembly and no C |
+| Error behaviour | every handshake failure closes the stream the same way; typed local errors | the same for the v1 engine: one local `EngineError`, nothing sent on a failure, no fallback to the classical handshake | unchanged | section 4.5; the v1 tests |
+| `cargo deny check` | advisories fail: 5 yanked crates | advisories fail: 4 yanked crates, none added by Stage 2; bans, licences and sources pass | unchanged for Stage 2 | section 6 |
+
+The lab's size table (`research/pq-lab/results/bench-hybrid-windows.md`)
+gives 7472 bytes for the frame of the initiator's log of one event. The
+frame of `PROTOCOL.md` section 5 pads its plaintext to a multiple of 1024
+bytes, which gives 8210 bytes with the length prefix, as the vector
+`first_frame_of_initiator` shows. The table above uses 8210.
+
+## 3. Measurements left for an idle machine
+
+The machine on which Stage 2 was built was shared with other work for its
+whole duration, and no performance measurement was authorized. The
+following are prepared and not run. A measurement taken while other work
+runs is recorded as inconclusive.
+
+- CPU time of both handshakes, of refusing a message 1, and of sealing
+  and opening a fetch answer, in one process and one build:
+
+      cargo run --release --locked -p monolith-session --example v1_cost -- 201
+
+  `crates/monolith-session/examples/v1_cost.rs` prints the median and the
+  90th percentile per operation and the sizes on the wire. It measures
+  the product's code, not the lab's.
+- Peak memory of the same run, from the operating system:
+  `/usr/bin/time -v` on Linux; the process's peak working set on Windows.
+  The tool does not count allocations, because a counting allocator needs
+  `unsafe`, which the workspace forbids.
+- Binary size, once Stage 3 links the layer in:
+
+      cargo build --release --locked -p monolith-desktop -p monolith-cli
+
+  at the tag and on the candidate, comparing the sizes of the binaries.
+- Latency and traffic over Tor: the lab's measurement
+  (`research/pq-lab/README.md`, the private Chutney network) gives the
+  research engine's figures; the product's are measured in Stage 5 with
+  the private Tor network test.
+- The fuzz targets `v1_*` for the agreed time (`fuzz/README.md`). So far
+  each has run 30 seconds as a smoke test.
+- The CI matrix on the Stage 2 commits, when the branch is pushed.
+
+## 4. Review of Stage 2
+
+A read-only review in five independent parts covered: the identity layer;
+the structures of `monolith-protocol::v1`; the handshake engine; the
+fetch, the keys and the randomness; and the tests and fuzz targets. It
+found nothing of high or medium severity. What it found and what was done:
+
+| Finding | Severity | Done |
+| --- | --- | --- |
+| `FetchKeys::seal_answer_with_salt` was public: a caller reusing a salt would reuse the answer key with the zero nonce | low | test and fuzz only (d6f8b11) |
+| `FetchKeys::open_answer` relied on the caller for the length check of section 18.4 | low | checked again inside (d6f8b11) |
+| The HKDF of Noise would return zeros on an expansion failure that cannot happen | low | bounded at compile time (d6f8b11) |
+| Derived keys and the message 3 payload passed through plain stack copies | low | kept in erased buffers (d6f8b11) |
+| Test gaps: the responder's checks 3 and 4 field by field, invalid keys and lengths in messages 2 to 4, an answer that opens and does not decode, an event changed after signing, a non-canonical Ed25519 scalar, a page with a gap, the digest of the `snow` vectors | test gaps | tests added (08bc8c0, d6f8b11) |
+| The responder fuzz target reached the payload checks only with the genuine payload | test gap | a mode with arbitrary payloads (d6f8b11) |
+| The S51 structure test matched `Message3` as a substring | test failure on the candidate | whole identifiers (bc7ee0e) |
+
+Not changed, recorded:
+
+- `PROTOCOL.md` section 16.2 rule 1 does not forbid an inception whose
+  commitment is all zero. Such an inception makes an identity that is
+  abandoned from its first event, and rule 3 then refuses every later
+  event. The code follows the text. Whether the text intends it is a
+  question for the specification, which is frozen; the product's own
+  inception builder cannot make one.
+- `Credential::match_card` treats any other key state as newer; it relies
+  on the caller having checked rule 2 of section 11.6, as its
+  documentation says. `KeyEvent::rotation` takes a kit without the head's
+  sequence number and digest; `KitSheet::matches_head` holds that check.
+  Both are contracts for the wiring of Stage 3.
+- A lower-case card prefix (`monolith1:`) is accepted; section 11.3
+  accepts letters in either case and does not single out the prefix.
+- `cfg(fuzzing)` is refused in release builds by a `compile_error!` in
+  the CLI only, as in the baseline; the desktop crate has no such guard.
+- Values of `ml-kem` and `ml-dsa` that are `Copy` leave copies that this
+  code cannot erase, and the HKDF state of the recovery kit is not wiped
+  by `hkdf`.
+- The lab runs the Wycheproof and CCTV vectors against the versions it
+  pins (`ml-kem` 0.3.3, `ml-dsa` 0.1.1). They were run once against the
+  product's versions and features, outside the repository (section 6).
+
+## 5. Test results
+
+On commit d6f8b11, the last that changes code in Stage 2 (the commits
+after it add this document, the review guide and the measurement tool,
+which was present and compiled in that run), on Windows x86_64, with
+`cargo test --workspace --locked --jobs 2 --no-fail-fast --
+--test-threads=2`, from 01:03 to 01:28 UTC on 2026-12-14, with other
+work running on the machine:
+
+- 86 test binaries, 1472 passed, 0 failed, 3 ignored. The three ignored
+  tests are ignored at the baseline too: two need the private Tor network
+  of `tests/tor-network`, one is a measurement of the vault's key
+  derivation.
+- The baseline's 1381 kept tests are among the 1472 that passed, except
+  the three that are ignored at the tag as well.
+- `cargo clippy --workspace --all-targets --locked -- -D warnings` (Rust
+  1.95.0): no warning. `cargo +1.87 check --workspace --all-targets
+  --locked`: passes. `cargo fmt --all --check`: passes.
+- The fuzz project builds with `--cfg fuzzing` on nightly; the eight
+  `v1_*` targets ran 30 seconds each without a failure (`fuzz/README.md`).
+
+An earlier run, on e1d8813, failed one test, the S51 structure test of
+`monolith-core` (section 4), and stopped there. It was not dismissed: the
+cause was found and fixed in bc7ee0e before the run above.
+
+## 6. Dependencies checked
+
+- `cargo deny check` on the candidate: advisories fail on four yanked
+  crates, `owned_ttf_parser` 0.25.1, `serde`, `serde_core` and
+  `serde_derive` 1.0.229, which the desktop's graph pulls; bans, licences
+  and sources pass. At the baseline the same check fails on five yanked
+  crates, the same four and `pin-project-lite` 0.2.17, which Stage 1
+  updated. Stage 2 adds none.
+- `cargo audit` on the candidate: no vulnerability in 455 packages; four
+  warnings, the same yanked crates.
+- Wycheproof and CCTV, run once outside the repository against `ml-kem`
+  0.3.7 and `ml-dsa` 0.1.3 with the product's features, and against the
+  product's `MlKemPublicKey` for the modulus check: ML-KEM-1024, 100 key
+  generations from `d || z`, 133 encapsulations reproduced, 136 invalid
+  encapsulation keys refused by the crate and by `MlKemPublicKey`, 202
+  decapsulation cases, all 1040 CCTV keys over the modulus refused by
+  `MlKemPublicKey`; ML-DSA-65, 79 valid and 131 invalid verifications as
+  expected, 84 signatures reproduced from seed, 21 refusals or
+  internal-interface cases counted. No disagreement. The vector files are
+  those of `research/pq-lab/vectors/`, checked against its `SHA256SUMS`.
