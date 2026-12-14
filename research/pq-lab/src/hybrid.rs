@@ -534,7 +534,8 @@ pub struct KeyState {
 impl KeyState {
     /// The state after an inception: sequence number 0, a zero identity,
     /// previous digest and rotation keys, authority keys that are not the
-    /// keys it commits to, signed by those authority keys.
+    /// keys it commits to, a commitment that is not zero (ADR 0020: an
+    /// identity is not born abandoned), signed by those authority keys.
     pub fn incept(ev: &KeyEvent) -> Result<Self, HybridError> {
         if ev.kind != EventKind::Inception
             || ev.sn != 0
@@ -542,6 +543,7 @@ impl KeyState {
             || ev.prev != [0; 32]
             || !ev.rotation.is_none()
             || ev.keys.is_none()
+            || ev.next == [0; 32]
             || ev.keys.commitment() == ev.next
         {
             return Err(HybridError::Chain);

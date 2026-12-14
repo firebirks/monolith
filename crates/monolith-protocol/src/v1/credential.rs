@@ -191,10 +191,8 @@ impl Credential {
     ///    keys, and the X25519 transport key is not the Montgomery form of
     ///    that component or of the endpoint.
     pub fn verify_under(&self, state: &KeyState) -> Result<(), V1Error> {
+        // A state has authority keys exactly when it is not abandoned.
         let authority = state.authority_keys().ok_or(V1Error::Abandoned)?;
-        if state.is_abandoned() {
-            return Err(V1Error::Abandoned);
-        }
         if self.identity != state.identity() {
             return Err(V1Error::WrongIdentity);
         }

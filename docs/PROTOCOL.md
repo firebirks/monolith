@@ -10,6 +10,10 @@ the unreleased design that the product crates still implement until Stages
 2 and 3; the specification of the classical baseline stays readable at its
 commit, c9071fc (tag `baseline-classical`).
 
+Amendments since the freeze, each by an ADR and the owner's decision:
+ADR 0020 (2026-12-14), section 16.2 rule 1: an inception's commitment is
+not all zero.
+
 This document defines the intended behavior and was written before the
 code. A disagreement between it and the implementation is a bug to be
 resolved, not a choice: neither a stale passage here nor an accident of
@@ -2712,7 +2716,8 @@ A log is valid if and only if:
 1. the first event is an inception: kind 0x00, sequence number 0, an all
    zero identity, previous digest and rotation keys, authority keys that
    are not all zero and whose commitment is not the event's commitment,
-   and a composite signature that verifies with those authority keys;
+   and a commitment that is not all zero, and a composite signature that
+   verifies with those authority keys;
 2. every later event is a rotation: kind 0x01, the identity of the log,
    the sequence number one above the event before it, that event's digest
    as its previous digest, rotation keys whose commitment is the one the

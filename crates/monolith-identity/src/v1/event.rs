@@ -74,7 +74,7 @@ pub enum LogError {
     /// that the event makes to keys it uses or the state it leaves used.
     KeysNotApart,
     /// The authority keys are zero without the commitment being zero, or
-    /// the other way round.
+    /// the other way round; or an inception commits to nothing.
     Abandonment,
     /// The composite signature does not verify with the keys that must
     /// sign the event.
@@ -290,7 +290,7 @@ impl KeyEvent {
         sign: Signer,
     ) -> Result<Self, IdentityError> {
         let rotation_keys = kit.rotation_keys();
-        if rotation_keys.public_key().commitment() != state.next {
+        if rotation_keys.public_key().commitment() != *state.next_commitment() {
             return Err(IdentityError::WrongKit);
         }
         let sequence = state
@@ -392,20 +392,36 @@ impl fmt::Debug for KeyEvent {
 
 /// The state a verifier keeps of a valid log (section 16.2): enough to
 /// check the next event and nothing more.
+///
+/// Only a valid log makes one: [`KeyState::incept`] and
+/// [`KeyState::apply`] are its only constructors. The head's authority
+/// keys and its commitment are held together, so a state has both or, once
+/// abandoned, neither (section 16.2, rules 1 and 2).
 #[derive(Clone)]
 pub struct KeyState {
     identity: Identity,
     sequence: u64,
     head: [u8; 32],
-    authority: Option<CompositePublicKey>,
+    live: Option<Live>,
+}
+
+/// What a state that is not abandoned holds besides its position: the
+/// authority keys of the head and its commitment, which is not zero.
+#[derive(Clone)]
+struct Live {
+    authority: CompositePublicKey,
     next: [u8; 32],
 }
+
+/// The commitment of an abandoned head.
+const NO_COMMITMENT: [u8; 32] = [0; 32];
 
 impl KeyState {
     /// The state after an inception (section 16.2, rule 1): kind 0x00,
     /// sequence number 0, an all zero identity, previous digest and
     /// rotation keys, authority keys that are not zero and whose commitment
-    /// is not the event's commitment, and a signature by those keys.
+    /// is not the event's commitment, a commitment that is not zero (ADR
+    /// 0020), and a signature by those keys.
     pub fn incept(event: &KeyEvent) -> Result<Self, LogError> {
         if event.kind != EventKind::Inception
             || event.sequence != 0
@@ -418,6 +434,10 @@ impl KeyState {
         let Some(authority) = event.authority.as_ref() else {
             return Err(LogError::Chain);
         };
+        // An identity is not born abandoned.
+        if event.next == NO_COMMITMENT {
+            return Err(LogError::Abandonment);
+        }
         if authority.commitment() == event.next {
             return Err(LogError::KeysNotApart);
         }
@@ -429,8 +449,10 @@ impl KeyState {
             identity: Identity::from_bytes(digest),
             sequence: 0,
             head: digest,
-            authority: Some(authority.clone()),
-            next: event.next,
+            live: Some(Live {
+                authority: authority.clone(),
+                next: event.next,
+            }),
         })
     }
 
@@ -442,9 +464,9 @@ impl KeyState {
     ///
     /// The cheap checks come first; the signature is verified last.
     pub fn apply(&self, event: &KeyEvent) -> Result<Self, LogError> {
-        if self.is_abandoned() {
+        let Some(before) = self.live.as_ref() else {
             return Err(LogError::Abandoned);
-        }
+        };
         let sequence = self
             .sequence
             .checked_add(1)
@@ -460,20 +482,15 @@ impl KeyState {
             return Err(LogError::RotationKeys);
         };
         let rotation_commitment = rotation.commitment();
-        if rotation_commitment != self.next {
+        if rotation_commitment != before.next {
             return Err(LogError::RotationKeys);
         }
         // The rotation keys are not the authority keys of the state they
         // leave, and a kit is used once.
-        if self
-            .authority
-            .as_ref()
-            .is_some_and(|before| rotation.shares_component_with(before))
-            || rotation_commitment == event.next
-        {
+        if rotation.shares_component_with(&before.authority) || rotation_commitment == event.next {
             return Err(LogError::KeysNotApart);
         }
-        let abandons = event.next == [0; 32];
+        let abandons = event.next == NO_COMMITMENT;
         if abandons != event.authority.is_none() {
             return Err(LogError::Abandonment);
         }
@@ -482,10 +499,7 @@ impl KeyState {
         // keys.
         if let Some(keys) = event.authority.as_ref() {
             if keys.shares_component_with(rotation)
-                || self
-                    .authority
-                    .as_ref()
-                    .is_some_and(|before| keys.shares_component_with(before))
+                || keys.shares_component_with(&before.authority)
                 || keys.commitment() == event.next
             {
                 return Err(LogError::KeysNotApart);
@@ -498,8 +512,10 @@ impl KeyState {
             identity: self.identity,
             sequence,
             head: event.digest(),
-            authority: event.authority.clone(),
-            next: event.next,
+            live: event.authority.as_ref().map(|keys| Live {
+                authority: keys.clone(),
+                next: event.next,
+            }),
         })
     }
 
@@ -525,19 +541,21 @@ impl KeyState {
     }
 
     /// The authority keys of the head, which sign its credentials; `None`
-    /// once abandoned.
-    pub const fn authority_keys(&self) -> Option<&CompositePublicKey> {
-        self.authority.as_ref()
+    /// exactly when the identity is abandoned.
+    pub fn authority_keys(&self) -> Option<&CompositePublicKey> {
+        self.live.as_ref().map(|live| &live.authority)
     }
 
-    /// The head's commitment to the rotation keys of the next kit.
-    pub const fn next_commitment(&self) -> &[u8; 32] {
-        &self.next
+    /// The head's commitment to the rotation keys of the next kit: all
+    /// zero exactly when the identity is abandoned.
+    pub fn next_commitment(&self) -> &[u8; 32] {
+        self.live.as_ref().map_or(&NO_COMMITMENT, |live| &live.next)
     }
 
     /// Whether the head commits to nothing: the identity was abandoned.
-    pub fn is_abandoned(&self) -> bool {
-        self.next == [0; 32]
+    /// Its authority keys are then gone too.
+    pub const fn is_abandoned(&self) -> bool {
+        self.live.is_none()
     }
 
     /// The fixed-size state, 2088 bytes: the identity, the sequence number
@@ -548,8 +566,8 @@ impl KeyState {
         out.extend_from_slice(self.identity.as_bytes());
         out.extend_from_slice(&self.sequence.to_be_bytes());
         out.extend_from_slice(&self.head);
-        push_optional_key(&mut out, self.authority.as_ref());
-        out.extend_from_slice(&self.next);
+        push_optional_key(&mut out, self.authority_keys());
+        out.extend_from_slice(self.next_commitment());
         out
     }
 }
@@ -585,8 +603,10 @@ mod tests {
             identity: Identity::from_bytes([2; 32]),
             sequence: u64::MAX,
             head: [3; 32],
-            authority: Some(key.public_key().clone()),
-            next: [4; 32],
+            live: Some(Live {
+                authority: key.public_key().clone(),
+                next: [4; 32],
+            }),
         };
         assert_eq!(state.count(), None);
         let event = KeyEvent {
@@ -608,8 +628,7 @@ mod tests {
             identity: Identity::from_bytes([2; 32]),
             sequence: 5,
             head: [3; 32],
-            authority: None,
-            next: [0; 32],
+            live: None,
         };
         assert_eq!(
             format!("{state:?}"),

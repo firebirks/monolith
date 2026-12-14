@@ -157,12 +157,12 @@ found nothing of high or medium severity. What it found and what was done:
 
 Not changed, recorded:
 
-- `PROTOCOL.md` section 16.2 rule 1 does not forbid an inception whose
-  commitment is all zero. Such an inception makes an identity that is
-  abandoned from its first event, and rule 3 then refuses every later
-  event. The code follows the text. Whether the text intends it is a
-  question for the specification, which is frozen; the product's own
-  inception builder cannot make one.
+- `PROTOCOL.md` section 16.2 rule 1 did not forbid an inception whose
+  commitment is all zero. Such an inception made an identity that is
+  abandoned from its first event, and rule 3 then refused every later
+  event. The code followed the text; the product's own inception builder
+  cannot make one. Changed in Stage 2.1: ADR 0020 amends rule 1, and
+  `KeyState::incept` refuses it.
 - `Credential::match_card` treats any other key state as newer; it relies
   on the caller having checked rule 2 of section 11.6, as its
   documentation says. `KeyEvent::rotation` takes a kit without the head's

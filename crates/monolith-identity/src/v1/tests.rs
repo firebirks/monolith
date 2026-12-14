@@ -431,6 +431,62 @@ fn an_inception_out_of_place_is_refused() {
     assert_eq!(verify_log(&[]).err(), Some(LogError::Empty));
 }
 
+/// Experiment E1 of the Stage 2 audit, kept as a test (ADR 0020): an
+/// inception whose commitment is all zero, signed by its own authority
+/// keys, was valid before section 16.2 rule 1 was amended, and made a
+/// state with authority keys that committed to nothing. It is refused
+/// now, alone or as the start of a log, while it still decodes.
+#[test]
+fn an_inception_that_commits_to_nothing_is_refused() {
+    for section in ["initiator", "responder"] {
+        let authority = secret(section, "authority0_private");
+        let mut bytes = v(section, "inception");
+        bytes[at::NEXT].fill(0);
+        let event = resigned(&bytes, &authority);
+        assert_eq!(event.next_commitment(), &[0; 32]);
+        assert_eq!(event.authority_keys(), Some(authority.public_key()));
+        assert_eq!(
+            KeyState::incept(&event).err(),
+            Some(LogError::Abandonment),
+            "{section}"
+        );
+        assert_eq!(
+            verify_log(std::slice::from_ref(&event)).err(),
+            Some(LogError::Abandonment)
+        );
+        // The same event with its genuine commitment is valid.
+        assert!(KeyState::incept(&resigned(&v(section, "inception"), &authority)).is_ok());
+    }
+}
+
+/// For every state of a valid log, the head has authority keys, a non-zero
+/// commitment and is not abandoned, or has none of the three (section
+/// 16.2 with ADR 0020); the kept form says the same.
+#[test]
+fn authority_keys_commitment_and_abandonment_go_together() {
+    let (_, _, state0, state1) = responder_log();
+    let ended = state1
+        .apply(&KeyEvent::decode(&v("responder", "abandonment")).unwrap())
+        .unwrap();
+    let initiator =
+        KeyState::incept(&KeyEvent::decode(&v("initiator", "inception")).unwrap()).unwrap();
+    for (state, abandoned) in [
+        (&state0, false),
+        (&state1, false),
+        (&initiator, false),
+        (&ended, true),
+    ] {
+        assert_eq!(state.is_abandoned(), abandoned);
+        assert_eq!(state.authority_keys().is_none(), abandoned);
+        assert_eq!(state.next_commitment() == &[0; 32], abandoned);
+        let kept = state.to_bytes();
+        let keys = &kept[72..72 + COMPOSITE_PUBLIC_KEY_LEN];
+        let next = &kept[KEY_STATE_LEN - 32..];
+        assert_eq!(keys.iter().all(|b| *b == 0), abandoned);
+        assert_eq!(next.iter().all(|b| *b == 0), abandoned);
+    }
+}
+
 #[test]
 fn a_rotation_that_breaks_a_rule_is_refused() {
     let (_, _, state0, state1) = responder_log();

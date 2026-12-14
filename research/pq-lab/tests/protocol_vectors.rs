@@ -277,6 +277,12 @@ fn the_events_form_a_valid_log_that_the_kits_rotate_and_abandon() {
         KeyState::incept(&i_inception).unwrap().identity.to_vec(),
         i.b("identity")
     );
+    // An inception that commits to nothing, signed by its own authority
+    // keys, is refused: an identity is not born abandoned (ADR 0020).
+    let mut born_abandoned = i_inception.clone();
+    born_abandoned.next = [0; 32];
+    born_abandoned.sign_with(&ia);
+    assert!(KeyState::incept(&born_abandoned).is_err());
 }
 
 #[test]

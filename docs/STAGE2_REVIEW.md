@@ -130,9 +130,9 @@ To write the vectors again (only to check that they reproduce):
 - The research lab's key event decoder does not check the Ed25519
   components of the keys it reads; the product's does (section 10.1).
   The vectors pass both.
-- `PROTOCOL.md` section 16.2 does not forbid an inception whose
-  commitment is all zero, an identity abandoned from its first event; the
-  code follows the text (`docs/REGRESSION.md` section 4).
+- `PROTOCOL.md` section 16.2 did not forbid an inception whose
+  commitment is all zero, an identity abandoned from its first event;
+  ADR 0020 amended rule 1 in Stage 2.1 (`docs/REGRESSION.md` section 4).
 - The fuzz targets ran 10 minutes each, the time the owner set for
   Stage 2; longer campaigns are for later stages.
 - No performance measurement of the product exists yet
