@@ -79,10 +79,22 @@ fn production_sources() -> Vec<(String, String)> {
     files
 }
 
+/// Whether `text` holds `word` as a whole identifier, not as part of a
+/// longer one: the Protocol v1 engine has types such as
+/// `ResponderAwaitingMessage3`, which are not the classical `Message3`.
+fn names(text: &str, word: &str) -> bool {
+    let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    text.match_indices(word).any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + word.len()..].chars().next();
+        !before.is_some_and(is_ident) && !after.is_some_and(is_ident)
+    })
+}
+
 fn files_naming(word: &str) -> Vec<String> {
     production_sources()
         .into_iter()
-        .filter(|(_, text)| text.contains(word))
+        .filter(|(_, text)| names(text, word))
         .map(|(name, _)| name)
         .collect()
 }
