@@ -19,6 +19,7 @@ monolith-core = { path = "../crates/monolith-core" }
 monolith-ui-model = { path = "../crates/monolith-ui-model" }
 tokio = { version = "1.53.1", default-features = false, features = ["rt"] }
 zeroize = { version = "1.9.0", default-features = false }
+sha2 = { version = "0.11.0", default-features = false }
 
 # This project is not a member of the main workspace. It needs a nightly
 # toolchain and has its own lock file.
@@ -183,6 +184,62 @@ bench = false
 [[bin]]
 name = "ui_model_sequence"
 path = "fuzz_targets/ui_model_sequence.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "v1_key_event"
+path = "fuzz_targets/v1_key_event.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "v1_log_page"
+path = "fuzz_targets/v1_log_page.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "v1_kit"
+path = "fuzz_targets/v1_kit.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "v1_card"
+path = "fuzz_targets/v1_card.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "v1_credential"
+path = "fuzz_targets/v1_credential.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "v1_fetch"
+path = "fuzz_targets/v1_fetch.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "v1_handshake_responder"
+path = "fuzz_targets/v1_handshake_responder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "v1_handshake_initiator"
+path = "fuzz_targets/v1_handshake_initiator.rs"
 test = false
 doc = false
 bench = false

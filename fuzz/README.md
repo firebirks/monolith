@@ -40,6 +40,14 @@ handshake with fixed ephemeral keys. The functions that allow this exist in
 | `socks_reply` | bytes from a SOCKS proxy after a CONNECT | a reply is complete exactly when its address type's bytes have arrived, never longer than `MAX_SOCKS_REPLY_LEN`; shorter prefixes are incomplete, not wrong; an error stays an error whatever follows |
 | `ui_present` | selector byte (expand, preview limit, no local name), then text | no panic; no invisible or direction-changing character reaches the output as itself, only as its `<U+XXXX>` mark (the class is written out in the target from `PROTOCOL.md` section 9); a text of at most 16 characters comes out exactly as the rules say; an unexpanded message is a prefix of the expanded one, holds fewer lines than `MAX_RENDERED_MESSAGE_LINES` and is collapsed exactly when lines were left out; a preview is one line within its limit, is the line itself when nothing is cut and ends in an ellipsis when something is; `sendable` agrees with a second statement (not only white space, at most `MAX_MESSAGE_BYTES`); the name helpers return the local name or the fallback built from the first group of the fingerprint |
 | `ui_model_sequence` | five-byte steps: user actions (select identity or conversation, dialogs, drafts, send), commands taken, answers to commands with any outcome built from small pools of handles of two identities, every kind of runtime event, stop, start | no panic; the identity shown is a listed one; a selected conversation belongs to its identity; every command taken carries the handles of one identity and a number above the one before; commands and notices stay within a constant times the steps; an answer to a number never issued, or already answered, changes nothing (everything the public accessors of the model show is equal before and after) |
+| `v1_key_event` | the bytes of a Protocol v1 key event | fails, or decodes to an event that encodes to the same bytes and whose signed bytes are its first 4073 bytes; it is accepted as an inception, or applied after the responder's inception or rotation, only if it is a genuine event of `docs/vectors/protocol-v1.txt` |
+| `v1_log_page` | the bytes of a log page | fails, or decodes to 1 to 8 events that encode to the same bytes; its events verify as a log only if they are a prefix of a genuine log of the vectors |
+| `v1_kit` | form selector, then a QR form or typed text | the QR form fails or decodes to a sheet that encodes to the same bytes; typed text fails or names a kit whose own typed text reads back to it; either matches the head of the responder's log only if it is the kit that log commits to |
+| `v1_card` | form selector, then a binary card or its text | fails, or decodes to a card that encodes to the same bytes (145 bytes, or 161 with a capability); text parses to a card whose canonical text parses to the same card |
+| `v1_credential` | the bytes of a credential | fails, or decodes to a credential that encodes to the same bytes; under the head of a party's log it verifies only if it is that party's genuine credential |
+| `v1_fetch` | mode, then a request, an answer, or the damage to the recorded answer | a request is accepted only with the tag its nonce and position give; the length of an answer is checked before its bytes are read; an answer opens only if it is the recorded one; the recorded answer opens, and fails with any byte changed |
+| `v1_handshake_responder` | mode, then messages 1 and 3 or the damage to the recorded ones | the recorded messages complete the handshake with the recorded messages 2 and 4, and fail with any byte changed; an accepted payload has a card without a capability, of another identity than the responder's, whose credential states the keys Noise received |
+| `v1_handshake_initiator` | mode, then messages 2 and 4 or the damage to the recorded ones | message 3 is written only after a message 2 that Noise accepts, which only the recorded responder can make; the recorded messages complete the handshake with the recorded message 3 and handshake hash, and fail with any byte changed |
 
 The property all of them share: for arbitrary input the code either rejects
 it or produces a valid bounded value, without a panic, without an allocation
@@ -72,10 +80,13 @@ in `monolith-tor` for the two Tor targets, `fuzz_seeds` in
 `monolith-storage` for `vault_payload` (payloads of version 1 and 2),
 `message_store` and `transfer_store`, `fuzz_seeds` in `monolith-core` for `contact_store`,
 `message_sequence` and `transfer_sequence`, and `fuzz_seeds` in `monolith-ui-model` for
-`ui_present` and `ui_model_sequence`. After a format change:
+`ui_present` and `ui_model_sequence`, and `v1::seeds` in
+`monolith-session` for the eight Protocol v1 targets, from the vectors of
+`docs/vectors/`. After a format change:
 
     MONOLITH_WRITE_FUZZ_SEEDS=1 cargo test -p monolith-protocol --test fuzz_seeds
     MONOLITH_WRITE_FUZZ_SEEDS=1 cargo test -p monolith-session seeds
+    MONOLITH_WRITE_FUZZ_SEEDS=1 cargo test -p monolith-session v1::seeds
     MONOLITH_WRITE_FUZZ_SEEDS=1 cargo test -p monolith-tor --test fuzz_seeds
     MONOLITH_WRITE_FUZZ_SEEDS=1 cargo test -p monolith-storage --test fuzz_seeds
     MONOLITH_WRITE_FUZZ_SEEDS=1 cargo test -p monolith-core --test fuzz_seeds
@@ -104,7 +115,19 @@ To check that the targets compile without running them:
 
 ## Status
 
-All twenty-two targets build (`fuzz_targets/session_fixtures.rs` holds
+Stage 2 of Protocol v1 added the eight `v1_` targets, for the decoders of
+`monolith-identity::v1` and `monolith-protocol::v1` and for the handshake
+engine and fetch of `monolith-session::v1`; `fuzz_targets/v1_fixtures.rs`
+holds their fixtures, read from `docs/vectors/`. Each ran for 30 seconds
+from its seeds on Windows under the address sanitizer on 2026-12-14
+(`v1_key_event` 30 thousand executions, `v1_log_page` 49 thousand,
+`v1_kit` 618 thousand, `v1_card` 1.6 million, `v1_credential` 30
+thousand, `v1_fetch` 12 thousand, `v1_handshake_responder` 8 thousand,
+`v1_handshake_initiator` 4 thousand), without a failure. That shows the
+targets work. It is not a fuzzing campaign; the longer runs the plan's
+acceptance criterion asks for have not been made.
+
+The twenty-two targets of the classical protocol build (`fuzz_targets/session_fixtures.rs` holds
 fixtures they share and is not one); Phase 4 added `vault_payload` and
 `contact_store` and extended `credential_sequence`, Phase 5 added
 `message_store` and `message_sequence`, and Phase 6 `ui_present` and

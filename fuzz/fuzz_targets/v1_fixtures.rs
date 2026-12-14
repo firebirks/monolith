@@ -1,0 +1,162 @@
+//! The parties of `docs/vectors/protocol-v1.txt` and the handshake of
+//! `docs/vectors/handshake-v1.txt`, for the Protocol v1 targets.
+//!
+//! The vectors were written by the lab and by `clatter`, which share no
+//! code with the product. The handshake with fixed randomness exists only
+//! in builds made by `cargo fuzz` and in the tests of `monolith-session`.
+
+// Each target uses a part of this file.
+#![allow(dead_code)]
+
+use std::sync::LazyLock;
+
+use monolith_identity::v1::{Identity, KeyEvent, KeyState, verify_log};
+use monolith_protocol::v1::{Card, Credential};
+use monolith_session::v1::{MessageRandomness, TransportSecretKeys};
+
+const PROTOCOL: &str = include_str!("../../docs/vectors/protocol-v1.txt");
+const HANDSHAKE: &str = include_str!("../../docs/vectors/handshake-v1.txt");
+
+fn value(file: &'static str, section: &str, key: &str) -> &'static str {
+    let header = format!("[{section}]");
+    let mut in_section = false;
+    for line in file.lines() {
+        if line.starts_with('[') {
+            in_section = line == header;
+        } else if in_section {
+            if let Some((k, v)) = line.split_once('=') {
+                if k == key {
+                    return v;
+                }
+            }
+        }
+    }
+    panic!("{section}.{key} not in the vectors");
+}
+
+fn unhex(text: &str) -> Vec<u8> {
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+/// A value of `protocol-v1.txt`.
+pub fn p(section: &str, key: &str) -> Vec<u8> {
+    unhex(value(PROTOCOL, section, key))
+}
+
+/// A text value of `protocol-v1.txt`.
+pub fn text(section: &str, key: &str) -> &'static str {
+    value(PROTOCOL, section, key)
+}
+
+/// A value of `handshake-v1.txt`.
+pub fn h(key: &str) -> Vec<u8> {
+    unhex(value(HANDSHAKE, "Monolith Protocol v1", key))
+}
+
+pub fn event(section: &str, key: &str) -> KeyEvent {
+    KeyEvent::decode(&p(section, key)).unwrap()
+}
+
+pub fn identity(section: &str) -> Identity {
+    Identity::from_bytes(p(section, "identity").try_into().unwrap())
+}
+
+pub fn card(section: &str) -> Card {
+    Card::decode(&p(section, "card")).unwrap()
+}
+
+pub fn credential(section: &str) -> Credential {
+    Credential::decode(&p(section, "credential")).unwrap()
+}
+
+/// The genuine events of the vectors, encoded.
+pub static GENUINE_EVENTS: LazyLock<Vec<Vec<u8>>> = LazyLock::new(|| {
+    vec![
+        p("responder", "inception"),
+        p("responder", "rotation"),
+        p("responder", "abandonment"),
+        p("initiator", "inception"),
+    ]
+});
+
+/// The responder's log: inception, rotation, abandonment.
+pub fn responder_log() -> Vec<KeyEvent> {
+    vec![
+        event("responder", "inception"),
+        event("responder", "rotation"),
+        event("responder", "abandonment"),
+    ]
+}
+
+/// The responder's state at the head of inception and rotation.
+pub static RESPONDER_HEAD: LazyLock<KeyState> =
+    LazyLock::new(|| verify_log(&responder_log()[..2]).unwrap());
+
+/// The initiator's state after its inception.
+pub static INITIATOR_HEAD: LazyLock<KeyState> =
+    LazyLock::new(|| KeyState::incept(&event("initiator", "inception")).unwrap());
+
+pub fn transport_keys(section: &str) -> TransportSecretKeys {
+    let mut seed = p(section, "transport_dh_secret");
+    seed.extend(p(section, "transport_kem_seed"));
+    TransportSecretKeys::from_seed(&seed.try_into().unwrap()).unwrap()
+}
+
+pub static INITIATOR_KEYS: LazyLock<TransportSecretKeys> =
+    LazyLock::new(|| transport_keys("initiator"));
+
+pub static RESPONDER_KEYS: LazyLock<TransportSecretKeys> =
+    LazyLock::new(|| transport_keys("responder"));
+
+fn stream<const N: usize>(label: &str) -> [u8; N] {
+    use sha2::{Digest, Sha256};
+    let mut out = Vec::new();
+    let mut counter: u64 = 0;
+    while out.len() < N {
+        let mut hasher = Sha256::new();
+        hasher.update(label.as_bytes());
+        hasher.update(counter.to_be_bytes());
+        out.extend_from_slice(&hasher.finalize());
+        counter += 1;
+    }
+    out.truncate(N);
+    out.try_into().unwrap()
+}
+
+/// The randomness of the recorded handshake: the initiator's message 1,
+/// the responder's message 2, the responder's message 4.
+pub fn recorded_randomness() -> [MessageRandomness; 3] {
+    let m: [u8; 64] = stream("pq-lab handshake randomness");
+    let first: [u8; 32] = m[..32].try_into().unwrap();
+    let second: [u8; 32] = m[32..].try_into().unwrap();
+    [
+        MessageRandomness::fixed(
+            stream("initiator ephemeral dh"),
+            stream("initiator ephemeral kem"),
+            first,
+        ),
+        MessageRandomness::fixed(
+            stream("responder ephemeral dh"),
+            stream("responder ephemeral kem"),
+            first,
+        ),
+        MessageRandomness::fixed([1; 32], [1; 64], second),
+    ]
+}
+
+/// A genuine input with one byte changed: the position as two bytes and
+/// the value to XOR. Returns the bytes and whether one was changed.
+pub fn damaged(genuine: &[u8], rest: &[u8]) -> Option<(Vec<u8>, bool)> {
+    let [high, low, damage, ..] = rest else {
+        return None;
+    };
+    let mut bytes = genuine.to_vec();
+    if *damage != 0 {
+        let position = usize::from(u16::from_be_bytes([*high, *low])) % bytes.len();
+        bytes[position] ^= damage;
+    }
+    Some((bytes, *damage != 0))
+}

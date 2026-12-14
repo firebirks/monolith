@@ -322,7 +322,7 @@ impl CompositeSecretKey {
     /// Signs with the deterministic variant of FIPS 204 (`rnd` all zero),
     /// as the test vectors do (section 20). Not for the protocol, which
     /// signs hedged.
-    #[cfg(any(test, fuzzing))]
+    #[cfg(test)]
     pub(crate) fn sign_deterministic(
         &self,
         context: SignatureContext,
