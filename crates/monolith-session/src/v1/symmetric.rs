@@ -133,6 +133,10 @@ impl CipherState {
 /// RFC 5869 with `salt = ck`, `info = ""`: `T(1) = HMAC(PRK, 0x01)`,
 /// `T(2) = HMAC(PRK, T(1) || 0x02)`, `T(3) = HMAC(PRK, T(2) || 0x03)`.
 fn hkdf<const N: usize>(ck: &[u8; HASH_LEN], ikm: &[u8]) -> Zeroizing<[[u8; HASH_LEN]; N]> {
+    // Noise asks for two or three outputs. With that bound the expansion
+    // below cannot fail, so the zero output of the failure branch is
+    // unreachable; a call with another N does not compile.
+    const { assert!(N == 2 || N == 3) };
     let mut okm = Zeroizing::new([0_u8; 96]);
     let mut out = Zeroizing::new([[0_u8; HASH_LEN]; N]);
     let wanted = HASH_LEN.saturating_mul(N);
@@ -176,9 +180,9 @@ impl SymmetricState {
 
     /// MixKey.
     pub(crate) fn mix_key(&mut self, ikm: &[u8]) {
-        let [ck, k] = *hkdf::<2>(&self.ck, ikm);
-        *self.ck = ck;
-        self.cipher = CipherState::with_key(&k);
+        let [ck, k] = &*hkdf::<2>(&self.ck, ikm);
+        *self.ck = *ck;
+        self.cipher = CipherState::with_key(k);
     }
 
     /// MixHash.
@@ -191,10 +195,10 @@ impl SymmetricState {
 
     /// MixKeyAndHash.
     pub(crate) fn mix_key_and_hash(&mut self, ikm: &[u8]) {
-        let [ck, temp_h, k] = *hkdf::<3>(&self.ck, ikm);
-        *self.ck = ck;
-        self.mix_hash(&temp_h);
-        self.cipher = CipherState::with_key(&k);
+        let [ck, temp_h, k] = &*hkdf::<3>(&self.ck, ikm);
+        *self.ck = *ck;
+        self.mix_hash(temp_h);
+        self.cipher = CipherState::with_key(k);
     }
 
     /// EncryptAndHash.
@@ -226,8 +230,8 @@ impl SymmetricState {
     /// Split: the first cipher state is for messages from the initiator to
     /// the responder, the second for the other direction.
     pub(crate) fn split(&self) -> (CipherState, CipherState) {
-        let [k1, k2] = *hkdf::<2>(&self.ck, &[]);
-        (CipherState::with_key(&k1), CipherState::with_key(&k2))
+        let [k1, k2] = &*hkdf::<2>(&self.ck, &[]);
+        (CipherState::with_key(k1), CipherState::with_key(k2))
     }
 
     /// The handshake hash.

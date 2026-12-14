@@ -182,6 +182,20 @@ impl Side {
     }
 }
 
+/// The SHA-256 of the vector file as `xsnow` wrote it, so that a change
+/// to the file is a change to this test.
+const VECTORS_SHA256: &str = "3fb325cc6110320771359af0f427339201607a9f60b841c256ca7726a99a537f";
+
+#[test]
+fn the_snow_vectors_are_the_recorded_ones() {
+    use sha2::{Digest, Sha256};
+    let digest: String = Sha256::digest(VECTORS.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(digest, VECTORS_SHA256);
+}
+
 #[test]
 fn the_noise_core_replays_the_snow_handshakes() {
     let cases = cases();

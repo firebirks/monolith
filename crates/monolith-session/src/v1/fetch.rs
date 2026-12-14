@@ -117,11 +117,15 @@ impl FetchKeys {
     ) -> Result<Vec<u8>, EngineError> {
         let mut salt = [0_u8; FETCH_SALT_LEN];
         getrandom::fill(&mut salt).map_err(|_| EngineError::Randomness)?;
-        self.seal_answer_with_salt(request, &salt, page, credential)
+        self.seal(request, &salt, page.encode(), credential)
     }
 
-    /// `u32 length || salt || ChaCha20-Poly1305(K, nonce = 12 zero bytes,
-    /// ad = request, page || credential)` (section 18.2).
+    /// [`FetchKeys::seal_answer`] with a chosen salt, for the test vectors
+    /// and the fuzz targets only. The key of an answer is unique only
+    /// while its salt is: two answers to one request under one salt would
+    /// reuse the key with the same nonce, so no production build can
+    /// choose it.
+    #[cfg(any(test, fuzzing))]
     pub fn seal_answer_with_salt(
         &self,
         request: &[u8; FETCH_REQUEST_LEN],
@@ -129,8 +133,32 @@ impl FetchKeys {
         page: &LogPage,
         credential: &Credential,
     ) -> Result<Vec<u8>, EngineError> {
+        self.seal(request, salt, page.encode(), credential)
+    }
+
+    /// Seals bytes in place of a page, for the tests of an answer that
+    /// opens and does not decode.
+    #[cfg(test)]
+    pub(crate) fn seal_raw_page(
+        &self,
+        request: &[u8; FETCH_REQUEST_LEN],
+        page: Vec<u8>,
+        credential: &Credential,
+    ) -> Result<Vec<u8>, EngineError> {
+        self.seal(request, &[7; FETCH_SALT_LEN], page, credential)
+    }
+
+    /// `u32 length || salt || ChaCha20-Poly1305(K, nonce = 12 zero bytes,
+    /// ad = request, page || credential)` (section 18.2).
+    fn seal(
+        &self,
+        request: &[u8; FETCH_REQUEST_LEN],
+        salt: &[u8; FETCH_SALT_LEN],
+        page: Vec<u8>,
+        credential: &Credential,
+    ) -> Result<Vec<u8>, EngineError> {
         let key = self.answer_key(request, salt);
-        let mut body = page.encode();
+        let mut body = page;
         body.extend_from_slice(&credential.encode());
         let tag = ChaCha20Poly1305::new((&*key).into())
             .encrypt_inout_detached(&[0_u8; 12].into(), request, body.as_mut_slice().into())
@@ -155,13 +183,17 @@ impl FetchKeys {
 
     /// Opens the rest of an answer to `request`, the `length` bytes after
     /// the length field, and decodes the page and the credential in it.
-    /// The caller has checked `length` with [`answer_length`] before it
-    /// read them. Nothing of the plaintext is returned on a failure.
+    /// The caller checks `length` with [`answer_length`] before it reads
+    /// them (section 18.4); the length of `rest` is checked again here, so
+    /// that nothing larger than an answer can be is copied. Nothing of the
+    /// plaintext is returned on a failure.
     pub fn open_answer(
         &self,
         request: &[u8; FETCH_REQUEST_LEN],
         rest: &[u8],
     ) -> Result<(LogPage, Credential), EngineError> {
+        let length = u32::try_from(rest.len()).map_err(|_| EngineError::Length)?;
+        answer_length(length.to_be_bytes())?;
         let (salt, sealed) = rest
             .split_first_chunk::<FETCH_SALT_LEN>()
             .ok_or(EngineError::Length)?;

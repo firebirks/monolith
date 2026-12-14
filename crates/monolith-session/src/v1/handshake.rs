@@ -395,9 +395,9 @@ impl<'k> InitiatorReadyForMessage3<'k> {
     }
 
     /// Writes message 3 with any payload of the right length, for the
-    /// tests of the responder's checks only.
-    #[cfg(test)]
-    pub(crate) fn write_message_3_unchecked(
+    /// tests and the fuzz targets of the responder's checks only.
+    #[cfg(any(test, fuzzing))]
+    pub fn write_message_3_unchecked(
         self,
         payload: &[u8; MESSAGE3_PAYLOAD_LEN],
     ) -> Result<(InitiatorAwaitingMessage4<'k>, [u8; MESSAGE3_LEN]), EngineError> {
@@ -605,17 +605,17 @@ impl ResponderAwaitingMessage3 {
         // se
         self.ss.mix_key(self.ephemeral.dh(&rs_x)?.as_slice());
         // payload
-        let payload: [u8; MESSAGE3_PAYLOAD_LEN] = self
-            .ss
-            .decrypt_and_hash(sealed_payload)?
-            .as_slice()
-            .try_into()
-            .map_err(|_| EngineError::Length)?;
+        let opened = self.ss.decrypt_and_hash(sealed_payload)?;
+        let mut payload = Zeroizing::new([0_u8; MESSAGE3_PAYLOAD_LEN]);
+        if opened.len() != MESSAGE3_PAYLOAD_LEN {
+            return Err(EngineError::Length);
+        }
+        payload.copy_from_slice(&opened);
 
         Ok(ResponderReceivedMessage3 {
             ss: self.ss,
             initiator: TransportKeys::new(rs_x, rs_k),
-            payload: Zeroizing::new(payload),
+            payload,
         })
     }
 }

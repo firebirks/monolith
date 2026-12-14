@@ -153,6 +153,16 @@ fn seeds() -> Vec<(String, Vec<u8>)> {
         "v1_handshake_responder/damaged_message3.bin",
         damage(5000, 0x01),
     );
+    add(
+        "v1_handshake_responder/payload_initiator.bin",
+        with_mode(2, &p("initiator", "message3_payload")),
+    );
+    let mut own = p("responder", "card");
+    own.extend(p("responder", "credential"));
+    add(
+        "v1_handshake_responder/payload_responder.bin",
+        with_mode(2, &own),
+    );
 
     let mut initiator_stream = h("message2");
     initiator_stream.extend(h("message4"));

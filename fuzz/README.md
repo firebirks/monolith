@@ -46,7 +46,7 @@ handshake with fixed ephemeral keys. The functions that allow this exist in
 | `v1_card` | form selector, then a binary card or its text | fails, or decodes to a card that encodes to the same bytes (145 bytes, or 161 with a capability); text parses to a card whose canonical text parses to the same card |
 | `v1_credential` | the bytes of a credential | fails, or decodes to a credential that encodes to the same bytes; under the head of a party's log it verifies only if it is that party's genuine credential |
 | `v1_fetch` | mode, then a request, an answer, or the damage to the recorded answer | a request is accepted only with the tag its nonce and position give; the length of an answer is checked before its bytes are read; an answer opens only if it is the recorded one; the recorded answer opens, and fails with any byte changed |
-| `v1_handshake_responder` | mode, then messages 1 and 3 or the damage to the recorded ones | the recorded messages complete the handshake with the recorded messages 2 and 4, and fail with any byte changed; an accepted payload has a card without a capability, of another identity than the responder's, whose credential states the keys Noise received |
+| `v1_handshake_responder` | mode, then messages 1 and 3, the damage to the recorded ones, or an arbitrary payload for a valid message 3 | the recorded messages complete the handshake with the recorded messages 2 and 4, and fail with any byte changed; an accepted payload, arbitrary ones included, has a card without a capability, of another identity than the responder's, that agrees with its credential field by field, and a credential that states the keys Noise received |
 | `v1_handshake_initiator` | mode, then messages 2 and 4 or the damage to the recorded ones | message 3 is written only after a message 2 that Noise accepts, which only the recorded responder can make; the recorded messages complete the handshake with the recorded message 3 and handshake hash, and fail with any byte changed |
 
 The property all of them share: for arbitrary input the code either rejects
@@ -123,7 +123,12 @@ from its seeds on Windows under the address sanitizer on 2026-12-14
 (`v1_key_event` 30 thousand executions, `v1_log_page` 49 thousand,
 `v1_kit` 618 thousand, `v1_card` 1.6 million, `v1_credential` 30
 thousand, `v1_fetch` 12 thousand, `v1_handshake_responder` 8 thousand,
-`v1_handshake_initiator` 4 thousand), without a failure. That shows the
+`v1_handshake_initiator` 4 thousand), without a failure. After the
+review of Stage 2 gave `v1_handshake_responder` a mode in which the
+payload of message 3 is arbitrary, it and the two other changed targets
+ran 30 seconds again (`v1_handshake_responder` 9.7 thousand executions,
+`v1_fetch` 12.7 thousand, `v1_handshake_initiator` 4.9 thousand),
+without a failure. That shows the
 targets work. It is not a fuzzing campaign; the longer runs the plan's
 acceptance criterion asks for have not been made.
 

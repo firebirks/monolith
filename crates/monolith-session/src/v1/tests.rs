@@ -610,6 +610,146 @@ fn the_responder_checks_the_payload_of_message_3() {
     );
 }
 
+/// The initiator's credential issued again under its head with the
+/// authority keys of the vectors, at another epoch or with another
+/// endpoint.
+fn initiator_credential_with(
+    epoch: u64,
+    endpoint: &monolith_identity::OnionServiceKey,
+) -> Credential {
+    let state = KeyState::incept(&KeyEvent::decode(&p("initiator", "inception")).unwrap()).unwrap();
+    let authority = monolith_identity::v1::CompositeSecretKey::from_seed(
+        &p("initiator", "authority0_private").try_into().unwrap(),
+    )
+    .unwrap();
+    Credential::issue(
+        &state,
+        &authority,
+        monolith_identity::EndpointEpoch::new(epoch).unwrap(),
+        transport_keys("initiator").public_keys(),
+        endpoint,
+    )
+    .unwrap()
+}
+
+#[test]
+fn the_responder_wants_the_credential_at_the_card_s_position() {
+    let initiator_keys = transport_keys("initiator");
+    let card = card("initiator");
+    let own_endpoint = *credential("initiator").endpoint();
+    // Issued again as it is: the same position, accepted.
+    let same = initiator_credential_with(1, &own_endpoint);
+    assert!(responder_check(&initiator_keys, &payload_of(&card, &same)).is_ok());
+    // A newer epoch than the card: a successor, which section 4.4 check
+    // 4 does not accept in message 3.
+    let newer = initiator_credential_with(2, &own_endpoint);
+    assert_eq!(
+        responder_check(&initiator_keys, &payload_of(&card, &newer)).err(),
+        Some(EngineError::Payload)
+    );
+    // The card's epoch, another endpoint.
+    let other_endpoint = *credential("responder").endpoint();
+    let moved = initiator_credential_with(1, &other_endpoint);
+    assert_eq!(
+        responder_check(&initiator_keys, &payload_of(&card, &moved)).err(),
+        Some(EngineError::Payload)
+    );
+    // A card whose flags announce a capability cannot be the 145 bytes of
+    // the payload: it does not decode, so check 3 refuses it.
+    let mut with_flag = payload_of(&card, &credential("initiator"));
+    let capability_card = p("responder", "card_capability");
+    with_flag[..CARD_LEN].copy_from_slice(&capability_card[..CARD_LEN]);
+    assert_eq!(
+        responder_check(&initiator_keys, &with_flag).err(),
+        Some(EngineError::Payload)
+    );
+}
+
+#[test]
+fn messages_2_3_and_4_of_the_wrong_length_are_refused() {
+    let initiator_keys = transport_keys("initiator");
+    let responder_keys = transport_keys("responder");
+    for (len, expected) in [
+        (MESSAGE2_LEN - 1, EngineError::Length),
+        (MESSAGE2_LEN + 1, EngineError::Length),
+        (0, EngineError::Length),
+    ] {
+        let [r1, _, _] = recorded_randomness();
+        let (initiator, _) = initiator_start_fixed(
+            &initiator_keys,
+            &identity("responder"),
+            responder_keys.public_keys(),
+            &r1,
+        )
+        .unwrap();
+        let mut bytes = h("message2");
+        bytes.resize(len, 0);
+        assert_eq!(
+            initiator.read_message_2(&bytes).err(),
+            Some(expected),
+            "2: {len}"
+        );
+    }
+    for len in [MESSAGE3_LEN - 1, MESSAGE3_LEN + 1, MESSAGE3_LEN + 16] {
+        let (_, responder) = up_to_message_3(&initiator_keys, &responder_keys);
+        let mut bytes = h("message3");
+        bytes.resize(len, 0);
+        assert_eq!(
+            responder.read_message_3(&bytes).err(),
+            Some(EngineError::Length),
+            "3: {len}"
+        );
+    }
+    for len in [MESSAGE4_LEN - 1, MESSAGE4_LEN + 1, 16] {
+        let (initiator, _) = up_to_message_3(&initiator_keys, &responder_keys);
+        let (initiator, _) = initiator
+            .write_message_3(&card("initiator"), &credential("initiator"))
+            .unwrap();
+        let mut bytes = h("message4");
+        bytes.resize(len, 0);
+        assert_eq!(
+            initiator.read_message_4(&bytes).err(),
+            Some(EngineError::Length),
+            "4: {len}"
+        );
+    }
+}
+
+#[test]
+fn invalid_ephemeral_keys_in_message_2_are_refused() {
+    let initiator_keys = transport_keys("initiator");
+    let responder_keys = transport_keys("responder");
+    let order_8: [u8; 32] =
+        unhex("e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800")
+            .try_into()
+            .unwrap();
+    let mut cases: Vec<Vec<u8>> = Vec::new();
+    for point in [[0_u8; 32], order_8] {
+        let mut bytes = h("message2");
+        bytes[1568..1600].copy_from_slice(&point);
+        cases.push(bytes);
+    }
+    // The responder's ephemeral ML-KEM key, never used, is checked too.
+    let mut bytes = h("message2");
+    bytes[1600] = 0xff;
+    bytes[1601] |= 0x0f;
+    cases.push(bytes);
+    for bytes in cases {
+        let [r1, _, _] = recorded_randomness();
+        let (initiator, _) = initiator_start_fixed(
+            &initiator_keys,
+            &identity("responder"),
+            responder_keys.public_keys(),
+            &r1,
+        )
+        .unwrap();
+        assert_eq!(
+            initiator.read_message_2(&bytes).err(),
+            Some(EngineError::InvalidKey)
+        );
+    }
+}
+
 #[test]
 fn debug_output_shows_no_secret() {
     let keys = transport_keys("responder");
@@ -709,10 +849,42 @@ fn an_answer_opens_only_for_its_request_and_its_credential() {
             "{index}"
         );
     }
-    // Too short to hold a salt, a credential and a tag.
+    // Not the length of an answer: too short, one byte more or less.
     assert_eq!(
         keys.open_answer(&request, &answer[4..40]).err(),
         Some(EngineError::Length)
+    );
+    assert_eq!(
+        keys.open_answer(&request, &answer[4..answer.len() - 1])
+            .err(),
+        Some(EngineError::Length)
+    );
+    let mut longer = answer[4..].to_vec();
+    longer.push(0);
+    assert_eq!(
+        keys.open_answer(&request, &longer).err(),
+        Some(EngineError::Length)
+    );
+}
+
+#[test]
+fn an_answer_that_opens_but_holds_no_page_is_malformed() {
+    let keys = fetch_keys();
+    let request = keys.request(0).unwrap();
+    // A page of the right length whose header is wrong: it authenticates,
+    // then fails to decode.
+    let mut page = p("responder", "page0");
+    page[0] ^= 0xff;
+    let answer = keys
+        .seal_raw_page(&request, page, &credential("responder"))
+        .unwrap();
+    assert_eq!(
+        answer_length(answer[..4].try_into().unwrap()),
+        Ok(answer.len() - 4)
+    );
+    assert_eq!(
+        keys.open_answer(&request, &answer[4..]).err(),
+        Some(EngineError::Malformed)
     );
 }
 
