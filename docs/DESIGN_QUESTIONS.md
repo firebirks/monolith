@@ -4039,3 +4039,34 @@ The specification of Monolith Protocol v1 is frozen. With it the owner
 accepted Stage 1 and authorized Stage 2 of `IMPLEMENTATION_PLAN.md`;
 Stage 3 needs its own authorization. The priority is the first public
 beta.
+
+### 17.9 The removal of `snow` moves to Stage 3 (2026-12-13)
+
+Stage 2 of `IMPLEMENTATION_PLAN.md` listed the removal of `snow`, the
+resolver and the advisory exception. The classical session cannot leave
+before the hybrid one replaces it in the product, and that replacement,
+the handshake on the stream with admission and key confirmation, is
+Stage 3. Removing `snow` in Stage 2 would have meant wiring the new
+engine into the product early, which is Stage 3 work, or leaving the
+product without a session.
+
+The owner moved the removal of `snow` to Stage 3 and amended the
+acceptance criteria of Stage 2 accordingly, without a change to the
+frozen specification:
+
+- Stage 2 builds and verifies the cryptographic layer of Monolith
+  Protocol v1 beside the classical code, unwired: `monolith-identity::v1`,
+  the structures of `monolith-protocol::v1`, and `monolith-session::v1`
+  with the dedicated engine, the transport keys and the cryptography of
+  the fetch.
+- The two engines live side by side only for the time of development and
+  independent verification. Monolith has never been released, so there
+  is no obligation of backward compatibility, migration or continued
+  support of the classical protocol.
+- When Stage 3 is authorized, its switch removes the classical session,
+  `snow` and every fallback path at once, with no dual-protocol mode, no
+  compatibility negotiation and no architecture kept for the transition.
+  The classical baseline stays available through its tag
+  (`baseline-classical`), not in the product.
+- Stage 3 stays unauthorized.
+
