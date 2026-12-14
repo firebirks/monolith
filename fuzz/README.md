@@ -128,9 +128,26 @@ review of Stage 2 gave `v1_handshake_responder` a mode in which the
 payload of message 3 is arbitrary, it and the two other changed targets
 ran 30 seconds again (`v1_handshake_responder` 9.7 thousand executions,
 `v1_fetch` 12.7 thousand, `v1_handshake_initiator` 4.9 thousand),
-without a failure. That shows the
-targets work. It is not a fuzzing campaign; the longer runs the plan's
-acceptance criterion asks for have not been made.
+without a failure. Those runs showed that the targets work.
+
+The time the plan's acceptance criterion for Stage 2 asks for was set by
+the owner on 2026-12-14 at 10 minutes per target. On commit d80d7ca each
+target ran 10 minutes from its seeds, one at a time, on Windows under the
+address sanitizer, without a failure and without an artifact:
+
+| Target | Executions | Corpus at the end |
+| --- | ---: | ---: |
+| `v1_key_event` | 806 041 | 93 |
+| `v1_log_page` | 1 211 985 | 106 |
+| `v1_kit` | 20 459 836 | 112 |
+| `v1_card` | 65 499 142 | 128 |
+| `v1_credential` | 1 044 113 | 120 |
+| `v1_fetch` | 387 915 | 12 |
+| `v1_handshake_responder` | 302 133 | 66 |
+| `v1_handshake_initiator` | 180 297 | 54 |
+
+The machine ran other work at the same time, which changes the number of
+executions, not the outcome.
 
 The twenty-two targets of the classical protocol build (`fuzz_targets/session_fixtures.rs` holds
 fixtures they share and is not one); Phase 4 added `vault_payload` and

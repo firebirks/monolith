@@ -133,11 +133,8 @@ To write the vectors again (only to check that they reproduce):
 - `PROTOCOL.md` section 16.2 does not forbid an inception whose
   commitment is all zero, an identity abandoned from its first event; the
   code follows the text (`docs/REGRESSION.md` section 4).
-- `cargo deny check` reports yanked crates (`owned_ttf_parser` 0.25.1,
-  `serde` 1.0.229 and its two companions) in the desktop's dependency
-  graph; they are not part of Stage 2.
-- The fuzz targets have run as smoke tests only; the time the plan's
-  acceptance criterion asks for is still to be agreed.
+- The fuzz targets ran 10 minutes each, the time the owner set for
+  Stage 2; longer campaigns are for later stages.
 - No performance measurement of the product exists yet
   (`docs/REGRESSION.md` section 3).
 - Results of the internal review of Stage 2 are in `docs/REGRESSION.md`

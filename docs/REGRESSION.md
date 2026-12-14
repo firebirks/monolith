@@ -99,9 +99,9 @@ to be replaced. The lists are reproduced with `cargo test --workspace
 | Unsafe code in new dependencies | | `num-traits` 1 block, `sponge-cursor` 5 | expected PQ regression | `DEPENDENCIES.md`; none in Monolith |
 | `snow` | present | present, removed at Stage 3 | unchanged | section 17.9 |
 | Minimum Rust version | 1.85 | 1.87 | expected PQ regression | PQ-11; `ml-kem` and `ml-dsa` need 1.87 |
-| Platforms | Linux and Windows in CI | built and tested on Windows x86_64 here; CI not run on the Stage 2 commits, which are not pushed | not yet measured | the new crates are pure Rust, with no assembly and no C |
+| Platforms | Linux and Windows in CI | Linux and Windows in CI (run 49237793654 on d80d7ca), Rust 1.87 and stable | unchanged | the new crates are pure Rust, with no assembly and no C; section 5 |
 | Error behaviour | every handshake failure closes the stream the same way; typed local errors | the same for the v1 engine: one local `EngineError`, nothing sent on a failure, no fallback to the classical handshake | unchanged | section 4.5; the v1 tests |
-| `cargo deny check` | advisories fail: 5 yanked crates | advisories fail: 4 yanked crates, none added by Stage 2; bans, licences and sources pass | unchanged for Stage 2 | section 6 |
+| `cargo deny check` | advisories fail: 5 yanked crates | passes since 009ca83, which replaced the 4 yanked crates left | improvement | section 6 |
 
 The lab's size table (`research/pq-lab/results/bench-hybrid-windows.md`)
 gives 7472 bytes for the frame of the initiator's log of one event. The
@@ -137,9 +137,6 @@ runs is recorded as inconclusive.
   (`research/pq-lab/README.md`, the private Chutney network) gives the
   research engine's figures; the product's are measured in Stage 5 with
   the private Tor network test.
-- The fuzz targets `v1_*` for the agreed time (`fuzz/README.md`). So far
-  each has run 30 seconds as a smoke test.
-- The CI matrix on the Stage 2 commits, when the branch is pushed.
 
 ## 4. Review of Stage 2
 
@@ -200,8 +197,16 @@ work running on the machine:
 - `cargo clippy --workspace --all-targets --locked -- -D warnings` (Rust
   1.95.0): no warning. `cargo +1.87 check --workspace --all-targets
   --locked`: passes. `cargo fmt --all --check`: passes.
-- The fuzz project builds with `--cfg fuzzing` on nightly; the eight
-  `v1_*` targets ran 30 seconds each without a failure (`fuzz/README.md`).
+- The fuzz project builds with `--cfg fuzzing` on nightly. On d80d7ca
+  the eight `v1_*` targets ran 10 minutes each, the time the owner set,
+  without a failure (`fuzz/README.md`).
+- CI, run 49237793654 on d80d7ca, the first push of the Stage 2 commits:
+  `test` (Linux), `test-windows`, `msrv` (1.87), `stable`, `clippy`,
+  `fmt`, `doc`, `audit`, `fuzz-build` and the three shards of
+  `p9s-windows-toolkit` passed; `deny` failed on the four yanked crates
+  of section 6, which 009ca83 replaced.
+- On 009ca83 the same workspace run, clippy and Rust 1.87 check pass
+  again: 86 binaries, 1472 passed, 0 failed, 3 ignored.
 
 An earlier run, on e1d8813, failed one test, the S51 structure test of
 `monolith-core` (section 4), and stopped there. It was not dismissed: the
@@ -209,13 +214,14 @@ cause was found and fixed in bc7ee0e before the run above.
 
 ## 6. Dependencies checked
 
-- `cargo deny check` on the candidate: advisories fail on four yanked
-  crates, `owned_ttf_parser` 0.25.1, `serde`, `serde_core` and
-  `serde_derive` 1.0.229, which the desktop's graph pulls; bans, licences
-  and sources pass. At the baseline the same check fails on five yanked
-  crates, the same four and `pin-project-lite` 0.2.17, which Stage 1
-  updated. Stage 2 adds none.
-- `cargo audit` on the candidate: no vulnerability in 455 packages; four
+- `cargo deny check`: at the baseline, advisories fail on five yanked
+  crates. Stage 1 replaced `pin-project-lite` 0.2.17. The other four,
+  `owned_ttf_parser` 0.25.1 and `serde`, `serde_core` and `serde_derive`
+  1.0.229, pulled by the desktop's graph, were replaced in 009ca83
+  (`serde` 1.0.230, `owned_ttf_parser` 0.25.3 with `ab_glyph` 0.2.33,
+  which 0.25.3 needs). The check now passes: advisories, bans, licences
+  and sources. Stage 2 added no yanked crate.
+- `cargo audit` on d80d7ca: no vulnerability in 455 packages; four
   warnings, the same yanked crates.
 - Wycheproof and CCTV, run once outside the repository against `ml-kem`
   0.3.7 and `ml-dsa` 0.1.3 with the product's features, and against the
