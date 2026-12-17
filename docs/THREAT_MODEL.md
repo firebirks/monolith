@@ -1498,7 +1498,11 @@ learns nothing of what R holds.
   exactly the initiator's static keys, as a verified credential binds
   them), the transcript hash as associated data, and AEAD nonces. A
   positive result covers the handshake as modelled and nothing else: it is
-  not a proof of the protocol. A symbolic model cannot show computational
+  not a proof of the protocol. It concerns transport keys; about
+  identities, their logs, rotation, recovery and the first contact the
+  model says nothing. In the model the responder accepts only after the
+  initiator's first frame. The engine holds to that order since Stage 2.1,
+  where before it left it to its caller; `RESULTS.md` compares the two. A symbolic model cannot show computational
   bounds, the quality of the dual-PRF combination, side channels or
   partial breaks.
 - Independent vectors. Measured, `research/pq-lab/tests/vectors.rs`, from

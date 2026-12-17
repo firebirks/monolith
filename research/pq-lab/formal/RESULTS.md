@@ -130,3 +130,50 @@ it; with the two together every query of `dh` is answered.
   not queried.
 - The result concerns this model of the handshake. It is not a proof of
   the handshake as implemented, and not a proof of Monolith Protocol v1.
+
+## The model and the engine of the product
+
+Compared on 2026-12-17 with `crates/monolith-session/src/v1/handshake.rs`
+as it is after Stage 2.1. A comparison by reading, not a proof that the
+code refines the model.
+
+| In the model | In the engine |
+| --- | --- |
+| The responder raises `ResponderAccepts` only after the initiator's first frame decrypts | Message 4 leaves a `ResponderUnconfirmed`, which can neither send nor receive. `confirm` takes the first frame and gives the next state only if it opens. Until Stage 2.1 the responder had a usable transport as soon as it had written message 4, and the order was left to the caller; the correspondence of query 4 did not carry over to such a caller (experiment E2) |
+| The responder goes on only with the static keys of the one honest initiator (`if si = is then if ski = ik`), which stands for the whole identity layer | `ResponderConfirmed` gives a transport only together with an `AuthenticatedInitiator`, which `authenticate` makes from the key state that the caller verified from a log, if the credential of message 3 verifies under it and states the static keys Noise received. The one other way out, `ResponderBehindLog`, for an initiator behind its own log, can only send. Where the log comes from, and whether its head is the one the responder already knows, is the caller's part: Stage 3 |
+| The initiator accepts after message 4 | `read_message_4` gives the transport, after the tag of message 4 |
+
+So the order in which the responder accepts no longer separates the two.
+The identity layer still does: the model replaces it by a comparison with
+the right keys. Queries 1 to 5 therefore say something about transport
+keys, and nothing about an identity, its log, its rotation, its recovery
+or the first contact.
+
+What the product has tests for and the model says nothing about: the
+prologue and with it the responder's identity, the binding of the
+cleartext parts by the transcript hash, the validity checks of keys, the
+fetch, and the credentials and logs. Not verified by either: forward
+secrecy and key compromise impersonation of the product's engine (the
+lab's matrix measures them for the lab's), identity hiding as
+indistinguishability, and the identity layer with one signature family
+broken, which rests on the argument that both signatures must verify.
+
+## Proposals for a later campaign
+
+None of these was started. Each needs the machine for itself for hours.
+
+1. Two or more identities on each side and a dishonest one among them,
+   with the responder's identity in the prologue: the correspondences then
+   cover misbinding and unknown key share.
+2. A phase after the sessions in which the static keys leak, and one in
+   which the keys of one side leak before: forward secrecy and key
+   compromise impersonation.
+3. The credential as a composite signature over identity and transport
+   keys, with one signature family broken, in place of the comparison with
+   the honest keys; the key state as given.
+4. The log alone, without the handshake: an inception, rotations and an
+   abandonment as signed events, and the question whether two verifiers
+   that accept the same head hold the same keys. ProVerif handles unbounded
+   chains badly; Tamarin is the better candidate.
+5. Two processes that differ only in the initiator's identity: identity
+   hiding as an equivalence.
