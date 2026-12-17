@@ -6,7 +6,9 @@ use core::time::Duration;
 use monolith_identity::v1::{KeyEvent, KeyLog};
 use monolith_protocol::ProtocolError;
 use monolith_protocol::limits::HANDSHAKE_TIMEOUT;
-use monolith_protocol::v1::limits::{FETCH_TIMEOUT, MAX_FETCH_REQUESTS_PER_STREAM};
+use monolith_protocol::v1::limits::{
+    FETCH_ANSWER_TIMEOUT, FETCH_TIMEOUT, MAX_FETCH_REQUESTS_PER_STREAM,
+};
 use monolith_protocol::v1::{
     Card, CredentialChange, HeldIdentity, Holding, LogChange, LogPage, PagePlace, PeerRecord,
     VerifiedCredential,
@@ -423,24 +425,23 @@ fn a_stalled_fetch_times_out() {
         panic!("the log is longer");
     };
     // The clock of the fetch is the stream's and does not begin again with a
-    // request. The one of the handshake begins again with an answer.
-    assert_eq!(next.deadline(), Some(after(FETCH_TIMEOUT)));
+    // request: an answer adds one stage. The one of the handshake begins
+    // again with an answer.
+    let second = FETCH_TIMEOUT + FETCH_ANSWER_TIMEOUT;
+    assert_eq!(next.deadline(), Some(after(second)));
     let written = after(Duration::from_secs(20));
     let stream = answer.written(written);
     assert_eq!(stream.deadline(), written.checked_add(HANDSHAKE_TIMEOUT));
     assert_eq!(
         stream
-            .read_start(next.request(), after(FETCH_TIMEOUT + late))
+            .read_start(next.request(), after(second + late))
             .err(),
         Some(TIMED_OUT)
     );
     let stream = answered(InboundStream::new(bob, start()), next.request()).written(written);
     let (_, message_1) = dial(party(ALICE), bob.credential()).unwrap();
     let StreamStart::Handshake(responder) = stream
-        .read_start(
-            message_1.first_chunk().unwrap(),
-            after(FETCH_TIMEOUT + late),
-        )
+        .read_start(message_1.first_chunk().unwrap(), after(second + late))
         .unwrap()
     else {
         panic!("message 1 taken as a request");
@@ -448,7 +449,7 @@ fn a_stalled_fetch_times_out() {
     assert_eq!(responder.deadline(), written.checked_add(HANDSHAKE_TIMEOUT));
     assert!(
         responder
-            .read_message_1(message_1.last_chunk().unwrap(), after(FETCH_TIMEOUT + late))
+            .read_message_1(message_1.last_chunk().unwrap(), after(second + late))
             .is_ok()
     );
 }

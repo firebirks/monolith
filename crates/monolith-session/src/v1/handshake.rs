@@ -46,9 +46,10 @@ use monolith_identity::redact::REDACTED;
 use monolith_identity::v1::{Identity, KeyLog, TRANSPORT_COMMITMENT_LEN};
 use monolith_protocol::ProtocolError;
 use monolith_protocol::card::InvitationCapability;
-use monolith_protocol::limits::HANDSHAKE_TIMEOUT;
+use monolith_protocol::limits::{HANDSHAKE_TIMEOUT, UNKNOWN_SESSION_TIMEOUT};
 use monolith_protocol::v1::body::Message;
 use monolith_protocol::v1::frame::{Expected, OuterDecoder, encode_outer};
+use monolith_protocol::v1::limits::{confirmation_timeout, handshake_timeout};
 use monolith_protocol::v1::session::{Action, Session};
 use monolith_protocol::v1::{
     Admission, Card, Ended, Finding, InitiatorLog, LogPage, MissingEvents, PagePlace, PeerRecord,
@@ -214,9 +215,11 @@ pub(super) const fn failure(error: EngineError, refused: ProtocolError) -> Sessi
     }
 }
 
-/// Fails once `HANDSHAKE_TIMEOUT` has passed since the handshake began.
-fn check_deadline(started: Instant, now: Instant) -> Result<(), SessionError> {
-    if now.saturating_duration_since(started) > HANDSHAKE_TIMEOUT {
+/// Fails once the time for this stage has passed since the handshake began:
+/// `HANDSHAKE_TIMEOUT`, and more after each of `pages` pages that another one
+/// follows ([`handshake_timeout`]).
+fn check_deadline(started: Instant, pages: usize, now: Instant) -> Result<(), SessionError> {
+    if now.saturating_duration_since(started) > handshake_timeout(pages) {
         return Err(SessionError::Protocol(ProtocolError::TimedOut));
     }
     Ok(())
@@ -327,7 +330,7 @@ impl<'k> HandshakeInitiator<'k> {
         message: &[u8; MESSAGE2_LEN],
         now: Instant,
     ) -> Result<OutboundPeer<'k>, SessionError> {
-        check_deadline(self.started, now)?;
+        check_deadline(self.started, 0, now)?;
         let engine = self
             .engine
             .read_message_2(message)
@@ -543,7 +546,7 @@ impl OutboundHandshake<'_> {
         message: &[u8; MESSAGE4_LEN],
         now: Instant,
     ) -> Result<OutboundLog, SessionError> {
-        check_deadline(self.started, now)?;
+        check_deadline(self.started, 0, now)?;
         let transport = self
             .engine
             .read_message_4(message)
@@ -565,12 +568,14 @@ impl OutboundHandshake<'_> {
                 local_card: local.card(),
                 limits: local.limits,
                 at: now,
+                confirmation: UNKNOWN_SESSION_TIMEOUT,
                 sent: Traffic::default(),
                 received: Traffic::default(),
             },
             peer: self.peer,
             log: local.log.clone(),
             next: Some(PagePlace::InitiatorFirst),
+            pages: 0,
             started: self.started,
         })
     }
@@ -583,6 +588,8 @@ pub struct OutboundLog {
     peer: Peer,
     log: KeyLog,
     next: Option<PagePlace>,
+    /// The pages given out.
+    pages: usize,
     started: Instant,
 }
 
@@ -593,20 +600,23 @@ impl OutboundLog {
         &self.peer.credential
     }
 
-    /// Returns the moment at which the handshake, the pages included, times
-    /// out.
+    /// Returns the moment by which the page given out last has to be
+    /// written: each page before it moved the time on by one stage.
     pub fn deadline(&self) -> Option<Instant> {
-        self.started.checked_add(HANDSHAKE_TIMEOUT)
+        self.started
+            .checked_add(handshake_timeout(self.pages.saturating_sub(1)))
     }
 
     /// Returns the next frame to write, with one page of the log, or `None`
-    /// after the last one.
+    /// after the last one. The caller asks for it once the one before is
+    /// written.
     pub fn next_frame(&mut self) -> Result<Option<Vec<u8>>, SessionError> {
         let Some(place) = self.next else {
             return Ok(None);
         };
         let page = LogPage::of_log(self.log.events(), place).map_err(|_| SessionError::Internal)?;
         self.next = page.next_of_initiator();
+        self.pages = self.pages.saturating_add(1);
         let established = &mut self.established;
         seal_page(&mut established.transport, &mut established.sent, page).map(Some)
     }
@@ -615,7 +625,8 @@ impl OutboundLog {
     /// (section 6.4).
     ///
     /// Fails with [`SessionError::NotPermitted`] while [`Self::next_frame`]
-    /// has another one.
+    /// has another one, and with [`ProtocolError::TimedOut`] after
+    /// [`Self::deadline`].
     pub fn finish(
         mut self,
         now: Instant,
@@ -623,6 +634,10 @@ impl OutboundLog {
         if self.next.is_some() {
             return Err(SessionError::NotPermitted);
         }
+        check_deadline(self.started, self.pages.saturating_sub(1), now)?;
+        // The responder may still be reading: what was written last can be
+        // on its way for as long as the whole log takes.
+        self.established.confirmation = confirmation_timeout(self.pages);
         self.established
             .logic
             .log_exchanged()
@@ -720,7 +735,7 @@ impl<'k> HandshakeResponder<'k> {
         now: Instant,
         random: impl FnOnce() -> Result<MessageRandomness, EngineError>,
     ) -> Result<(HandshakeResponderFinal<'k>, [u8; MESSAGE2_LEN]), SessionError> {
-        check_deadline(self.started, now)?;
+        check_deadline(self.started, 0, now)?;
         let mut message = [0_u8; MESSAGE1_LEN];
         let (start, end) = message.split_at_mut(FETCH_REQUEST_LEN);
         start.copy_from_slice(&self.first);
@@ -785,7 +800,7 @@ impl<'k> HandshakeResponderFinal<'k> {
         now: Instant,
         random: impl FnOnce() -> Result<zeroize::Zeroizing<[u8; 32]>, EngineError>,
     ) -> Result<(UnconfirmedPeer<'k>, [u8; MESSAGE4_LEN]), SessionError> {
-        check_deadline(self.started, now)?;
+        check_deadline(self.started, 0, now)?;
         let (engine, reply) = self
             .engine
             .read_message_3(message, random)
@@ -797,6 +812,8 @@ impl<'k> HandshakeResponderFinal<'k> {
                 received: Traffic::default(),
                 started: self.started,
                 at: now,
+                pages: 0,
+                last: now,
             },
             local: self.local,
         };
@@ -812,9 +829,18 @@ struct Arrival {
     started: Instant,
     /// When message 4 was made.
     at: Instant,
+    /// The pages taken that another one follows.
+    pages: usize,
+    /// When the last complete page arrived.
+    last: Instant,
 }
 
 impl Arrival {
+    /// The moment by which the page that is due has to be complete.
+    fn deadline(&self) -> Option<Instant> {
+        self.started.checked_add(handshake_timeout(self.pages))
+    }
+
     /// Takes bytes of the page that is due. Returns how many were consumed,
     /// and the ciphertext of a frame that is complete.
     fn feed(
@@ -823,11 +849,12 @@ impl Arrival {
         place: PagePlace,
         now: Instant,
     ) -> Result<(usize, Option<Vec<u8>>), SessionError> {
-        check_deadline(self.started, now)?;
+        check_deadline(self.started, self.pages, now)?;
         let expected = Expected::new(SessionState::LogExchange, Some(place));
         let (used, frame) = self.decoder.feed(input, expected)?;
         if let Some(payload) = &frame {
             self.received.count(payload.len());
+            self.last = now;
         }
         Ok((used, frame))
     }
@@ -874,10 +901,11 @@ pub enum Confirmation<'k> {
 }
 
 impl<'k> UnconfirmedPeer<'k> {
-    /// Returns the moment at which the handshake, the pages included, times
-    /// out.
+    /// Returns the moment by which the page that is due has to be complete.
+    /// Only a page that was taken and that another one follows moves it, by
+    /// one stage ([`handshake_timeout`]); bytes of a page do not.
     pub fn deadline(&self) -> Option<Instant> {
-        self.arrival.started.checked_add(HANDSHAKE_TIMEOUT)
+        self.arrival.deadline()
     }
 
     /// Takes bytes that arrived on the stream, as far as the end of the
@@ -962,10 +990,11 @@ pub enum Authentication {
 }
 
 impl InboundLog<'_> {
-    /// Returns the moment at which the handshake, the pages included, times
-    /// out.
+    /// Returns the moment by which the page that is due has to be complete.
+    /// Only a page that was taken and that another one follows moves it, by
+    /// one stage ([`handshake_timeout`]); bytes of a page do not.
     pub fn deadline(&self) -> Option<Instant> {
-        self.arrival.started.checked_add(HANDSHAKE_TIMEOUT)
+        self.arrival.deadline()
     }
 
     /// Returns true once the last page was read.
@@ -1006,6 +1035,9 @@ impl InboundLog<'_> {
             return Err(SessionError::Protocol(ProtocolError::MessageNotPermitted));
         };
         self.log.take(&page).map_err(ProtocolError::from)?;
+        if !self.is_complete() {
+            self.arrival.pages = self.arrival.pages.saturating_add(1);
+        }
         Ok(())
     }
 
@@ -1032,6 +1064,7 @@ impl InboundLog<'_> {
                         local_card: self.local.card(),
                         limits: self.local.limits,
                         at: self.arrival.at,
+                        confirmation: UNKNOWN_SESSION_TIMEOUT,
                         sent: Traffic::default(),
                         received: self.arrival.received,
                     },
@@ -1049,6 +1082,7 @@ impl InboundLog<'_> {
                     engine,
                     missing,
                     closed: false,
+                    since: self.arrival.last,
                 }))
             }
             Verdict::Refused => Err(REFUSED),
@@ -1074,9 +1108,19 @@ pub struct ResponderBehindLog {
     engine: engine::ResponderBehindLog,
     missing: MissingEvents,
     closed: bool,
+    /// When the initiator's last page was complete.
+    since: Instant,
 }
 
 impl ResponderBehindLog {
+    /// Returns the moment by which everything has to be written:
+    /// `UNKNOWN_SESSION_TIMEOUT` after the initiator's last page, the time a
+    /// session that is not confirmed would have. An initiator keeps the
+    /// pages it got and goes on at its next connection.
+    pub fn deadline(&self) -> Option<Instant> {
+        self.since.checked_add(UNKNOWN_SESSION_TIMEOUT)
+    }
+
     /// Returns the next frame to write: the pages, then Close, then `None`.
     pub fn next_frame(&mut self) -> Result<Option<Vec<u8>>, SessionError> {
         if self.closed {

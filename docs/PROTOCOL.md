@@ -418,8 +418,9 @@ checked only with the initiator's log, which follows message 4 (section
 - The handshake, with the initiator's pages, must complete within
   `HANDSHAKE_TIMEOUT`, counted from the end of the last fetch answer on
   the stream, or from the start of the stream when there was none
-  (section 18.5). The value for a log of many pages is open (section 21,
-  P13).
+  (section 18.5), and a log of more than one page within one stage more
+  for each page that another follows: the deadline of P13, which
+  `RESOURCE_LIMITS.md` section 4 sets (section 21).
 - Any failure ends the handshake by closing the stream. Nothing is sent:
   Noise has no error messages and Monolith adds none. Every failure looks
   the same to the peer, whichever check failed. The one exception is
@@ -3184,9 +3185,11 @@ responder answers at most 8 requests on one stream: the limit of a
 connection before admission, 64 events, in pages of 8. The amplification
 is an answer of at most 64693 bytes, its length included, for a request of
 56, inside Tor, towards card holders only. The fetch on a stream must end
-within `FETCH_TIMEOUT` of the stream's start; `HANDSHAKE_TIMEOUT` then
-runs from the end of the last answer (section 4.5), so a stream holds its
-slot for at most the sum of the two before the initiator is authenticated.
+within `FETCH_TIMEOUT` of the stream's start, and within one stage more
+for each answer that asked for another (P13, `RESOURCE_LIMITS.md` section
+4); `HANDSHAKE_TIMEOUT` then runs from the end of the last answer (section
+4.5), so a stream holds its slot for at most the sum of the two before the
+initiator is authenticated.
 
 ## 19. Recovery kit
 
@@ -3470,6 +3473,14 @@ P13. `HANDSHAKE_TIMEOUT` for a log of many pages. The value of 30 s was
     Stage 3 and measured across the private Tor network at Stage 5. The
     owner assigned it to Stage 3 on 2026-12-07 and prefers a deadline
     that grows with the volume of the log, under an absolute limit.
+    Decided by the owner on 2026-12-17: a deadline by stages from the
+    start of each phase, on a monotonic clock and never restarted. Each
+    page that is complete, valid and the one due, and that another
+    follows, gives the next one 6 s more, up to 72 s for the handshake;
+    each fetch answer that asks for another gives the next one 7 s more,
+    up to 79 s. Bytes of a page or of an answer move nothing. The values
+    are local (`RESOURCE_LIMITS.md` sections 4 and 14.2) and are measured
+    across the private Tor network at Stage 5.
 
 P14. Storage of logs. Every contact holds the events of its identity
     (section 16.3), 7478 bytes each with its digest, and a queued request

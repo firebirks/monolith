@@ -441,7 +441,8 @@ Handshake (T-HS)
 6. Another label, no prologue, another identity in the prologue, the
    identity in front of the label; a responder under another label.
 7. A handshake that stalls at each step ends at `HANDSHAKE_TIMEOUT`, and
-   not before.
+   not before; a page of the initiator's log at its stage, and a fetch
+   answer at its own, with the longest log and fetch (P13).
 8. Two handshakes with randomness from the operating system complete and
    differ.
 9. No long-term key, signature or endpoint appears in a handshake message,

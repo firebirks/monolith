@@ -142,8 +142,10 @@ How the limits are applied, by the session object itself
   violation. So is a frame that arrives once `SESSION_CLOSE_GRACE` has
   passed after the age limit. The stream is closed and nothing is sent.
 - The age is measured from the moment the handshake completed, on each
-  side's own clock. The two clocks start up to one handshake apart, which
-  `HANDSHAKE_TIMEOUT` bounds at 30 seconds, and a Close that is sent at the
+  side's own clock: message 4 on both sides, which is within the first
+  stage of a handshake whatever the log (section 4). The two clocks start
+  up to one handshake apart, which `HANDSHAKE_TIMEOUT` bounds at 30
+  seconds, and a Close that is sent at the
   limit needs time to be written and to arrive. The grace covers both. It
   is the reason why the orderly end of a long session is not counted as a
   violation by the side whose clock is ahead.
@@ -171,9 +173,13 @@ stays a constant of the protocol.
 | Constant | Value | Purpose |
 | --- | --- | --- |
 | `CONNECT_TIMEOUT` | 120 s | Outbound stream through Tor. Onion connections need a descriptor fetch, an introduction and a rendezvous. |
-| `HANDSHAKE_TIMEOUT` | 30 s, under review | From the end of the fetch (from stream open when there is none) to the end of the initiator's pages: four messages, then, on the responder, the pages the initiator sends after message 4 (`PROTOCOL.md` section 4.5). This is the slowloris bound for unauthenticated streams: a handshake message or page that arrives later is refused, and a peer that sends a valid first message and then nothing holds its pending handshake for this long. The 30 s was chosen for three messages of 331 bytes; whether it holds for eight pages of 59578 bytes over Tor is an open point, section 14.2. |
-| `FETCH_TIMEOUT` | 30 s, provisional | From stream open to the end of the fetch exchange: at most 8 requests and answers (`PROTOCOL.md` section 18.5). The handshake that follows has its own `HANDSHAKE_TIMEOUT`. The reasoning and what bounds the value are in section 14.2; set at Stage 3 after it is measured. |
-| `UNKNOWN_SESSION_TIMEOUT` | 20 s | Longest time in `AuthenticatedUnknown`, measured from authentication. Then the session is closed with Close. |
+| `HANDSHAKE_TIMEOUT` | 30 s | From the end of the fetch (from stream open when there is none) to the end of the initiator's first page: four messages, then the first page (`PROTOCOL.md` section 4.5). This is the slowloris bound for unauthenticated streams: a handshake message or page that arrives later is refused, and a peer that sends a valid first message and then nothing holds its pending handshake for this long. |
+| `LOG_PAGE_TIMEOUT` | 6 s | Each page of the initiator's log that is complete, valid and the one due, and that another follows, moves the deadline of the next one by this much, from the same start: `HANDSHAKE_TIMEOUT + 6 s x pages read`. Bytes of a page move nothing, and the deadline never begins again. 6 s is a full page, 60434 bytes, at `MIN_TRANSFER_THROUGHPUT` (section 14.2, P13). The initiator applies the same stages to its writes. |
+| `MAX_HANDSHAKE_TIMEOUT` | 72 s | The deadline of the last of 8 pages, the most one connection carries. |
+| `FETCH_TIMEOUT` | 30 s | From stream open to the end of the first fetch answer (`PROTOCOL.md` section 18.5). The handshake that follows has its own `HANDSHAKE_TIMEOUT`, from the end of the last answer. |
+| `FETCH_ANSWER_TIMEOUT` | 7 s | Each answer that was taken and asks for another moves the deadline of the next one by this much, from the stream's start: `FETCH_TIMEOUT + 7 s x answers taken`. A full answer and a round trip at the floor (section 14.2, P13). |
+| `MAX_FETCH_TIMEOUT` | 79 s | The deadline of the last of 8 answers. With the handshake after it, a stream holds a slot for at most 79 + 72 = 151 s before the initiator is authenticated. |
+| `UNKNOWN_SESSION_TIMEOUT` | 20 s | Longest time in `AuthenticatedUnknown`, measured from authentication. Then the session is closed with Close. An initiator adds `LOG_PAGE_TIMEOUT` for each page it sent, 26 s to 68 s, since what it wrote last may still be on its way to the responder (section 14.2). A responder that answers an initiator behind its log (`PROTOCOL.md` section 4.8) writes its pages and Close within this time of the initiator's last page. |
 | `UNKNOWN_FIRST_MESSAGE_TIMEOUT` | 10 s | A peer that is not a contact for the session must send its first message within this time, measured from authentication. Then the session is closed with Close. |
 | `DUPLICATE_PROBE_TIMEOUT` | 10 s | Liveness probe of an older session during duplicate resolution. Counts only while the session is read (section 6). |
 | `PING_INTERVAL_MIN` / `MAX` | 90 s / 150 s | Each interval is drawn uniformly from this range. |
@@ -253,7 +259,7 @@ yet; the second counts authenticated peers that are not contacts. When the
 handshake budget is full, the new stream is closed at accept and the accept
 loop pauses for `ACCEPT_BACKOFF`; no held stream is closed for it. A flood
 can therefore keep the 16 slots full, each stream for at most
-`HANDSHAKE_TIMEOUT`, and a connection gets through only when it finds a
+`HANDSHAKE_TIMEOUT` if it sends nothing valid, and a connection gets through only when it finds a
 free slot. Closing the oldest unauthenticated stream for a new one, so that
 a flood churns the slots instead of pinning them, is not implemented yet
 (section 12).
@@ -1103,10 +1109,12 @@ bytes; 242 and 268 characters) are in section 2.
 
 ### 14.2 Time (local)
 
-`HANDSHAKE_TIMEOUT` and `FETCH_TIMEOUT` are rows of section 4. The
-values are open points, not decisions of this document.
+`HANDSHAKE_TIMEOUT`, `FETCH_TIMEOUT` and their stages are rows of section
+4. They were set at Stage 3 (`PROTOCOL.md` section 21, P13, decided by the
+owner on 2026-12-17); what follows is the reasoning, and what Stage 5
+measures. Figures are arithmetic at the floor unless they say measured.
 
-`FETCH_TIMEOUT`, 30 s, provisional. A fetch is at most 8 round trips and,
+`FETCH_TIMEOUT`. A fetch is at most 8 round trips and,
 at the limit, 517544 bytes of answers; a first contact with a log of one
 event is one round trip of 12571 bytes. On the private Tor network a
 first contact, fetch included, took a median of 306 ms and at most 392 ms
@@ -1121,12 +1129,10 @@ answers at the floor. A fetch that
 ends at the timeout is not lost, because an initiator keeps what it
 verified and goes on at the next connection (`PROTOCOL.md` section 18.4).
 The value is also the time a stream may hold a handshake slot before the
-handshake starts, so with `HANDSHAKE_TIMEOUT` a slot is held for at most
-60 s in all. A shorter value pins
-slots less and loses more fetches of long logs; set at Stage 3, after a
-fetch of 64 events has been measured across the private network.
+handshake starts. A shorter value pins slots less and loses more fetches
+of long logs.
 
-`HANDSHAKE_TIMEOUT`, 30 s, under review. The value was chosen for three
+`HANDSHAKE_TIMEOUT`. The value was chosen for three
 messages of 331 bytes. It now covers four messages, which are 14840 bytes,
 and on the responder the pages the initiator sends after message 4, which
 `PROTOCOL.md` section 4.5 counts inside it. What the repository has:
@@ -1152,13 +1158,56 @@ and on the responder the pages the initiator sends after message 4, which
   initiator it has not authenticated (`PROTOCOL.md` section 4.7), so such
   an initiator on a slow circuit fails at every attempt.
 
-The open points: whether 30 s stays, grows with the number of pages the
-count of the first page announces, or is replaced by a deadline that
-restarts per page; and the cost of a longer value, which is a longer time
-for a flood to pin the 16 handshake slots (section 12). A longer value
-must also keep the two clocks of a session within `SESSION_CLOSE_GRACE`
-(section 3), which counts on a handshake of at most 30 s. Decided at
-Stage 3 and measured at Stage 5 (`PROTOCOL.md` section 21, P13).
+The decision: a deadline by stages, under an absolute maximum. The
+first stage is 30 s for the handshake and for the first fetch answer, as
+before, so a log of up to 8 events and a fetch of one answer change
+nothing. Each page that is complete, valid and the one due adds 6 s for
+the next, and each fetch answer that asks for another adds 7 s, counted
+from the same start on a monotonic clock:
+
+| Log, events | Bytes | Pages | At the floor | Deadline | Slowest speed that passes |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 23050 | 1 | 3.2 s | 30 s | 0.8 KB/s |
+| 8 | 75274 | 1 | 8.4 s | 30 s | 2.6 KB/s |
+| 37 | 294482 | 5 | 30.3 s | 54 s | 5.5 KB/s |
+| 64 | 498312 | 8 | 50.7 s | 72 s | 7.0 KB/s |
+
+| Fetch, events | Answers | Bytes | At the floor | Deadline |
+| --- | --- | --- | --- | --- |
+| 1 | 1 | 12627 | 1.7 s | 30 s |
+| 8 | 1 | 64749 | 6.9 s | 30 s |
+| 37 | 6 | 343818 | 37.0 s | 65 s |
+| 57 or more | 8 | 517992 | 55.2 s | 79 s |
+
+Bytes are with padding; the times include round trips of 430 ms. At every
+stage about 20 s are left at the floor, and with round trips of 2 s the
+longest log takes 53.8 s and the longest fetch 67.8 s, both inside.
+
+The alternatives, and why not: 30 s fixed fails a log of 64 events at the
+floor on every attempt, since the responder keeps nothing of an initiator
+it has not authenticated; 72 s fixed lets a peer that sends a valid
+message 1 and then nothing hold a slot 72 s; a deadline grown at once
+from the count of the first page buys 72 s with one page; a deadline that
+restarts per page lets one connection last up to 240 s.
+
+What it costs. A peer that sends nothing valid holds a slot 30 s, as
+before; to hold it longer it has to complete the handshake and send
+signed events, a full page every 6 s. A holder of the card can hold a slot
+with a fetch for up to 79 s and then 72 s more, 151 s, against 60 s before:
+the flood of section 12 is no different in kind, as 16 streams every 30 s
+already keep the slots full. Memory per slot is what it was (section
+14.3), held up to 72 s. The initiator, whose last write ends when its
+bytes are with the local Tor, waits for the responder 20 s more than the
+time its pages may still need, 6 s each (section 4).
+
+`SESSION_CLOSE_GRACE` is unchanged: both sides count the age of a session
+from message 4, which is within the first stage whatever the log, so the
+two clocks are at most 30 s apart and `HANDSHAKE_TIMEOUT` plus
+`FRAME_WRITE_TIMEOUT` is 90 s, under 120 s. Constant assertions in
+`monolith-protocol/src/v1/limits.rs` keep these relations, and the
+session crate tests every stage with a clock of its own
+(`v1/product/stages.rs`). Measured across the private Tor network at
+Stage 5.
 
 `FRAME_READ_TIMEOUT` and `FRAME_WRITE_TIMEOUT` apply to the pages as to
 every frame; the handshake deadline is the tighter of the two.
@@ -1169,7 +1218,7 @@ Fetch answers. A stream that fetches holds one of the
 `MAX_INBOUND_HANDSHAKES` slots from its start, as every stream that is
 not yet authenticated does, and the fetch has no budget of its own
 (`PROTOCOL.md` section 18.5). The bounds are the 16 slots,
-`FETCH_TIMEOUT`, 8 answers a stream and 64693 bytes an answer: about 8.3
+`MAX_FETCH_TIMEOUT`, 8 answers a stream and 64693 bytes an answer: about 8.3
 MB for 16 streams at most. Fetching peers share the slots with every
 other stream that is not yet authenticated, as section 12 describes for
 a flood; they do not touch `MAX_UNKNOWN_SESSIONS` or
@@ -1198,7 +1247,7 @@ and not in the stores (`PROTOCOL.md` section 4.7). It holds it as follows:
 
 | Where | Bytes each | Held |
 | --- | --- | --- |
-| while the pages are read, in a handshake slot | 534 KiB peak in the lab (the figure of a side following a log; the responder's own is to be measured at Stage 3) | up to `HANDSHAKE_TIMEOUT`; 16 slots, 8.3 MiB |
+| while the pages are read, in a handshake slot | 534 KiB peak in the lab (the figure of a side following a log; the responder's own is to be measured at Stage 3) | up to `MAX_HANDSHAKE_TIMEOUT`, 72 s; 16 slots, 8.3 MiB |
 | with an unconfirmed session of a stranger | 478592 | up to `UNKNOWN_FIRST_MESSAGE_TIMEOUT`, 10 s, then until a request is queued or dropped; 4 held and 4 evicted still draining, 3.7 MiB |
 | in a queued request | 478592 | until the user accepts, declines or blocks it; `MAX_PENDING_CONTACT_REQUESTS`, 32, so 14.6 MiB for one identity, 116.8 MiB for the 256 of 8 identities |
 

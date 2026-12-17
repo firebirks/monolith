@@ -618,10 +618,13 @@ Test area names refer to `docs/TEST_PLAN.md`.
   at the deadline it works out itself), mutation faults CR16, CR25 to
   CR33 and CR39.
 - Protocol v1: extended to the fetch and to the initiator's log. The fetch
-  of a stream ends within `FETCH_TIMEOUT` (PROTOCOL.md section 18.5), and
-  a stream that has not sent a full request, or all the pages of the
-  initiator's log, within `HANDSHAKE_TIMEOUT` (sections 4.5 and 4.7) ends,
-  without a Close, through the same single end.
+  of a stream ends within `FETCH_TIMEOUT` and one stage more for each
+  answer that asked for another (PROTOCOL.md section 18.5), and a stream
+  that has not sent a full request, or a page of the initiator's log,
+  within `HANDSHAKE_TIMEOUT` and one stage more for each complete page
+  before it (sections 4.5 and 4.7) ends, without a Close, through the
+  same single end. Bytes of a page or of an answer move no deadline, and
+  no deadline begins again (P13, `RESOURCE_LIMITS.md` section 4).
 - Product tests: Stage 3.
 
 ### S38. An invitation capability admits a request and does nothing else

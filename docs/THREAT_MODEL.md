@@ -260,7 +260,8 @@ Residual: everything a conversation partner can do by nature.
   message, one more encapsulation and X25519 operation, and the
   verification of at most 64 events, each a composite verification
   (about 184 microseconds, Measured), and of one credential. A pending
-  handshake ends at `HANDSHAKE_TIMEOUT`.
+  handshake ends at `HANDSHAKE_TIMEOUT`, or at the stage of the page that
+  is due (`RESOURCE_LIMITS.md` section 4).
 - A fetch costs the responder one MAC check per credential it accepts for
   fetching, and, for a valid request, a ChaCha20-Poly1305 seal of a page
   of at most 8 events. A stream gets at most 8 answers

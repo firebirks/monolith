@@ -23,7 +23,7 @@ use monolith_protocol::duplicate::Initiator;
 use monolith_protocol::limits::{
     FRAME_READ_TIMEOUT, IDLE_TIMEOUT, MAX_BYTES_PER_DIRECTION, MAX_FRAMES_PER_DIRECTION,
     MAX_SESSION_LIFETIME, MAX_SESSION_LIFETIME_WITH_TRANSFER, SESSION_CLOSE_GRACE,
-    UNKNOWN_FIRST_MESSAGE_TIMEOUT, UNKNOWN_SESSION_TIMEOUT,
+    UNKNOWN_FIRST_MESSAGE_TIMEOUT,
 };
 use monolith_protocol::v1::body::Message;
 use monolith_protocol::v1::frame::{
@@ -160,6 +160,8 @@ pub(crate) struct Established {
     /// When the local side completed the handshake: the session's age counts
     /// from here.
     pub(crate) at: Instant,
+    /// The longest time the session may stay in `AuthenticatedUnknown`.
+    pub(crate) confirmation: Duration,
     /// The pages of the initiator's log, as each side counted them.
     pub(crate) sent: Traffic,
     pub(crate) received: Traffic,
@@ -240,6 +242,8 @@ pub struct AuthenticatedSession {
     /// When the peer was authenticated: the time in `AuthenticatedUnknown`
     /// and the silence before a first message count from here.
     authenticated: Instant,
+    /// How long after that the session has to be confirmed.
+    confirmation: Duration,
     transfer_active: bool,
     sent: Traffic,
     received: Traffic,
@@ -274,6 +278,7 @@ impl AuthenticatedSession {
             local_card,
             limits,
             at,
+            confirmation,
             sent,
             received,
         } = established;
@@ -289,6 +294,7 @@ impl AuthenticatedSession {
             limits,
             established: at,
             authenticated: now,
+            confirmation,
             transfer_active: false,
             sent,
             received,
@@ -462,7 +468,7 @@ impl AuthenticatedSession {
             (self.expires_at(), false),
             (
                 unknown
-                    .then(|| self.authenticated.checked_add(UNKNOWN_SESSION_TIMEOUT))
+                    .then(|| self.authenticated.checked_add(self.confirmation))
                     .flatten(),
                 false,
             ),
@@ -491,8 +497,11 @@ impl AuthenticatedSession {
     /// - a frame completes within `IDLE_TIMEOUT` of the last complete one;
     /// - the session ends at its age limit;
     /// - it leaves `AuthenticatedUnknown` within `UNKNOWN_SESSION_TIMEOUT`
-    ///   of entering it, and a peer that is not a contact sends its first
-    ///   message within `UNKNOWN_FIRST_MESSAGE_TIMEOUT`;
+    ///   of entering it, an initiator within the time its pages may still
+    ///   need as well
+    ///   ([`confirmation_timeout`](monolith_protocol::v1::limits::confirmation_timeout)),
+    ///   and a peer that is not a contact sends its first message within
+    ///   `UNKNOWN_FIRST_MESSAGE_TIMEOUT`;
     /// - a Close the session logic decided on a message it received
     ///   ([`Action::SendClose`]) is due at once, and the session ends with
     ///   it whether or not the caller closes it.

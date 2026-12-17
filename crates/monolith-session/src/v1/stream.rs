@@ -21,7 +21,7 @@ use monolith_identity::redact::REDACTED;
 use monolith_identity::v1::{KeyLog, SecondHistory};
 use monolith_protocol::ProtocolError;
 use monolith_protocol::limits::HANDSHAKE_TIMEOUT;
-use monolith_protocol::v1::limits::{FETCH_TIMEOUT, MAX_FETCH_REQUESTS_PER_STREAM};
+use monolith_protocol::v1::limits::{MAX_FETCH_REQUESTS_PER_STREAM, fetch_timeout};
 use monolith_protocol::v1::{Card, FetchStep, FetchedLog, VerifiedCredential};
 
 use super::fetch::{FETCH_LENGTH_LEN, FETCH_REQUEST_LEN, FetchKeys, answer_length};
@@ -48,6 +48,8 @@ pub struct OutboundFetch {
     keys: FetchKeys,
     log: FetchedLog,
     request: [u8; FETCH_REQUEST_LEN],
+    /// The answers taken that asked for another one.
+    answers: usize,
     started: Instant,
 }
 
@@ -115,6 +117,7 @@ impl OutboundFetch {
             keys,
             log,
             request,
+            answers: 0,
             started: now,
         })
     }
@@ -124,10 +127,12 @@ impl OutboundFetch {
         &self.request
     }
 
-    /// Returns the moment at which the fetch times out, or `None` if the
-    /// clock cannot represent it.
+    /// Returns the moment by which the answer has to be complete, or `None`
+    /// if the clock cannot represent it. Only an answer that was taken and
+    /// needs another one moves it, by one stage ([`fetch_timeout`]); the
+    /// time counts from the start of the stream all along.
     pub fn deadline(&self) -> Option<Instant> {
-        self.started.checked_add(FETCH_TIMEOUT)
+        self.started.checked_add(fetch_timeout(self.answers))
     }
 
     /// What the answers so far verified of the log, with what was held
@@ -147,7 +152,7 @@ impl OutboundFetch {
     /// Takes the rest of the answer. Any error ends the stream, and nothing
     /// of this answer is kept.
     pub fn read_answer(mut self, rest: &[u8], now: Instant) -> Result<FetchOutcome, SessionError> {
-        if now.saturating_duration_since(self.started) > FETCH_TIMEOUT {
+        if now.saturating_duration_since(self.started) > fetch_timeout(self.answers) {
             return Err(SessionError::Protocol(ProtocolError::TimedOut));
         }
         let (page, credential) = self
@@ -159,6 +164,7 @@ impl OutboundFetch {
         Ok(match step {
             FetchStep::Ask(from) => {
                 self.request = self.keys.request(from).map_err(failure)?;
+                self.answers = self.answers.saturating_add(1);
                 FetchOutcome::Ask(self)
             }
             FetchStep::Conflict(evidence) => FetchOutcome::Conflict(evidence),
@@ -184,8 +190,7 @@ impl OutboundFetch {
 pub struct InboundStream<'k> {
     local: &'k LocalParty,
     answers: usize,
-    /// When the stream began: the fetch on it has to end within
-    /// `FETCH_TIMEOUT` of this.
+    /// When the stream began: the time of the fetch counts from here.
     began: Instant,
     /// When the last answer was written, or the stream began: the handshake
     /// timeout counts from here.
@@ -248,7 +253,7 @@ impl<'k> InboundStream<'k> {
                 .answer_fetch(first)
                 .map_err(|error| handshake::failure(error, ProtocolError::HandshakeFailed))?;
             if let Some(bytes) = answer {
-                if now.saturating_duration_since(self.began) > FETCH_TIMEOUT {
+                if now.saturating_duration_since(self.began) > fetch_timeout(self.answers) {
                     return Err(SessionError::Protocol(ProtocolError::TimedOut));
                 }
                 return Ok(StreamStart::Answer(FetchAnswer {
@@ -267,9 +272,13 @@ impl<'k> FetchAnswer<'k> {
         &self.bytes
     }
 
-    /// Returns the moment by which the answer has to be written.
+    /// Returns the moment by which the answer has to be written: one stage
+    /// later for each answer written on this stream before it
+    /// ([`fetch_timeout`]).
     pub fn deadline(&self) -> Option<Instant> {
-        self.stream.began.checked_add(FETCH_TIMEOUT)
+        self.stream
+            .began
+            .checked_add(fetch_timeout(self.stream.answers))
     }
 
     /// The answer was written at `now`: the stream goes on with another

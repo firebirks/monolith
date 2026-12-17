@@ -6,4 +6,5 @@ mod deadlines;
 mod frames;
 mod handshake;
 mod properties;
+mod stages;
 mod stream;
