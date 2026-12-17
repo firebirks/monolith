@@ -430,7 +430,7 @@ fn initiator_start_with<'k>(
     // key yet, so EncryptAndHash sends the ciphertext in clear.
     let (ct, secret) = encapsulate(responder_keys.mlkem(), &random.m)?;
     out.extend(ss.encrypt_and_hash(&ct)?);
-    ss.mix_key_and_hash(secret.as_slice());
+    ss.mix_key_and_hash(secret.as_slice())?;
 
     // e: the ephemeral X25519 key, then the ephemeral ML-KEM key.
     let ephemeral = random.ephemeral()?;
@@ -442,7 +442,7 @@ fn initiator_start_with<'k>(
     ss.mix_hash(&e_k);
 
     // es
-    ss.mix_key(ephemeral.dh(responder_keys.x25519())?.as_slice());
+    ss.mix_key(ephemeral.dh(responder_keys.x25519())?.as_slice())?;
 
     // payload: empty
     out.extend(ss.encrypt_and_hash(&[])?);
@@ -486,12 +486,13 @@ impl<'k> InitiatorAwaitingMessage2<'k> {
 
         // ekem: the ciphertext in clear, then the secret.
         self.ss.mix_hash(&ct);
-        self.ss.mix_key(self.ephemeral.decapsulate(&ct).as_slice());
+        self.ss
+            .mix_key(self.ephemeral.decapsulate(&ct).as_slice())?;
         // e
         self.ss.mix_hash(re_x.as_bytes());
         self.ss.mix_hash(re_k_bytes);
         // ee
-        self.ss.mix_key(self.ephemeral.dh(&re_x)?.as_slice());
+        self.ss.mix_key(self.ephemeral.dh(&re_x)?.as_slice())?;
         // payload: empty
         empty_payload(&self.ss.decrypt_and_hash(tag)?)?;
 
@@ -567,7 +568,7 @@ impl<'k> InitiatorReadyForMessage3<'k> {
         out.extend(self.ss.encrypt_and_hash(mlkem)?);
         // se
         self.ss
-            .mix_key(self.local.keys.dh(&self.responder_ephemeral)?.as_slice());
+            .mix_key(self.local.keys.dh(&self.responder_ephemeral)?.as_slice())?;
         // payload
         out.extend(self.ss.encrypt_and_hash(payload)?);
         Ok((
@@ -606,11 +607,11 @@ impl InitiatorAwaitingMessage4<'_> {
             .try_into()
             .map_err(|_| EngineError::Length)?;
         self.ss
-            .mix_key_and_hash(self.local.keys.decapsulate(&ct).as_slice());
+            .mix_key_and_hash(self.local.keys.decapsulate(&ct).as_slice())?;
         // payload: empty
         empty_payload(&self.ss.decrypt_and_hash(tag)?)?;
 
-        let (send, receive, handshake_hash) = self.ss.split();
+        let (send, receive, handshake_hash) = self.ss.split()?;
         Ok(Transport {
             directions: Some(Directions { send, receive }),
             handshake_hash,
@@ -680,12 +681,12 @@ impl<'k> Responder<'k> {
             .try_into()
             .map_err(|_| EngineError::Length)?;
         self.ss
-            .mix_key_and_hash(self.local.keys.decapsulate(&ct).as_slice());
+            .mix_key_and_hash(self.local.keys.decapsulate(&ct).as_slice())?;
         // e
         self.ss.mix_hash(re_x.as_bytes());
         self.ss.mix_hash(re_k.as_bytes());
         // es
-        self.ss.mix_key(self.local.keys.dh(&re_x)?.as_slice());
+        self.ss.mix_key(self.local.keys.dh(&re_x)?.as_slice())?;
         // payload: empty
         empty_payload(&self.ss.decrypt_and_hash(tag)?)?;
 
@@ -697,7 +698,7 @@ impl<'k> Responder<'k> {
         let (ct, secret) = encapsulate(&re_k, &random.m)?;
         out.extend_from_slice(&ct);
         self.ss.mix_hash(&ct);
-        self.ss.mix_key(secret.as_slice());
+        self.ss.mix_key(secret.as_slice())?;
         // e
         let ephemeral = random.ephemeral()?;
         let e_x = *ephemeral.public_keys().x25519().as_bytes();
@@ -707,7 +708,7 @@ impl<'k> Responder<'k> {
         out.extend_from_slice(&e_k);
         self.ss.mix_hash(&e_k);
         // ee
-        self.ss.mix_key(ephemeral.dh(&re_x)?.as_slice());
+        self.ss.mix_key(ephemeral.dh(&re_x)?.as_slice())?;
         // payload: empty
         out.extend(self.ss.encrypt_and_hash(&[])?);
 
@@ -786,7 +787,7 @@ impl ResponderAwaitingMessage3 {
         let rs_x = x25519_key(&self.ss.decrypt_and_hash(sealed_x)?)?;
         let rs_k = mlkem_key(&self.ss.decrypt_and_hash(sealed_k)?)?;
         // se
-        self.ss.mix_key(self.ephemeral.dh(&rs_x)?.as_slice());
+        self.ss.mix_key(self.ephemeral.dh(&rs_x)?.as_slice())?;
         // payload
         let opened = self.ss.decrypt_and_hash(sealed_payload)?;
         let (card_bytes, credential_bytes) = opened
@@ -819,11 +820,11 @@ impl ResponderAwaitingMessage3 {
         // ciphertext encrypted, then MixKeyAndHash on the secret.
         let (ct, secret) = encapsulate(initiator_keys.mlkem(), &m)?;
         out.extend(self.ss.encrypt_and_hash(&ct)?);
-        self.ss.mix_key_and_hash(secret.as_slice());
+        self.ss.mix_key_and_hash(secret.as_slice())?;
         // payload: empty
         out.extend(self.ss.encrypt_and_hash(&[])?);
 
-        let (receive, send, handshake_hash) = self.ss.split();
+        let (receive, send, handshake_hash) = self.ss.split()?;
         Ok((
             ResponderUnconfirmed {
                 transport: Transport {

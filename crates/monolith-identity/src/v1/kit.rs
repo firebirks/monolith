@@ -4,7 +4,7 @@ use core::fmt;
 
 use hkdf::Hkdf;
 use sha2::Sha256;
-use zeroize::Zeroizing;
+use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 use super::composite::CompositeSecretKey;
 use super::event::KeyState;
@@ -47,17 +47,17 @@ impl RecoveryKit {
     /// Makes a kit from 32 bytes of the operating system's random source.
     pub fn generate() -> Result<Self, IdentityError> {
         let secret = Zeroizing::new(random_32()?);
-        Ok(Self::from_secret(&secret))
+        Self::from_secret(&secret)
     }
 
     /// Rebuilds a kit from its secret. The caller keeps responsibility for
     /// its own copy of the bytes.
-    pub fn from_secret(secret: &[u8; KIT_SECRET_LEN]) -> Self {
-        let rotation = derive_rotation_keys(secret);
-        Self {
+    pub fn from_secret(secret: &[u8; KIT_SECRET_LEN]) -> Result<Self, IdentityError> {
+        let rotation = derive_rotation_keys(secret)?;
+        Ok(Self {
             secret: Zeroizing::new(*secret),
             rotation,
-        }
+        })
     }
 
     /// The secret, to be shown to the user once and kept offline.
@@ -107,7 +107,7 @@ impl RecoveryKit {
         if check != check_bytes(identity, &secret) {
             return Err(IdentityError::CheckMismatch);
         }
-        Ok(Self::from_secret(&secret))
+        Self::from_secret(&secret)
     }
 }
 
@@ -125,18 +125,30 @@ impl fmt::Debug for RecoveryKit {
 /// seed_pq = HMAC-SHA256(PRK, "ML-DSA-65" || 0x01)
 /// seed_ed = HMAC-SHA256(PRK, "Ed25519" || 0x01)
 /// ```
-fn derive_rotation_keys(secret: &[u8; KIT_SECRET_LEN]) -> CompositeSecretKey {
+///
+/// An output of one block is far below the 255 that HKDF allows, so neither
+/// expansion can fail. If one did there would be no keys: keys from a seed
+/// that was never filled would be known to everybody, and nothing later
+/// would notice, since the commitment is made from the same keys.
+fn derive_rotation_keys(
+    secret: &[u8; KIT_SECRET_LEN],
+) -> Result<CompositeSecretKey, IdentityError> {
     let hkdf = Hkdf::<Sha256>::new(Some(label::KIT_SEED.as_bytes()), secret);
     let mut seed_pq = Zeroizing::new([0_u8; 32]);
     let mut seed_ed = Zeroizing::new([0_u8; 32]);
-    // One block of output each, far below the 255 blocks HKDF allows, so
-    // neither call can fail; a failure would leave the seeds zero and the
-    // keys would not match their commitment.
-    let pq_ok = hkdf.expand(b"ML-DSA-65", seed_pq.as_mut_slice()).is_ok();
-    let ed_ok = hkdf.expand(b"Ed25519", seed_ed.as_mut_slice()).is_ok();
-    debug_assert!(pq_ok && ed_ok);
-    CompositeSecretKey::from_components(&seed_pq, &seed_ed)
+    hkdf.expand(b"ML-DSA-65", seed_pq.as_mut_slice())
+        .and_then(|()| hkdf.expand(b"Ed25519", seed_ed.as_mut_slice()))
+        .map_err(|_| IdentityError::KeyDerivation)?;
+    Ok(CompositeSecretKey::from_components(&seed_pq, &seed_ed))
 }
+
+// The hash states that hold the secret, and those HKDF is made of, clear
+// themselves when dropped. Without the `zeroize` feature of `sha2` this does
+// not compile.
+const _: () = {
+    const fn clears_itself<T: ZeroizeOnDrop>() {}
+    clears_itself::<Sha256>();
+};
 
 /// The check bytes: the first 4 bytes of
 /// `H("MONOLITH-V1-KIT-CHECK", identity, secret)`.
@@ -215,7 +227,7 @@ impl KitSheet {
             identity,
             sequence,
             digest,
-            kit: RecoveryKit::from_secret(&secret),
+            kit: RecoveryKit::from_secret(&secret)?,
         })
     }
 

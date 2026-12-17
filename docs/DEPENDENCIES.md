@@ -111,7 +111,7 @@ the core or of the `monolith` binary.
 | Crate | Version | Licence | MSRV | Used for | Features |
 | --- | --- | --- | --- | --- | --- |
 | `ed25519-dalek` | 3.0.0, pinned exactly | BSD-3-Clause | 1.85 | identity signatures, key validation | `fast`, `zeroize`; no default features |
-| `sha2` | 0.11.0 | MIT OR Apache-2.0 | 1.85 | identity fingerprint; the hash of HKDF for the vault payload key | none; no default features |
+| `sha2` | 0.11.0 | MIT OR Apache-2.0 | 1.85 | identity fingerprint; the hash of HKDF for the vault payload key | `zeroize`; no default features |
 | `subtle` | 2.6.1 | BSD-3-Clause | not declared | constant-time comparison of invitation capabilities | no default features |
 | `snow` | 0.10.3, pinned exactly (0.10.0 until Stage 2.1) | Apache-2.0 OR MIT | 1.87 | the Noise state machine of the session handshake and transport | none; no default features |
 | `x25519-dalek` | 3.0.0, pinned exactly | BSD-3-Clause | 1.85 | X25519 for the session handshake | `static_secrets`, `zeroize`; no default features |
@@ -154,10 +154,14 @@ the core or of the `monolith` binary.
 
 - Maintained by RustCrypto. Already in the tree through `ed25519-dalek`,
   which uses SHA-512.
-- Enabled by `monolith-session`: `zeroize`, so that a hash state is
-  cleared when dropped. The session handshake derives its keys through
-  HMAC-SHA256, and such a state holds key-dependent data. Not enabled:
-  `alloc`, `oid`.
+- Enabled: `zeroize`, so that a hash state is cleared when dropped. The
+  session handshake, the recovery kit and the vault derive keys through
+  HMAC-SHA256, and such a state holds key-dependent data. It is enabled
+  for the workspace since Stage 2.1 (for `monolith-session` alone before),
+  and `monolith-identity` and `monolith-session` check at compile time
+  that it is on. The feature of the same name of `hmac` enables only
+  `digest/zeroize`, which this one enables already. Not enabled: `alloc`,
+  `oid`.
 - Advisories: RUSTSEC-2021-0100, fixed long before 0.10.
 - Unsafe: 50 lines, in the CPU-specific compression back ends.
 - Also the hash of the session handshake: `Noise_XK_25519_ChaChaPoly_SHA256`.

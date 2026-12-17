@@ -28,6 +28,9 @@ pub enum IdentityError {
     CheckMismatch,
     /// The operating system's random source failed. Nothing was made.
     RandomSource,
+    /// The rotation keys could not be derived from a kit's secret; no kit
+    /// was made.
+    KeyDerivation,
     /// Signing failed; no signature was made.
     SigningFailed,
     /// The keys are not kept apart as `docs/PROTOCOL.md` sections 10.6 and
@@ -49,6 +52,7 @@ impl fmt::Display for IdentityError {
             Self::Malformed => "malformed structure",
             Self::CheckMismatch => "check bytes do not match",
             Self::RandomSource => "random source failed",
+            Self::KeyDerivation => "key derivation failed",
             Self::SigningFailed => "signing failed",
             Self::KeySeparation => "keys not kept apart",
             Self::WrongKit => "recovery kit does not match the log",

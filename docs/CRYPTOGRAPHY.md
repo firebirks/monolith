@@ -1220,12 +1220,20 @@ reached. The wire form is unchanged.
 Erasure: Monolith's own types for private keys, seeds, the kit secret and
 invitation capabilities zeroize on drop. The handshake engine holds the
 chaining key, the results of its Diffie-Hellman operations, the ML-KEM
-shared secrets, the intermediate values of HMAC and HKDF and the cipher
+shared secrets, the outputs of HMAC and HKDF and the cipher
 keys in types that clear their memory when they are dropped; this is a
 requirement of the engine, because it is Monolith's own code and no
 library's behavior can be pointed to (the classical baseline erased
 through resolver types and left the rest of what `snow` held; `snow`
-leaves the product, ADR 0015). The chaining key is erased at `Split()`,
+leaves the product, ADR 0015). The states of SHA-256, and those of HMAC
+and HKDF, which are made of them, clear themselves through the `zeroize`
+feature of `sha2`; the engine and the recovery kit do not compile without
+it. What these libraries leave on the stack (`hmac` 0.13.0 and `hkdf`
+0.13.0, read on 2026-12-17) no feature clears: the key block of an HMAC,
+which is the key XOR a constant, the inner hash, and inside HKDF the
+pseudorandom key and the previous output block. They are listed here as a
+limit. A key schedule of Monolith's own would remove the last two and not
+the first, which holds the same key. The chaining key is erased at `Split()`,
 as soon as the two cipher states are derived from it, not when the
 handshake object is dropped: the responder still has the initiator's
 pages to read after message 4, and nothing of that needs the chaining

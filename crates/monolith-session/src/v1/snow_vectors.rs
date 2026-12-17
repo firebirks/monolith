@@ -126,19 +126,19 @@ impl Side {
                 let e = public(&self.e);
                 out.extend_from_slice(&e);
                 self.ss.mix_hash(&e);
-                self.ss.mix_key(&dh(&self.e, &self.rs.unwrap()));
+                self.ss.mix_key(&dh(&self.e, &self.rs.unwrap())).unwrap();
             }
             1 => {
                 // <- e, ee
                 let e = public(&self.e);
                 out.extend_from_slice(&e);
                 self.ss.mix_hash(&e);
-                self.ss.mix_key(&dh(&self.e, &self.re.unwrap()));
+                self.ss.mix_key(&dh(&self.e, &self.re.unwrap())).unwrap();
             }
             _ => {
                 // -> s, se
                 out.extend(self.ss.encrypt_and_hash(&public(&self.s)).unwrap());
-                self.ss.mix_key(&dh(&self.s, &self.re.unwrap()));
+                self.ss.mix_key(&dh(&self.s, &self.re.unwrap())).unwrap();
             }
         }
         out.extend(self.ss.encrypt_and_hash(payload).unwrap());
@@ -152,7 +152,7 @@ impl Side {
                 let (re, rest) = message.split_at(32);
                 self.ss.mix_hash(re);
                 self.re = Some(re.try_into().unwrap());
-                self.ss.mix_key(&dh(&self.s, re));
+                self.ss.mix_key(&dh(&self.s, re)).unwrap();
                 rest
             }
             1 => {
@@ -160,7 +160,7 @@ impl Side {
                 let (re, rest) = message.split_at(32);
                 self.ss.mix_hash(re);
                 self.re = Some(re.try_into().unwrap());
-                self.ss.mix_key(&dh(&self.e, re));
+                self.ss.mix_key(&dh(&self.e, re)).unwrap();
                 rest
             }
             _ => {
@@ -174,7 +174,7 @@ impl Side {
                     .try_into()
                     .unwrap();
                 self.rs = Some(rs);
-                self.ss.mix_key(&dh(&self.e, &rs));
+                self.ss.mix_key(&dh(&self.e, &rs)).unwrap();
                 rest
             }
         };
@@ -224,8 +224,8 @@ fn the_noise_core_replays_the_snow_handshakes() {
         assert_eq!(i.ss.handshake_hash(), &case.key("handshake_hash"));
         assert_eq!(r.ss.handshake_hash(), &case.key("handshake_hash"));
 
-        let (mut i_send, mut i_receive, _): (CipherState, CipherState, _) = i.ss.split();
-        let (mut r_receive, mut r_send, _) = r.ss.split();
+        let (mut i_send, mut i_receive, _): (CipherState, CipherState, _) = i.ss.split().unwrap();
+        let (mut r_receive, mut r_send, _) = r.ss.split().unwrap();
         for (plain, sealed) in case.frames("i2r") {
             assert_eq!(
                 i_send.encrypt_with_ad(&[], &plain).unwrap(),

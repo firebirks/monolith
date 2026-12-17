@@ -62,7 +62,7 @@ fn secret(section: &str, key: &str) -> CompositeSecretKey {
 }
 
 fn kit(section: &str, key: &str) -> RecoveryKit {
-    RecoveryKit::from_secret(&array(section, key))
+    RecoveryKit::from_secret(&array(section, key)).unwrap()
 }
 
 /// The responder's log: inception, rotation, and the state after each.

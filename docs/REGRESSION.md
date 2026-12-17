@@ -149,7 +149,7 @@ found nothing of high or medium severity. What it found and what was done:
 | --- | --- | --- |
 | `FetchKeys::seal_answer_with_salt` was public: a caller reusing a salt would reuse the answer key with the zero nonce | low | test and fuzz only (d6f8b11) |
 | `FetchKeys::open_answer` relied on the caller for the length check of section 18.4 | low | checked again inside (d6f8b11) |
-| The HKDF of Noise would return zeros on an expansion failure that cannot happen | low | bounded at compile time (d6f8b11) |
+| The HKDF of Noise would return zeros on an expansion failure that cannot happen | low | bounded at compile time (d6f8b11); an error and no keys since Stage 2.1 |
 | Derived keys and the message 3 payload passed through plain stack copies | low | kept in erased buffers (d6f8b11) |
 | Test gaps: the responder's checks 3 and 4 field by field, invalid keys and lengths in messages 2 to 4, an answer that opens and does not decode, an event changed after signing, a non-canonical Ed25519 scalar, a page with a gap, the digest of the `snow` vectors | test gaps | tests added (08bc8c0, d6f8b11) |
 | The responder fuzz target reached the payload checks only with the genuine payload | test gap | a mode with arbitrary payloads (d6f8b11) |
@@ -176,8 +176,9 @@ Not changed, recorded:
   the baseline. Changed in Stage 2.1: the session crate and both programs
   refuse it, and `tests/fuzzing-refused.sh` checks the refusals.
 - Values of `ml-kem` and `ml-dsa` that are `Copy` leave copies that this
-  code cannot erase, and the HKDF state of the recovery kit is not wiped
-  by `hkdf`.
+  code cannot erase. The HKDF state of the recovery kit is wiped since
+  Stage 2.1; what `hkdf` and `hmac` leave on the stack is listed in
+  `CRYPTOGRAPHY.md` section 8.
 - The lab runs the Wycheproof and CCTV vectors against the versions it
   pins (`ml-kem` 0.3.3, `ml-dsa` 0.1.1). They were run once against the
   product's versions and features, outside the repository (section 6).

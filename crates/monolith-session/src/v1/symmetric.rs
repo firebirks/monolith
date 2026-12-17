@@ -5,7 +5,7 @@
 use chacha20poly1305::{AeadInOut, ChaCha20Poly1305, KeyInit};
 use hkdf::Hkdf;
 use sha2::{Digest, Sha256};
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use super::EngineError;
 
@@ -133,27 +133,33 @@ impl CipherState {
 /// the salt of the extraction and an empty info. That is HKDF-SHA256 of
 /// RFC 5869 with `salt = ck`, `info = ""`: `T(1) = HMAC(PRK, 0x01)`,
 /// `T(2) = HMAC(PRK, T(1) || 0x02)`, `T(3) = HMAC(PRK, T(2) || 0x03)`.
-fn hkdf<const N: usize>(ck: &[u8; HASH_LEN], ikm: &[u8]) -> Zeroizing<[[u8; HASH_LEN]; N]> {
-    // Noise asks for two or three outputs. With that bound the expansion
-    // below cannot fail, so the zero output of the failure branch is
-    // unreachable; a call with another N does not compile.
-    const { assert!(N == 2 || N == 3) };
-    let mut okm = Zeroizing::new([0_u8; 96]);
+///
+/// Noise asks for two or three outputs, far below the 255 blocks HKDF
+/// allows, so the expansion cannot fail. If it did there would be no keys
+/// rather than zero ones.
+fn hkdf<const N: usize>(
+    ck: &[u8; HASH_LEN],
+    ikm: &[u8],
+) -> Result<Zeroizing<[[u8; HASH_LEN]; N]>, EngineError> {
     let mut out = Zeroizing::new([[0_u8; HASH_LEN]; N]);
-    let wanted = HASH_LEN.saturating_mul(N);
-    if let Some(buffer) = okm.get_mut(..wanted) {
-        // At most 3 blocks, far below the 255 HKDF allows: cannot fail.
-        if Hkdf::<Sha256>::new(Some(ck), ikm)
-            .expand(&[], buffer)
-            .is_ok()
-        {
-            for (slot, chunk) in out.iter_mut().zip(buffer.chunks_exact(HASH_LEN)) {
-                slot.copy_from_slice(chunk);
-            }
-        }
-    }
-    out
+    Hkdf::<Sha256>::new(Some(ck), ikm)
+        .expand(&[], out.as_flattened_mut())
+        .map_err(|_| EngineError::Internal)?;
+    Ok(out)
 }
+
+// A SHA-256 state clears itself when dropped: its chaining values and its
+// block buffer, which are also all that an HMAC or HKDF state is made of.
+// Without the `zeroize` feature of `sha2` this does not compile.
+// docs/CRYPTOGRAPHY.md section 8 says what the libraries leave behind all
+// the same.
+const _: () = {
+    const fn clears_itself<T: ZeroizeOnDrop>() {}
+    clears_itself::<Sha256>();
+};
+
+/// What [`SymmetricState::split`] gives.
+pub(crate) type Split = (CipherState, CipherState, Zeroizing<[u8; HASH_LEN]>);
 
 /// A Noise SymmetricState: the chaining key, the handshake hash and a
 /// CipherState.
@@ -180,10 +186,11 @@ impl SymmetricState {
     }
 
     /// MixKey.
-    pub(crate) fn mix_key(&mut self, ikm: &[u8]) {
-        let [ck, k] = &*hkdf::<2>(&self.ck, ikm);
+    pub(crate) fn mix_key(&mut self, ikm: &[u8]) -> Result<(), EngineError> {
+        let [ck, k] = &*hkdf::<2>(&self.ck, ikm)?;
         *self.ck = *ck;
         self.cipher = CipherState::with_key(k);
+        Ok(())
     }
 
     /// MixHash.
@@ -195,11 +202,12 @@ impl SymmetricState {
     }
 
     /// MixKeyAndHash.
-    pub(crate) fn mix_key_and_hash(&mut self, ikm: &[u8]) {
-        let [ck, temp_h, k] = &*hkdf::<3>(&self.ck, ikm);
+    pub(crate) fn mix_key_and_hash(&mut self, ikm: &[u8]) -> Result<(), EngineError> {
+        let [ck, temp_h, k] = &*hkdf::<3>(&self.ck, ikm)?;
         *self.ck = *ck;
         self.mix_hash(temp_h);
         self.cipher = CipherState::with_key(k);
+        Ok(())
     }
 
     /// EncryptAndHash.
@@ -232,13 +240,13 @@ impl SymmetricState {
     /// the responder, the second for the other direction; with them the
     /// handshake hash. The symmetric state ends here, so each key exists
     /// once on each side.
-    pub(crate) fn split(self) -> (CipherState, CipherState, Zeroizing<[u8; HASH_LEN]>) {
-        let [k1, k2] = &*hkdf::<2>(&self.ck, &[]);
-        (
+    pub(crate) fn split(self) -> Result<Split, EngineError> {
+        let [k1, k2] = &*hkdf::<2>(&self.ck, &[])?;
+        Ok((
             CipherState::with_key(k1),
             CipherState::with_key(k2),
             Zeroizing::new(self.h),
-        )
+        ))
     }
 
     /// The handshake hash.
@@ -276,9 +284,19 @@ mod tests {
             let o1 = hmac(&temp, &[&[1]]);
             let o2 = hmac(&temp, &[&o1, &[2]]);
             let o3 = hmac(&temp, &[&o2, &[3]]);
-            assert_eq!(*hkdf::<2>(&ck, ikm), [o1, o2]);
-            assert_eq!(*hkdf::<3>(&ck, ikm), [o1, o2, o3]);
+            assert_eq!(*hkdf::<2>(&ck, ikm).unwrap(), [o1, o2]);
+            assert_eq!(*hkdf::<3>(&ck, ikm).unwrap(), [o1, o2, o3]);
         }
+    }
+
+    #[test]
+    fn an_expansion_that_fails_gives_no_keys() {
+        // 255 blocks are the most HKDF gives; Noise asks for 2 or 3.
+        assert!(hkdf::<255>(&[7; 32], b"ikm").is_ok());
+        assert_eq!(
+            hkdf::<256>(&[7; 32], b"ikm").err(),
+            Some(EngineError::Internal)
+        );
     }
 
     #[test]
