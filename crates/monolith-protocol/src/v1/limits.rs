@@ -2,6 +2,8 @@
 //! classical ones of [`crate::limits`] or have no counterpart there
 //! (`docs/RESOURCE_LIMITS.md`).
 
+use core::time::Duration;
+
 use super::card::CARD_LEN;
 use super::page::{MAX_EVENTS_PER_CONNECTION, MAX_PAGE_EVENTS, MAX_PAGE_LEN};
 use crate::limits::{
@@ -34,6 +36,11 @@ pub const MAX_LOG_REQUESTS_PER_SESSION: usize = 8;
 
 /// Fetch answers on one stream (section 18.3).
 pub const MAX_FETCH_REQUESTS_PER_STREAM: usize = 8;
+
+/// Time a fetch may take, from the start of the stream (section 18.5).
+/// Provisional, as the value for a log of many pages is open (section 21,
+/// P13).
+pub const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 
 const _: () = assert!(MAX_UNCONFIRMED_BODY_LEN == 806);
 const _: () = assert!(MAX_NON_CHUNK_BODY_LEN <= MAX_MESSAGE_BODY_LEN);

@@ -224,8 +224,8 @@ fn the_noise_core_replays_the_snow_handshakes() {
         assert_eq!(i.ss.handshake_hash(), &case.key("handshake_hash"));
         assert_eq!(r.ss.handshake_hash(), &case.key("handshake_hash"));
 
-        let (mut i_send, mut i_receive, _): (CipherState, CipherState, _) = i.ss.split().unwrap();
-        let (mut r_receive, mut r_send, _) = r.ss.split().unwrap();
+        let (mut i_send, mut i_receive): (CipherState, CipherState) = i.ss.split().unwrap();
+        let (mut r_receive, mut r_send) = r.ss.split().unwrap();
         for (plain, sealed) in case.frames("i2r") {
             assert_eq!(
                 i_send.encrypt_with_ad(&[], &plain).unwrap(),

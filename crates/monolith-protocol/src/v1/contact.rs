@@ -31,6 +31,7 @@ use super::card::Card;
 use super::credential::VerifiedCredential;
 use super::credentials::{CredentialChange, Credentials, Holding, Relation, Source};
 use super::follow::RecordView;
+use crate::card::InvitationCapability;
 
 /// The kind of record the local side has of an identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -610,6 +611,15 @@ impl PeerRecord<'_> {
             Self::Blocked => RecordKind::Blocked,
             Self::Requested(_) => RecordKind::Requested,
             Self::Accepted(_) => RecordKind::Accepted,
+        }
+    }
+
+    /// The capability a contact request to this identity carries: the one of
+    /// the card the user was given, for a record that has one.
+    pub const fn invitation(&self) -> Option<&InvitationCapability> {
+        match self {
+            Self::Requested(held) | Self::Accepted(held) => held.credentials.invitation(),
+            Self::None | Self::Declined | Self::Blocked => None,
         }
     }
 

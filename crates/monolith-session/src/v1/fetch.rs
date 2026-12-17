@@ -159,6 +159,15 @@ impl FetchKeys {
         self.seal(request, salt, self.page_for(request, log)?, credential)
     }
 
+    /// Whether the rest of an answer opens to the page `request` asks for
+    /// and a credential, for the fuzz target only. The product opens an
+    /// answer with the log it is followed by
+    /// ([`OutboundFetch`](super::OutboundFetch)).
+    #[cfg(fuzzing)]
+    pub fn opens(&self, request: &[u8; FETCH_REQUEST_LEN], rest: &[u8]) -> bool {
+        self.open_answer(request, rest).is_ok()
+    }
+
     /// Seals any bytes in place of a page, as any holder of the card can,
     /// for the tests and the fuzz targets of an answer that opens and is
     /// refused.
@@ -215,7 +224,7 @@ impl FetchKeys {
     /// them (section 18.4); the length of `rest` is checked again here, so
     /// that nothing larger than an answer can be is copied. Nothing of the
     /// plaintext is returned on a failure.
-    pub fn open_answer(
+    pub(super) fn open_answer(
         &self,
         request: &[u8; FETCH_REQUEST_LEN],
         rest: &[u8],

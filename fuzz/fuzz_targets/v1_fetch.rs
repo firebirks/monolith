@@ -39,7 +39,7 @@ fn open(keys: &FetchKeys, request: &[u8; FETCH_REQUEST_LEN], answer: &[u8]) -> b
     let Some(rest) = rest.get(..length) else {
         return false;
     };
-    keys.open_answer(request, rest).is_ok()
+    keys.opens(request, rest)
 }
 
 fuzz_target!(|data: &[u8]| {

@@ -158,9 +158,6 @@ const _: () = {
     clears_itself::<Sha256>();
 };
 
-/// What [`SymmetricState::split`] gives.
-pub(crate) type Split = (CipherState, CipherState, Zeroizing<[u8; HASH_LEN]>);
-
 /// A Noise SymmetricState: the chaining key, the handshake hash and a
 /// CipherState.
 pub(crate) struct SymmetricState {
@@ -237,16 +234,11 @@ impl SymmetricState {
     }
 
     /// Split: the first cipher state is for messages from the initiator to
-    /// the responder, the second for the other direction; with them the
-    /// handshake hash. The symmetric state ends here, so each key exists
-    /// once on each side.
-    pub(crate) fn split(self) -> Result<Split, EngineError> {
+    /// the responder, the second for the other direction. The symmetric
+    /// state ends here, so each key exists once on each side.
+    pub(crate) fn split(self) -> Result<(CipherState, CipherState), EngineError> {
         let [k1, k2] = &*hkdf::<2>(&self.ck, &[])?;
-        Ok((
-            CipherState::with_key(k1),
-            CipherState::with_key(k2),
-            Zeroizing::new(self.h),
-        ))
+        Ok((CipherState::with_key(k1), CipherState::with_key(k2)))
     }
 
     /// The handshake hash.

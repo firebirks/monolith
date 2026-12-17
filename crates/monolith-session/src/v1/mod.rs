@@ -16,32 +16,42 @@
 //! SHA-256 from `sha2`, and the HKDF of Noise from `hkdf`. It does no I/O
 //! and reads no clock.
 
+mod engine;
 mod fetch;
 mod handshake;
 mod keys;
+mod session;
+mod stream;
 mod symmetric;
 
 #[cfg(test)]
 mod external;
 #[cfg(test)]
+mod product;
+#[cfg(test)]
 mod seeds;
 #[cfg(test)]
 mod snow_vectors;
+#[cfg(test)]
+mod testing;
 #[cfg(test)]
 mod tests;
 
 use core::fmt;
 
+pub use engine::{MESSAGE1_LEN, MESSAGE2_LEN, MESSAGE3_LEN, MESSAGE4_LEN};
+#[cfg(any(test, fuzzing))]
+pub use engine::{MESSAGE3_PAYLOAD_LEN, MessageRandomness};
 pub use fetch::{FETCH_LENGTH_LEN, FETCH_REQUEST_LEN, FetchKeys, answer_length};
 pub use handshake::{
-    AuthenticatedInitiator, InitiatorAwaitingMessage2, InitiatorAwaitingMessage4,
-    InitiatorReadyForMessage3, LocalCredential, MESSAGE1_LEN, MESSAGE2_LEN, MESSAGE3_LEN,
-    MESSAGE3_PAYLOAD_LEN, MESSAGE4_LEN, Responder, ResponderAwaitingMessage3, ResponderBehindLog,
-    ResponderConfirmed, ResponderUnconfirmed, Transport, initiator_start,
+    Authentication, ClaimedPeer, Confirmation, HandshakeInitiator, HandshakeResponder,
+    HandshakeResponderFinal, InboundAdmission, InboundLog, InboundPeer, LocalParty,
+    MESSAGE1_REST_LEN, Message3, OutboundAdmission, OutboundHandshake, OutboundLog, OutboundPeer,
+    ResponderBehindLog, UnconfirmedPeer,
 };
-#[cfg(any(test, fuzzing))]
-pub use handshake::{MessageRandomness, initiator_start_fixed};
 pub use keys::{TRANSPORT_SECRET_KEYS_LEN, TransportSecretKeys};
+pub use session::{AuthenticatedSession, Expiry, Received};
+pub use stream::{FetchAnswer, FetchOutcome, Fetched, InboundStream, OutboundFetch, StreamStart};
 
 /// Why a step of the handshake, a transport message or a fetch failed. For
 /// the local side only: the peer sees the stream close, whatever the cause

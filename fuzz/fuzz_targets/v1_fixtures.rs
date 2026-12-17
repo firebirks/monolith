@@ -11,10 +11,10 @@
 use std::sync::LazyLock;
 
 use monolith_identity::v1::{
-    CompositeSecretKey, Identity, KeyEvent, KeyState, RecoveryKit, verify_log,
+    CompositeSecretKey, Identity, KeyEvent, KeyLog, KeyState, RecoveryKit, verify_log,
 };
-use monolith_protocol::v1::{Card, Credential};
-use monolith_session::v1::{LocalCredential, MessageRandomness, TransportSecretKeys};
+use monolith_protocol::v1::{Card, Credential, HeldIdentity};
+use monolith_session::v1::{LocalParty, MessageRandomness, TransportSecretKeys};
 
 const PROTOCOL: &str = include_str!("../../docs/vectors/protocol-v1.txt");
 const HANDSHAKE: &str = include_str!("../../docs/vectors/handshake-v1.txt");
@@ -224,17 +224,23 @@ pub fn transport_keys(section: &str) -> TransportSecretKeys {
     TransportSecretKeys::from_seed(&seed.try_into().unwrap()).unwrap()
 }
 
-fn local(section: &str, head: &KeyState) -> LocalCredential {
-    let credential = credential(section).verify_under(head).unwrap();
-    LocalCredential::new(transport_keys(section), credential).unwrap()
+fn local(section: &str, events: Vec<KeyEvent>) -> LocalParty {
+    let log = KeyLog::new(&identity(section), events).unwrap();
+    let credential = credential(section).verify_under(log.head()).unwrap();
+    LocalParty::new(transport_keys(section), credential, log).unwrap()
 }
 
 /// The two parties, each as either role.
-pub static INITIATOR: LazyLock<LocalCredential> =
-    LazyLock::new(|| local("initiator", &INITIATOR_HEAD));
+pub static INITIATOR: LazyLock<LocalParty> =
+    LazyLock::new(|| local("initiator", vec![event("initiator", "inception")]));
 
-pub static RESPONDER: LazyLock<LocalCredential> =
-    LazyLock::new(|| local("responder", &RESPONDER_HEAD));
+pub static RESPONDER: LazyLock<LocalParty> =
+    LazyLock::new(|| local("responder", responder_log()[..2].to_vec()));
+
+/// What a contact of this party holds about it.
+pub fn held(party: &LocalParty) -> HeldIdentity {
+    HeldIdentity::of_request(party.log().clone(), party.credential().clone()).unwrap()
+}
 
 fn stream<const N: usize>(label: &str) -> [u8; N] {
     use sha2::{Digest, Sha256};

@@ -374,6 +374,31 @@ mod tests {
         KeyEvent::decode(&bytes).unwrap()
     }
 
+    #[test]
+    fn an_event_alone_shows_its_identity_and_its_signature() {
+        let (ours, theirs) = (history(1, 0, 2), history(51, 0, 2));
+        let identity = log(&ours).identity();
+        for event in &ours {
+            assert_eq!(event.verify_alone(&identity), Ok(()));
+            assert_eq!(
+                unsigned(event).verify_alone(&identity).err(),
+                // Another signature is another inception.
+                Some(if event.sequence() == 0 {
+                    LogError::OtherIdentity
+                } else {
+                    LogError::Signature
+                })
+            );
+        }
+        for event in &theirs {
+            assert_eq!(event.verify_alone(&identity), Err(LogError::OtherIdentity));
+        }
+        // The other history of one identity passes: this is not the chain.
+        let forked = history(101, 1, 2);
+        assert_eq!(forked[1].verify_alone(&identity), Ok(()));
+        assert_ne!(forked[1].digest(), ours[1].digest());
+    }
+
     fn longer(offer: Result<Offer, LogError>) -> KeyLog {
         match offer {
             Ok(Offer::Longer(log)) => log,

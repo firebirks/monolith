@@ -1,16 +1,20 @@
 //! Tests of the v1 engine: the handshake of `docs/vectors/handshake-v1.txt`
 //! and a second one, both written by `clatter` 2.3.0, which shares no code
-//! with this crate, the fetch of `docs/vectors/protocol-v1.txt`, written by the lab, and the
-//! refusals of sections 4, 5, 10 and 18.
+//! with this crate, the fetch of `docs/vectors/protocol-v1.txt`, written by
+//! the lab, and the refusals of sections 4, 5, 10 and 18.
 
-use monolith_identity::v1::{CompositeSecretKey, KeyEvent, KeyState, verify_log};
+use monolith_identity::v1::{CompositeSecretKey, KeyEvent, KeyLog, KeyState, verify_log};
 use monolith_identity::{EndpointEpoch, OnionServiceKey};
+use monolith_protocol::v1::body::Message;
 use monolith_protocol::v1::{
-    CARD_LEN, Card, Credential, LogPage, PagePlace, V1Error, VerifiedCredential,
+    CARD_LEN, Card, Credential, HeldIdentity, LogPage, PagePlace, PeerRecord, RecordView, V1Error,
+    VerifiedCredential,
 };
 use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
 
-use super::handshake::prologue;
+use super::engine::*;
+use super::fetch::answer_length;
 use super::*;
 
 const PROTOCOL_VECTORS: &str = include_str!("../../../../docs/vectors/protocol-v1.txt");
@@ -198,11 +202,11 @@ fn replay(
     assert_eq!(prologue(responder_side.identity()).to_vec(), h("prologue"));
 
     let (initiator, message1) =
-        initiator_start_fixed(&initiator_side, &verified(answerer), r1).unwrap();
+        initiator_start(&initiator_side, &verified(answerer), || Ok(r1)).unwrap();
     assert_eq!(message1.to_vec(), h("message1"));
 
     let (responder, message2) = Responder::new(&responder_side)
-        .read_message_1_fixed(&message1, r2)
+        .read_message_1(&message1, || Ok(r2))
         .unwrap();
     assert_eq!(message2.to_vec(), h("message2"));
 
@@ -213,7 +217,9 @@ fn replay(
         .unwrap();
     assert_eq!(message3.to_vec(), h("message3"));
 
-    let (responder, message4) = responder.read_message_3_fixed(&message3, m4).unwrap();
+    let (responder, message4) = responder
+        .read_message_3(&message3, || Ok(Zeroizing::new(m4)))
+        .unwrap();
     assert_eq!(message4.to_vec(), h("message4"));
 
     let mut initiator = initiator.read_message_4(&message4).unwrap();
@@ -226,7 +232,6 @@ fn replay(
     assert_eq!(first_i, h("first_frame_of_initiator"));
     let confirmed = responder.confirm(&first_i[2..]).unwrap();
     assert_eq!(confirmed.claimed_identity(), initiator_side.identity());
-    assert_eq!(*confirmed.claimed_card().encode(), *card(opener).encode());
     assert_eq!(
         confirmed.claimed_credential().encode(),
         credential(opener).encode()
@@ -239,8 +244,7 @@ fn replay(
     let state = verify_log(page.events()).unwrap();
     let (mut responder, authenticated) = confirmed.authenticate(&state).unwrap();
     assert_eq!(authenticated.identity(), initiator_side.identity());
-    assert_eq!(authenticated.credential().key_state(), state.head());
-    assert_eq!(*authenticated.card().encode(), *card(opener).encode());
+    assert_eq!(authenticated.key_state(), state.head());
     assert_eq!(responder.handshake_hash().to_vec(), h("handshake_hash"));
 
     // Then the responder's first frame, a ContactAccept.
@@ -256,6 +260,83 @@ fn replay(
 #[test]
 fn the_recorded_handshake_replays_byte_for_byte() {
     replay(h, ["initiator", "responder"], recorded_randomness());
+}
+
+#[test]
+fn the_recorded_handshake_runs_over_the_types_of_the_product() {
+    let party = |section: &str, events: &[&str]| {
+        let events = events.iter().map(|key| event(section, key)).collect();
+        let log = KeyLog::new(verified(section).identity(), events).unwrap();
+        LocalParty::new(transport_keys(section), verified(section), log).unwrap()
+    };
+    let alice = party("initiator", &["inception"]);
+    let bob = party("responder", &["inception", "rotation"]);
+    let mut record = HeldIdentity::of_request(bob.log().clone(), bob.credential().clone()).unwrap();
+    let (r1, r2, m) = recorded_randomness();
+    let now = std::time::Instant::now();
+
+    let (initiator, m1) =
+        HandshakeInitiator::start_fixed(&alice, bob.credential(), now, r1).unwrap();
+    assert_eq!(m1.to_vec(), h("message1"));
+    let StreamStart::Handshake(responder) = InboundStream::new(&bob, now)
+        .read_start(m1.first_chunk().unwrap(), now)
+        .unwrap()
+    else {
+        panic!("message 1 taken as a request");
+    };
+    let (responder, m2) = responder
+        .read_message_1_fixed(m1.last_chunk().unwrap(), now, r2)
+        .unwrap();
+    assert_eq!(m2.to_vec(), h("message2"));
+    let OutboundAdmission::Granted {
+        handshake,
+        message_3,
+        ..
+    } = initiator
+        .read_message_2(&m2, now)
+        .unwrap()
+        .admit(PeerRecord::Accepted(&mut record))
+        .unwrap()
+    else {
+        panic!("refused");
+    };
+    assert_eq!(message_3.as_bytes().to_vec(), h("message3"));
+    let (unconfirmed, m4) = responder
+        .read_message_3_fixed(message_3.as_bytes(), now, m)
+        .unwrap();
+    assert_eq!(m4.to_vec(), h("message4"));
+    let mut log = handshake.read_message_4(&m4, now).unwrap();
+    let page = log.next_frame().unwrap().unwrap();
+    assert_eq!(page, h("first_frame_of_initiator"));
+    assert_eq!(log.next_frame(), Ok(None));
+    let (used, Confirmation::Confirmed(claimed)) = unconfirmed.receive(&page, now).unwrap() else {
+        panic!("not confirmed");
+    };
+    assert_eq!(used, page.len());
+    let Authentication::Peer(peer) = claimed
+        .follow(RecordView::stranger())
+        .unwrap()
+        .authenticate()
+        .unwrap()
+    else {
+        panic!("behind its log");
+    };
+    assert_eq!(
+        peer.credential().credential().encode().to_vec(),
+        p("initiator", "credential")
+    );
+    // The ContactAccept of the responder is its first frame.
+    let mut held =
+        HeldIdentity::of_request(alice.log().clone(), alice.credential().clone()).unwrap();
+    let InboundAdmission::Admitted { mut session, .. } =
+        peer.admit(PeerRecord::Accepted(&mut held), now).unwrap()
+    else {
+        panic!("ended");
+    };
+    assert_eq!(
+        session.send(&Message::ContactAccept, now).unwrap(),
+        h("first_frame_of_responder")
+    );
 }
 
 /// In the first recording both sides draw the same `m`, so an engine that
@@ -300,14 +381,23 @@ fn up_to_message_4(
     initiator_side: &LocalCredential,
     responder_side: &LocalCredential,
 ) -> (Transport, ResponderUnconfirmed) {
-    let (initiator, m1) = initiator_start(initiator_side, responder_side.credential()).unwrap();
-    let (responder, m2) = Responder::new(responder_side).read_message_1(&m1).unwrap();
+    let (initiator, m1) = initiator_start(
+        initiator_side,
+        responder_side.credential(),
+        MessageRandomness::from_os,
+    )
+    .unwrap();
+    let (responder, m2) = Responder::new(responder_side)
+        .read_message_1(&m1, MessageRandomness::from_os)
+        .unwrap();
     let (initiator, m3) = initiator
         .read_message_2(&m2)
         .unwrap()
         .write_message_3()
         .unwrap();
-    let (responder, m4) = responder.read_message_3(&m3).unwrap();
+    let (responder, m4) = responder
+        .read_message_3(&m3, encapsulation_randomness_from_os)
+        .unwrap();
     (initiator.read_message_4(&m4).unwrap(), responder)
 }
 
@@ -431,7 +521,7 @@ fn a_local_credential_states_the_local_transport_keys() {
 fn an_initiator_does_not_dial_its_own_identity() {
     let side = local("responder");
     assert_eq!(
-        initiator_start(&side, side.credential()).err(),
+        initiator_start(&side, side.credential(), MessageRandomness::from_os).err(),
         Some(EngineError::OwnIdentity)
     );
     // Another credential of the same identity, with other transport keys
@@ -445,7 +535,7 @@ fn an_initiator_does_not_dial_its_own_identity() {
         credential("initiator").endpoint(),
     );
     assert_eq!(
-        initiator_start(&side, &other).err(),
+        initiator_start(&side, &other, MessageRandomness::from_os).err(),
         Some(EngineError::OwnIdentity)
     );
 }
@@ -465,14 +555,18 @@ fn a_message_1_for_another_identity_or_other_keys_fails() {
     let other =
         LocalCredential::unchecked(transport_keys("responder"), verified("initiator")).unwrap();
     assert_eq!(
-        Responder::new(&other).read_message_1(&message1).err(),
+        Responder::new(&other)
+            .read_message_1(&message1, MessageRandomness::from_os)
+            .err(),
         Some(EngineError::Decrypt)
     );
     // Other transport keys under the right identity.
     let other =
         LocalCredential::unchecked(transport_keys("initiator"), verified("responder")).unwrap();
     assert_eq!(
-        Responder::new(&other).read_message_1(&message1).err(),
+        Responder::new(&other)
+            .read_message_1(&message1, MessageRandomness::from_os)
+            .err(),
         Some(EngineError::Decrypt)
     );
 }
@@ -485,7 +579,9 @@ fn every_part_of_message_1_is_authenticated() {
     for index in [0, 800, 1567, 1568, 1599, 1600, 2000, 3167, 3168, 3183] {
         let mut bytes = message1;
         bytes[index] ^= 0x01;
-        let refused = Responder::new(&side).read_message_1(&bytes).err();
+        let refused = Responder::new(&side)
+            .read_message_1(&bytes, MessageRandomness::from_os)
+            .err();
         assert!(
             matches!(
                 refused,
@@ -535,14 +631,16 @@ fn invalid_ephemeral_keys_are_refused() {
     };
     for bytes in invalid(&h("message1")) {
         assert_eq!(
-            Responder::new(&responder_side).read_message_1(&bytes).err(),
+            Responder::new(&responder_side)
+                .read_message_1(&bytes, MessageRandomness::from_os)
+                .err(),
             Some(EngineError::InvalidKey)
         );
     }
     for bytes in invalid(&h("message2")) {
         let (r1, _, _) = recorded_randomness();
         let (initiator, _) =
-            initiator_start_fixed(&initiator_side, responder_side.credential(), r1).unwrap();
+            initiator_start(&initiator_side, responder_side.credential(), || Ok(r1)).unwrap();
         assert_eq!(
             initiator.read_message_2(&bytes).err(),
             Some(EngineError::InvalidKey)
@@ -559,11 +657,16 @@ fn random_messages_are_refused_without_a_panic() {
         getrandom::fill(&mut bytes).unwrap();
         assert!(
             Responder::new(&responder_side)
-                .read_message_1(&bytes)
+                .read_message_1(&bytes, MessageRandomness::from_os)
                 .is_err(),
             "{round}"
         );
-        let (initiator, _) = initiator_start(&initiator_side, responder_side.credential()).unwrap();
+        let (initiator, _) = initiator_start(
+            &initiator_side,
+            responder_side.credential(),
+            MessageRandomness::from_os,
+        )
+        .unwrap();
         getrandom::fill(&mut bytes).unwrap();
         assert!(initiator.read_message_2(&bytes).is_err(), "{round}");
     }
@@ -576,9 +679,9 @@ fn up_to_message_3<'k>(
 ) -> (InitiatorReadyForMessage3<'k>, ResponderAwaitingMessage3) {
     let (r1, r2, _) = recorded_randomness();
     let (initiator, m1) =
-        initiator_start_fixed(initiator_side, responder_side.credential(), r1).unwrap();
+        initiator_start(initiator_side, responder_side.credential(), || Ok(r1)).unwrap();
     let (responder, m2) = Responder::new(responder_side)
-        .read_message_1_fixed(&m1, r2)
+        .read_message_1(&m1, || Ok(r2))
         .unwrap();
     (initiator.read_message_2(&m2).unwrap(), responder)
 }
@@ -590,7 +693,7 @@ fn every_part_of_message_2_is_authenticated() {
     let message2 = h("message2");
     for index in [0, 1567, 1568, 1599, 1600, 3167, 3168, 3183] {
         let (r1, _, _) = recorded_randomness();
-        let (initiator, _) = initiator_start_fixed(&initiator_side, &dialed, r1).unwrap();
+        let (initiator, _) = initiator_start(&initiator_side, &dialed, || Ok(r1)).unwrap();
         let mut bytes = message2.clone();
         bytes[index] ^= 0x80;
         let refused = initiator.read_message_2(&bytes).err();
@@ -613,7 +716,9 @@ fn every_part_of_message_3_and_4_is_authenticated() {
         let mut bytes = h("message3");
         bytes[index] ^= 0x01;
         assert_eq!(
-            responder.read_message_3(&bytes).err(),
+            responder
+                .read_message_3(&bytes, encapsulation_randomness_from_os)
+                .err(),
             Some(EngineError::Decrypt),
             "{index}"
         );
@@ -630,8 +735,15 @@ fn every_part_of_message_3_and_4_is_authenticated() {
         );
     }
     // A message 3 of another handshake between the same parties.
-    let (other, m1) = initiator_start(&initiator_side, responder_side.credential()).unwrap();
-    let (_, m2) = Responder::new(&responder_side).read_message_1(&m1).unwrap();
+    let (other, m1) = initiator_start(
+        &initiator_side,
+        responder_side.credential(),
+        MessageRandomness::from_os,
+    )
+    .unwrap();
+    let (_, m2) = Responder::new(&responder_side)
+        .read_message_1(&m1, MessageRandomness::from_os)
+        .unwrap();
     let (_, m3) = other
         .read_message_2(&m2)
         .unwrap()
@@ -639,7 +751,9 @@ fn every_part_of_message_3_and_4_is_authenticated() {
         .unwrap();
     let (_, responder) = up_to_message_3(&initiator_side, &responder_side);
     assert_eq!(
-        responder.read_message_3(&m3).err(),
+        responder
+            .read_message_3(&m3, encapsulation_randomness_from_os)
+            .err(),
         Some(EngineError::Decrypt)
     );
 }
@@ -656,7 +770,7 @@ fn messages_of_the_wrong_length_are_refused() {
     for len in [0, 1, MESSAGE1_LEN - 1, MESSAGE1_LEN + 1, MESSAGE3_LEN] {
         assert_eq!(
             Responder::new(&responder_side)
-                .read_message_1(&resized("message1", len))
+                .read_message_1(&resized("message1", len), MessageRandomness::from_os)
                 .err(),
             Some(EngineError::Length),
             "1: {len}"
@@ -665,7 +779,7 @@ fn messages_of_the_wrong_length_are_refused() {
     for len in [0, MESSAGE2_LEN - 1, MESSAGE2_LEN + 1] {
         let (r1, _, _) = recorded_randomness();
         let (initiator, _) =
-            initiator_start_fixed(&initiator_side, responder_side.credential(), r1).unwrap();
+            initiator_start(&initiator_side, responder_side.credential(), || Ok(r1)).unwrap();
         assert_eq!(
             initiator.read_message_2(&resized("message2", len)).err(),
             Some(EngineError::Length),
@@ -675,7 +789,9 @@ fn messages_of_the_wrong_length_are_refused() {
     for len in [MESSAGE3_LEN - 1, MESSAGE3_LEN + 1, MESSAGE3_LEN + 16] {
         let (_, responder) = up_to_message_3(&initiator_side, &responder_side);
         assert_eq!(
-            responder.read_message_3(&resized("message3", len)).err(),
+            responder
+                .read_message_3(&resized("message3", len), encapsulation_randomness_from_os)
+                .err(),
             Some(EngineError::Length),
             "3: {len}"
         );
@@ -709,7 +825,9 @@ fn invalid_static_keys_in_message_3_are_refused() {
             .write_message_3_claiming(&x25519, &mlkem, &good)
             .unwrap();
         assert_eq!(
-            responder.read_message_3(&m3).err(),
+            responder
+                .read_message_3(&m3, encapsulation_randomness_from_os)
+                .err(),
             Some(EngineError::InvalidKey)
         );
     }
@@ -724,7 +842,9 @@ fn invalid_static_keys_in_message_3_are_refused() {
         .write_message_3_claiming(&other, &mlkem, &good)
         .unwrap();
     assert_eq!(
-        responder.read_message_3(&m3).err(),
+        responder
+            .read_message_3(&m3, encapsulation_randomness_from_os)
+            .err(),
         Some(EngineError::Decrypt)
     );
 }
@@ -747,7 +867,9 @@ fn responder_check(keys_of: &str, payload: &[u8; MESSAGE3_PAYLOAD_LEN]) -> Resul
     let responder_side = local("responder");
     let (initiator, responder) = up_to_message_3(&initiator_side, &responder_side);
     let (_, m3) = initiator.write_message_3_unchecked(payload).unwrap();
-    responder.read_message_3(&m3).map(|_| ())
+    responder
+        .read_message_3(&m3, encapsulation_randomness_from_os)
+        .map(|_| ())
 }
 
 #[test]
@@ -855,8 +977,15 @@ fn with_x25519_broken_an_impersonator_of_the_initiator_is_never_confirmed() {
     let attacker = LocalCredential::unchecked(attacker_keys, verified("initiator")).unwrap();
 
     let impersonate = || {
-        let (initiator, m1) = initiator_start(&attacker, responder_side.credential()).unwrap();
-        let (responder, m2) = Responder::new(&responder_side).read_message_1(&m1).unwrap();
+        let (initiator, m1) = initiator_start(
+            &attacker,
+            responder_side.credential(),
+            MessageRandomness::from_os,
+        )
+        .unwrap();
+        let (responder, m2) = Responder::new(&responder_side)
+            .read_message_1(&m1, MessageRandomness::from_os)
+            .unwrap();
         let (initiator, m3) = initiator
             .read_message_2(&m2)
             .unwrap()
@@ -870,7 +999,9 @@ fn with_x25519_broken_an_impersonator_of_the_initiator_is_never_confirmed() {
         // missing. What the responder has now is a ResponderUnconfirmed,
         // with no method to send and none that names the initiator: the
         // compile_fail examples of the type show both.
-        let (responder, m4) = responder.read_message_3(&m3).unwrap();
+        let (responder, m4) = responder
+            .read_message_3(&m3, encapsulation_randomness_from_os)
+            .unwrap();
         (initiator, responder, m4)
     };
 
@@ -880,13 +1011,15 @@ fn with_x25519_broken_an_impersonator_of_the_initiator_is_never_confirmed() {
         initiator.read_message_4(&m4).err(),
         Some(EngineError::Decrypt)
     );
-    // Nothing it can send confirms: bytes it makes up, message 4 sent back,
-    // and first frames of the honest initiator's own sessions with the same
-    // responder.
+    // Nothing it can send confirms: bytes it makes up, message 4 of this
+    // session or of another sent back, and first frames of the honest
+    // initiator's own sessions with the same responder.
     assert_eq!(
         responder.confirm(&[0x42; 1040]).err(),
         Some(EngineError::Decrypt)
     );
+    let (_, responder, same) = impersonate();
+    assert_eq!(responder.confirm(&same).err(), Some(EngineError::Decrypt));
     let (mut genuine, _) = up_to_message_4(&honest, &responder_side);
     let replayed = genuine.encrypt(&frame_plaintext(0x0033, b"")).unwrap();
     let recorded = h("first_frame_of_initiator");
@@ -951,11 +1084,11 @@ fn the_confirming_frame_is_kept_and_the_next_ones_follow() {
         .iter()
         .map(|page| initiator.encrypt(page).unwrap())
         .collect();
-    let confirmed = responder.confirm(&pages[0]).unwrap();
+    let mut confirmed = responder.confirm(&pages[0]).unwrap();
     assert_eq!(confirmed.frame(), b"first");
-    let confirmed = confirmed.open_next(&pages[1]).unwrap();
+    confirmed.open_next(&pages[1]).unwrap();
     assert_eq!(confirmed.frame(), b"second");
-    let confirmed = confirmed.open_next(&pages[2]).unwrap();
+    confirmed.open_next(&pages[2]).unwrap();
     assert_eq!(confirmed.frame(), b"third");
     let (mut responder, _) = confirmed.authenticate(&head("initiator")).unwrap();
     // The nonces go on where the pages ended, in each direction.
@@ -968,14 +1101,13 @@ fn the_confirming_frame_is_kept_and_the_next_ones_follow() {
     let back = responder.encrypt(b"back").unwrap();
     assert_eq!(initiator.decrypt(&back).unwrap().as_slice(), b"back");
 
-    // A page that does not open ends the handshake: the state is consumed.
+    // A page that does not open ends the handshake: no page opens after it.
     let (mut initiator, responder) = up_to_message_4(&local("initiator"), &local("responder"));
     let first = initiator.encrypt(b"first").unwrap();
-    let confirmed = responder.confirm(&first).unwrap();
-    assert_eq!(
-        confirmed.open_next(&first).err(),
-        Some(EngineError::Decrypt)
-    );
+    let next = initiator.encrypt(b"second").unwrap();
+    let mut confirmed = responder.confirm(&first).unwrap();
+    assert_eq!(confirmed.open_next(&first), Err(EngineError::Decrypt));
+    assert_eq!(confirmed.open_next(&next), Err(EngineError::Ended));
 }
 
 // The initiator's identity (sections 4.7 and 4.9).
@@ -1009,7 +1141,9 @@ fn confirmed_keys_are_not_an_authenticated_identity() {
     *forged.last_mut().unwrap() ^= 1;
     let (initiator, responder) = up_to_message_3(&initiator_side, &responder_side);
     let (initiator, m3) = initiator.write_message_3_unchecked(&forged).unwrap();
-    let (responder, m4) = responder.read_message_3(&m3).unwrap();
+    let (responder, m4) = responder
+        .read_message_3(&m3, encapsulation_randomness_from_os)
+        .unwrap();
     let mut initiator = initiator.read_message_4(&m4).unwrap();
     let first = initiator.encrypt(b"page").unwrap();
     let confirmed = responder.confirm(&first).unwrap();
@@ -1093,7 +1227,13 @@ fn an_initiator_behind_its_own_log_gets_pages_and_no_session() {
         confirmed.answer_behind_log(&other, &rotated).err(),
         Some(V1Error::WrongIdentity)
     );
-    // A credential under the head is not behind it.
+    // A credential under the head is not behind it, whichever state is
+    // named.
+    let (_, confirmed) = confirmed_with(&local("responder"), "initiator");
+    assert_eq!(
+        confirmed.answer_behind_log(&rotated, &rotated).err(),
+        Some(V1Error::NotBehind)
+    );
     let (_, confirmed) = confirmed_with(&local("responder"), "initiator");
     assert_eq!(
         confirmed.answer_behind_log(&inception, &rotated).err(),
@@ -1109,7 +1249,12 @@ fn debug_output_shows_no_secret() {
         assert_eq!(format!("{value:?}"), format!("{name}([redacted])"));
     };
     redacted(&initiator_side, "LocalCredential");
-    let (first, _) = initiator_start(&initiator_side, responder_side.credential()).unwrap();
+    let (first, _) = initiator_start(
+        &initiator_side,
+        responder_side.credential(),
+        MessageRandomness::from_os,
+    )
+    .unwrap();
     redacted(&first, "InitiatorAwaitingMessage2");
     redacted(&Responder::new(&responder_side), "Responder");
     let (ready, waiting) = up_to_message_3(&initiator_side, &responder_side);
@@ -1122,9 +1267,8 @@ fn debug_output_shows_no_secret() {
     let first = transport.encrypt(b"page").unwrap();
     let confirmed = unconfirmed.confirm(&first).unwrap();
     redacted(&confirmed, "ResponderConfirmed");
-    let (transport, initiator) = confirmed.authenticate(&head("initiator")).unwrap();
+    let (transport, _) = confirmed.authenticate(&head("initiator")).unwrap();
     redacted(&transport, "Transport");
-    redacted(&initiator, "AuthenticatedInitiator");
     let random = MessageRandomness::fixed([1; 32], [2; 64], [3; 32]);
     redacted(&random, "MessageRandomness");
 }
