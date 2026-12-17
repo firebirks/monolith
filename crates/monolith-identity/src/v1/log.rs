@@ -381,13 +381,8 @@ mod tests {
         for event in &ours {
             assert_eq!(event.verify_alone(&identity), Ok(()));
             assert_eq!(
-                unsigned(event).verify_alone(&identity).err(),
-                // Another signature is another inception.
-                Some(if event.sequence() == 0 {
-                    LogError::OtherIdentity
-                } else {
-                    LogError::Signature
-                })
+                unsigned(event).verify_alone(&identity),
+                Err(LogError::Signature)
             );
         }
         for event in &theirs {
