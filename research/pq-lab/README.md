@@ -89,6 +89,7 @@ replaced by an oracle that gives out secrets.
     cargo run --release --bin bench > results/bench-windows.md
     cargo run --release --bin bench_hybrid > results/bench-hybrid-windows.md
     (cd xcheck && cargo run --release > ../results/vectors/clatter-hybrid.txt)
+    (cd xcheck && cargo run --release -- v1-exchanged ../../../docs/vectors/protocol-v1.txt > ../results/vectors/clatter-v1-exchanged.txt)
     (cd xsnow && cargo run --release > ../results/vectors/snow-xk.txt)
 
 The Tor measurement runs in the image of the product's private network

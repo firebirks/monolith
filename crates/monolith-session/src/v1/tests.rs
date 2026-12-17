@@ -1,6 +1,6 @@
-//! Tests of the v1 engine: the handshake of `docs/vectors/handshake-v1.txt`,
-//! written by `clatter` 2.3.0, which shares no code with this crate, the
-//! fetch of `docs/vectors/protocol-v1.txt`, written by the lab, and the
+//! Tests of the v1 engine: the handshake of `docs/vectors/handshake-v1.txt`
+//! and a second one, both written by `clatter` 2.3.0, which shares no code
+//! with this crate, the fetch of `docs/vectors/protocol-v1.txt`, written by the lab, and the
 //! refusals of sections 4, 5, 10 and 18.
 
 use monolith_identity::v1::{CompositeSecretKey, KeyEvent, KeyState, verify_log};
@@ -15,6 +15,10 @@ use super::*;
 
 const PROTOCOL_VECTORS: &str = include_str!("../../../../docs/vectors/protocol-v1.txt");
 const HANDSHAKE_VECTORS: &str = include_str!("../../../../docs/vectors/handshake-v1.txt");
+/// The same parties in each other's role, with other ephemeral keys and a
+/// different `m` in each of the three encapsulations.
+const EXCHANGED_VECTORS: &str =
+    include_str!("../../../../research/pq-lab/results/vectors/clatter-v1-exchanged.txt");
 const SPECIFICATION: &str = include_str!("../../../../docs/PROTOCOL.md");
 
 fn value(file: &'static str, section: &str, key: &str) -> &'static str {
@@ -180,15 +184,21 @@ fn the_specification_names_the_handshake_vectors() {
     assert!(SPECIFICATION.contains(&format!("`{digest}`")), "{digest}");
 }
 
-#[test]
-fn the_recorded_handshake_replays_byte_for_byte() {
-    let initiator_side = local("initiator");
-    let responder_side = local("responder");
+/// Runs a recorded handshake with both sides of this engine and compares
+/// every message, the handshake hash and the first frame of each side. The
+/// parties are named by their sections in the protocol vectors.
+fn replay(
+    recorded: impl Fn(&str) -> Vec<u8>,
+    [opener, answerer]: [&str; 2],
+    (r1, r2, m4): (MessageRandomness, MessageRandomness, [u8; 32]),
+) {
+    let h = recorded;
+    let initiator_side = local(opener);
+    let responder_side = local(answerer);
     assert_eq!(prologue(responder_side.identity()).to_vec(), h("prologue"));
-    let (r1, r2, m4) = recorded_randomness();
 
     let (initiator, message1) =
-        initiator_start_fixed(&initiator_side, &verified("responder"), r1).unwrap();
+        initiator_start_fixed(&initiator_side, &verified(answerer), r1).unwrap();
     assert_eq!(message1.to_vec(), h("message1"));
 
     let (responder, message2) = Responder::new(&responder_side)
@@ -212,17 +222,14 @@ fn the_recorded_handshake_replays_byte_for_byte() {
     // The initiator's first frame is the page of its log. The responder
     // confirms the keys with it and keeps it, and with it the initiator's
     // credential verifies (section 4.7).
-    let first_i = frame(&mut initiator, 0x0033, &p("initiator", "page0"));
+    let first_i = frame(&mut initiator, 0x0033, &p(opener, "page0"));
     assert_eq!(first_i, h("first_frame_of_initiator"));
     let confirmed = responder.confirm(&first_i[2..]).unwrap();
     assert_eq!(confirmed.claimed_identity(), initiator_side.identity());
-    assert_eq!(
-        *confirmed.claimed_card().encode(),
-        *card("initiator").encode()
-    );
+    assert_eq!(*confirmed.claimed_card().encode(), *card(opener).encode());
     assert_eq!(
         confirmed.claimed_credential().encode(),
-        credential("initiator").encode()
+        credential(opener).encode()
     );
     let page = LogPage::decode(
         frame_body(confirmed.frame(), 0x0033),
@@ -233,7 +240,7 @@ fn the_recorded_handshake_replays_byte_for_byte() {
     let (mut responder, authenticated) = confirmed.authenticate(&state).unwrap();
     assert_eq!(authenticated.identity(), initiator_side.identity());
     assert_eq!(authenticated.credential().key_state(), state.head());
-    assert_eq!(*authenticated.card().encode(), *card("initiator").encode());
+    assert_eq!(*authenticated.card().encode(), *card(opener).encode());
     assert_eq!(responder.handshake_hash().to_vec(), h("handshake_hash"));
 
     // Then the responder's first frame, a ContactAccept.
@@ -244,6 +251,47 @@ fn the_recorded_handshake_replays_byte_for_byte() {
     // One message each way, the confirming frame included.
     assert_eq!(initiator.counters(), Some((1, 1)));
     assert_eq!(responder.counters(), Some((1, 1)));
+}
+
+#[test]
+fn the_recorded_handshake_replays_byte_for_byte() {
+    replay(h, ["initiator", "responder"], recorded_randomness());
+}
+
+/// In the first recording both sides draw the same `m`, so an engine that
+/// gave the `m` of one encapsulation to another could still reproduce it.
+/// Here each of the three has its own, the card and credential of message 3
+/// are the other party's, and its log has a rotation.
+#[test]
+fn the_recorded_handshake_with_roles_exchanged_replays_byte_for_byte() {
+    let initiator: [u8; 32] = stream("exchanged initiator handshake randomness");
+    let responder: [u8; 64] = stream("exchanged responder handshake randomness");
+    let (m2, m4) = responder.split_first_chunk::<32>().unwrap();
+    let m4: [u8; 32] = m4.try_into().unwrap();
+    assert!(initiator != *m2 && initiator != m4 && *m2 != m4);
+    replay(
+        |key| {
+            unhex(value(
+                EXCHANGED_VECTORS,
+                "Monolith Protocol v1, roles exchanged",
+                key,
+            ))
+        },
+        ["responder", "initiator"],
+        (
+            MessageRandomness::fixed(
+                stream("exchanged initiator ephemeral dh"),
+                stream("exchanged initiator ephemeral kem"),
+                initiator,
+            ),
+            MessageRandomness::fixed(
+                stream("exchanged responder ephemeral dh"),
+                stream("exchanged responder ephemeral kem"),
+                *m2,
+            ),
+            m4,
+        ),
+    );
 }
 
 /// A handshake with randomness from the operating system, through the

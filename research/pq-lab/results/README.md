@@ -48,3 +48,11 @@ label of the protocol, and is kept so that the vectors reproduce.
 with transport messages in both directions, for the product's Protocol
 v1 handshake engine to replay. Its first prologue has the shape of the
 protocol's with an arbitrary identity; it is test data.
+
+`vectors/clatter-v1-exchanged.txt` (2026-12-17) was written by `clatter`
+through `xcheck/` in its `v1-exchanged` mode: the handshake of Protocol
+v1 between the parties of `docs/vectors/protocol-v1.txt`, each in the
+other's role. In `docs/vectors/handshake-v1.txt` both sides draw their
+first encapsulation randomness from the same stream; here the three
+encapsulations have three different inputs. The product's engine replays
+both. It is not a vector of the specification.
