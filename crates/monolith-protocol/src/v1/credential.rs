@@ -4,8 +4,8 @@ use core::fmt;
 
 use monolith_identity::v1::{
     COMPOSITE_SIGNATURE_LEN, CompositeSecretKey, CompositeSignature, IDENTITY_LEN, Identity,
-    KeyState, MLKEM1024_PUBLIC_KEY_LEN, MlKemPublicKey, SUITE, SignatureContext, TransportKeys,
-    label,
+    KeyState, MLKEM1024_PUBLIC_KEY_LEN, MlKemPublicKey, SUITE, SignatureContext,
+    TRANSPORT_COMMITMENT_LEN, TransportKeys, label,
 };
 use monolith_identity::{
     EndpointEpoch, ONION_SERVICE_KEY_LEN, OnionServiceKey, TRANSPORT_PUBLIC_KEY_LEN,
@@ -27,6 +27,9 @@ pub const CREDENTIAL_SIGNED_LEN: usize = 22 + 1 + 32 + 32 + 8 + 32 + 2 + 32;
 /// identity, under one key state, of its transport keys and endpoint as of
 /// an epoch. Unverified: nothing of it is true until
 /// [`Credential::verify_under`] makes a [`VerifiedCredential`] of it.
+///
+/// Two credentials are equal if they state the same. The signature is not
+/// compared: nothing in the protocol compares signatures (section 10.5).
 #[derive(Clone)]
 pub struct Credential {
     identity: Identity,
@@ -57,13 +60,16 @@ pub struct Credential {
 /// use monolith_protocol::v1::{Credential, VerifiedCredential};
 ///
 /// fn declare(credential: Credential) -> VerifiedCredential {
-///     VerifiedCredential { credential, sequence: 0 }
+///     VerifiedCredential { credential, sequence: 0, commitment: [0; 32] }
 /// }
 /// ```
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct VerifiedCredential {
     credential: Credential,
     sequence: u64,
+    /// The commitment to its transport keys, kept because every comparison
+    /// of section 11.4 needs it.
+    commitment: [u8; TRANSPORT_COMMITMENT_LEN],
 }
 
 /// Where a verified credential stands against a card of its identity
@@ -87,6 +93,18 @@ pub enum CardPosition {
     /// This value is neither, and must not be taken as a successor.
     OtherKeyState,
 }
+
+impl PartialEq for Credential {
+    fn eq(&self, other: &Self) -> bool {
+        self.identity == other.identity
+            && self.key_state == other.key_state
+            && self.epoch == other.epoch
+            && self.transport == other.transport
+            && self.endpoint == other.endpoint
+    }
+}
+
+impl Eq for Credential {}
 
 impl Credential {
     /// Decodes a credential, in the order of section 11.5: the length is
@@ -254,6 +272,7 @@ impl Credential {
         Ok(VerifiedCredential {
             credential: self.clone(),
             sequence: state.sequence(),
+            commitment: self.transport.commitment(),
         })
     }
 
@@ -310,6 +329,21 @@ impl VerifiedCredential {
     /// The transport keys it states.
     pub const fn transport(&self) -> &TransportKeys {
         &self.credential.transport
+    }
+
+    /// The commitment to its transport keys (section 11.1).
+    pub const fn transport_commitment(&self) -> &[u8; TRANSPORT_COMMITMENT_LEN] {
+        &self.commitment
+    }
+
+    /// The epoch under its key state.
+    pub const fn epoch(&self) -> EndpointEpoch {
+        self.credential.epoch
+    }
+
+    /// The endpoint it states.
+    pub const fn endpoint(&self) -> &OnionServiceKey {
+        &self.credential.endpoint
     }
 
     /// The key state it verified under: the digest of the head it names.

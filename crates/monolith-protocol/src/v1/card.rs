@@ -35,7 +35,7 @@ const CHECK_LEN: usize = 4;
 /// about an identity, its key state, transport commitment, epoch and
 /// endpoint, taken as true only when a credential that matches it verified
 /// with the identity's log (section 11.6).
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Card {
     identity: Identity,
     key_state: [u8; 32],
@@ -60,6 +60,14 @@ impl Card {
             epoch: credential.epoch(),
             endpoint: *credential.endpoint(),
             capability,
+        }
+    }
+
+    /// The same statement with another invitation capability, or with none.
+    pub fn with_capability(&self, capability: Option<InvitationCapability>) -> Self {
+        Self {
+            capability,
+            ..self.clone()
         }
     }
 

@@ -3,28 +3,44 @@
 //! log page (section 17.1), with the checks a receiver applies to them
 //! that need nothing but the structure and the log state it holds.
 //!
+//! It also holds what a side keeps of an identity it knows: the log, a
+//! conflict mark and the credentials (sections 11.4 and 16.3), with the one
+//! decision about every credential of it ([`Credentials::evaluate`]) and
+//! about the standing it gives a session ([`PeerRecord`]).
+//!
 //! This module stands beside the classical card and credential types while
 //! the product moves to Monolith Protocol v1. Nothing here accepts a
 //! classical card, and nothing outside it accepts a value of this module.
-//! The contact store, page taking (section 17.2), F4 and the exchanges on a
-//! stream come with the switch to Monolith Protocol v1 and are not here.
+//! The contact store and the exchanges on a stream come with the switch to
+//! Monolith Protocol v1 and are not here.
 
 mod card;
+mod contact;
 mod credential;
+mod credentials;
 mod page;
 
+#[cfg(test)]
+mod testing;
 #[cfg(test)]
 mod tests;
 
 use core::fmt;
 
 use monolith_identity::IdentityError;
+use monolith_identity::v1::LogError;
 
 use crate::ProtocolError;
 
 pub use card::{CARD_LEN, CARD_TEXT_PREFIX, CARD_WITH_CAPABILITY_LEN, Card};
+pub use contact::{
+    Admission, CardImport, Ended, HeldIdentity, LogChange, PeerRecord, RecordKind, Standing,
+};
 pub use credential::{
     CREDENTIAL_LEN, CREDENTIAL_SIGNED_LEN, CardPosition, Credential, VerifiedCredential,
+};
+pub use credentials::{
+    ActiveCredential, CredentialChange, Credentials, Evaluation, Holding, Relation, Source,
 };
 pub use page::{
     LogPage, MAX_EVENTS_PER_CONNECTION, MAX_PAGE_EVENTS, MAX_PAGE_LEN, MAX_UPDATE_EVENTS,
@@ -84,6 +100,19 @@ pub enum V1Error {
     CardMismatch,
     /// A credential older than the card.
     OlderThanCard,
+    /// A card, or a credential held, names a key state that is no event of
+    /// the log (section 11.6, rule 2).
+    UnknownKeyState,
+    /// The record of the identity is in conflict: the identity signed two
+    /// histories.
+    InConflict,
+    /// The credential is not the one the operation needs: not the pending
+    /// successor for a confirmation.
+    NotThatCredential,
+    /// Credentials or logs that no transition could have produced.
+    InvalidRecord,
+    /// An event of a log breaks the rules of section 16.2.
+    Log(LogError),
     /// The operating system's random source or signing failed.
     Signing,
     /// The authority key given to sign is not the head's.
@@ -114,6 +143,11 @@ impl fmt::Display for V1Error {
             Self::KeySeparation => "keys not kept apart",
             Self::CardMismatch => "credential does not match the card",
             Self::OlderThanCard => "credential older than the card",
+            Self::UnknownKeyState => "key state not in the log",
+            Self::InConflict => "record in conflict",
+            Self::NotThatCredential => "not the credential this needs",
+            Self::InvalidRecord => "invalid record",
+            Self::Log(_) => "invalid log",
             Self::Signing => "signing failed",
             Self::WrongAuthority => "not the head's authority key",
         })
@@ -136,6 +170,12 @@ impl From<IdentityError> for V1Error {
             // Anything else is a structure its format does not allow.
             _ => Self::Length,
         }
+    }
+}
+
+impl From<LogError> for V1Error {
+    fn from(error: LogError) -> Self {
+        Self::Log(error)
     }
 }
 

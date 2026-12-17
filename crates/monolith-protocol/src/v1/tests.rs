@@ -27,7 +27,7 @@ fn value(section: &str, key: &str) -> &'static str {
     panic!("{section}.{key} not in the vectors");
 }
 
-fn v(section: &str, key: &str) -> Vec<u8> {
+pub fn v(section: &str, key: &str) -> Vec<u8> {
     let text = value(section, key);
     (0..text.len())
         .step_by(2)

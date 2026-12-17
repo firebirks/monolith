@@ -68,6 +68,25 @@ impl SecondHistory {
     }
 }
 
+/// Two logs are equal if their heads are the same event: its digest covers
+/// every event before it.
+impl PartialEq for KeyLog {
+    fn eq(&self, other: &Self) -> bool {
+        self.head().head() == other.head().head()
+    }
+}
+
+impl Eq for KeyLog {}
+
+/// Equal if the events have the same digest.
+impl PartialEq for SecondHistory {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.digest() == other.0.digest()
+    }
+}
+
+impl Eq for SecondHistory {}
+
 impl KeyLog {
     /// Verifies a whole log of `identity` from its inception (section
     /// 16.2). The inception's digest is the identity, or the log is

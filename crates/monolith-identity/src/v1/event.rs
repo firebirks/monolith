@@ -54,7 +54,7 @@ impl EventKind {
 }
 
 /// Why a log, or one event of it, is not valid (section 16.2).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum LogError {
     /// The log has no event.
