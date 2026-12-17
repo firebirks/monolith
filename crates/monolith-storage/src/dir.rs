@@ -34,6 +34,13 @@ pub const TRANSFERS: &str = "transfers";
 /// The name of a transfer store file while it is written.
 pub const TRANSFERS_NEW: &str = "transfers.new";
 
+/// The name of the file of the recovery kits that wait for the user's
+/// confirmation (`crate::kits`).
+pub const KITS: &str = "kits";
+
+/// The name of a kit file while it is written.
+pub const KITS_NEW: &str = "kits.new";
+
 /// A file of a vault directory held open to be read and written at
 /// offsets: the staged data of a transfer (`docs/adr/0014`).
 pub trait BlobFile: Send {

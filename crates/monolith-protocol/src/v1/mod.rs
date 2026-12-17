@@ -44,7 +44,8 @@ use crate::ProtocolError;
 
 pub use card::{CARD_LEN, CARD_TEXT_PREFIX, CARD_WITH_CAPABILITY_LEN, Card};
 pub use contact::{
-    Admission, CardImport, Ended, HeldIdentity, LogChange, PeerRecord, RecordKind, Standing,
+    Admission, CardImport, Ended, HeldIdentity, LogChange, NotKept, PeerRecord, RecordKind,
+    Standing,
 };
 pub use credential::{
     CREDENTIAL_LEN, CREDENTIAL_SIGNED_LEN, CardPosition, Credential, VerifiedCredential,
@@ -126,6 +127,9 @@ pub enum V1Error {
     NotThatCredential,
     /// Credentials or logs that no transition could have produced.
     InvalidRecord,
+    /// A longer log of the identity was verified and not kept: the record
+    /// takes no credential until it holds it (`contact::NotKept`).
+    NotKept,
     /// An event of a log breaks the rules of section 16.2.
     Log(LogError),
     /// The operating system's random source or signing failed.
@@ -162,6 +166,7 @@ impl fmt::Display for V1Error {
             Self::InConflict => "record in conflict",
             Self::NotThatCredential => "not the credential this needs",
             Self::InvalidRecord => "invalid record",
+            Self::NotKept => "a longer log was not kept",
             Self::Log(_) => "invalid log",
             Self::Signing => "signing failed",
             Self::WrongAuthority => "not the head's authority key",

@@ -23,6 +23,8 @@ zeroize = { workspace = true, features = ["alloc"] }
 rustix.workspace = true
 
 [dev-dependencies]
+# Transport keys for the credentials of the tests of the v1 records.
+monolith-session.workspace = true
 proptest.workspace = true
 zeroize.workspace = true
 

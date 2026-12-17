@@ -66,6 +66,9 @@ const TRANSFER_STORE_INFO: &[u8] = b"MONOLITH-TRANSFER-STORE-V1";
 /// derived (`docs/adr/0014-transfer-staging.md`).
 const TRANSFER_STAGING_INFO: &[u8] = b"MONOLITH-TRANSFER-STAGING-V1";
 
+/// The HKDF label of the key of the kit file (`crate::kits`).
+const KIT_FILE_INFO: &[u8] = b"MONOLITH-KIT-FILE-V1";
+
 /// The cost of the key derivation of a vault.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct KdfParams {
@@ -615,6 +618,13 @@ impl<D: VaultDir> Vault<D> {
     pub fn transfer_store_key(&self) -> Result<crate::transfers::TransferStoreKey, StorageError> {
         self.derived(TRANSFER_STORE_INFO)
             .map(crate::transfers::TransferStoreKey::new)
+    }
+
+    /// The key of the kit file of this vault: HKDF-SHA256 of the vault key
+    /// with its own label.
+    pub fn kit_file_key(&self) -> Result<crate::kits::KitFileKey, StorageError> {
+        self.derived(KIT_FILE_INFO)
+            .map(crate::kits::KitFileKey::new)
     }
 
     /// The key from which the key of every staged file of this vault is

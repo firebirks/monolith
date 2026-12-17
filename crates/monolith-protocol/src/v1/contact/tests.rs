@@ -752,6 +752,7 @@ fn a_stored_record_is_checked_as_a_whole() {
         None,
         held.credentials().clone(),
         Some(ALICE.card(1, T3, 1, 1, None)),
+        None,
     )
     .unwrap();
     assert_eq!(restored.credentials(), held.credentials());
@@ -764,19 +765,39 @@ fn a_stored_record_is_checked_as_a_whole() {
         evidence.clone(),
         conflict.credentials().clone(),
         None,
+        None,
     );
     assert_eq!(again.as_ref(), Ok(&conflict));
 
     let card = HeldIdentity::of_card(&ALICE.card(0, T1, 1, 1, None));
     let refused = [
         // Evidence without a log, a log and a card of another identity.
-        HeldIdentity::restore(None, evidence, card.credentials().clone(), None),
-        HeldIdentity::restore(Some(MALLORY.log(1)), None, card.credentials().clone(), None),
+        HeldIdentity::restore(None, evidence, card.credentials().clone(), None, None),
+        HeldIdentity::restore(
+            Some(MALLORY.log(1)),
+            None,
+            card.credentials().clone(),
+            None,
+            None,
+        ),
         HeldIdentity::restore(
             None,
             None,
             card.credentials().clone(),
             Some(MALLORY.card(0, T1, 1, 1, None)),
+            None,
+        ),
+        // A log not kept that is no longer than the one held.
+        HeldIdentity::restore(
+            held.log().cloned(),
+            None,
+            held.credentials().clone(),
+            None,
+            Some(NotKept {
+                count: 1,
+                head: *ALICE.log(1).head().head(),
+                abandoned: false,
+            }),
         ),
     ];
     for refused in refused {
@@ -799,4 +820,81 @@ fn records_of_different_identities_do_not_touch() {
         assert!(!other.stands(&credential));
         assert_ne!(held.identity(), other.identity());
     }
+}
+
+/// A longer log that the installation had no room for closes the record,
+/// and nothing else: what is held stays, and the log is taken once it fits
+/// (`docs/RESOURCE_LIMITS.md`, P14).
+#[test]
+fn a_log_that_was_not_kept_closes_the_record_until_it_is_held() {
+    let mut held = contact(1, 1);
+    let before = held.clone();
+    let session = alice(0, T1, 1);
+    assert!(held.stands(&session));
+
+    assert_eq!(held.mark_not_kept(&ALICE.log(1)), Err(V1Error::NotBehind));
+    assert_eq!(
+        held.mark_not_kept(&MALLORY.log(3)),
+        Err(V1Error::WrongIdentity)
+    );
+    assert_eq!(held, before);
+    held.mark_not_kept(&ALICE.log(3)).unwrap();
+    // A shorter one does not move the head that was seen.
+    held.mark_not_kept(&ALICE.log(2)).unwrap();
+    assert_eq!(
+        held.not_kept(),
+        Some(&NotKept {
+            count: 3,
+            head: *ALICE.log(3).head().head(),
+            abandoned: false,
+        })
+    );
+    assert_eq!(held.log(), before.log());
+    assert_eq!(held.credentials(), before.credentials());
+
+    // No session, no credential, no card.
+    assert_eq!(held.ended(), Some(Ended::NotKept));
+    assert!(!held.stands(&session));
+    assert_eq!(admit(&mut held, &session, None), Err(Ended::NotKept));
+    assert_eq!(
+        admit(&mut held, &alice(2, T1, 1), Some(&ALICE.log(3))),
+        Ok(Admission {
+            standing: Standing::Accepted,
+            change: Some(CredentialChange::Advanced),
+        })
+    );
+    let mut again = before.clone();
+    again.mark_not_kept(&ALICE.log(3)).unwrap();
+    assert_eq!(
+        again.announced(&session, &alice(0, T1, 2)),
+        Err(V1Error::NotKept)
+    );
+    assert_eq!(
+        again.import(&ALICE.card(0, T1, 2, 1, None), Holding::Accepted),
+        Err(V1Error::NotKept)
+    );
+
+    // A log that does not reach the head seen is taken and leaves the
+    // record closed; one that reaches it opens it.
+    assert_eq!(again.take_log(&ALICE.log(2)), Ok(LogChange::Taken));
+    assert_eq!(again.ended(), Some(Ended::NotKept));
+    assert_eq!(again.take_log(&ALICE.log(3)), Ok(LogChange::Taken));
+    assert_eq!(again.ended(), None);
+    assert_eq!(again.not_kept(), None);
+}
+
+/// A log that was not kept and abandons the identity ends the record as an
+/// abandonment, and one that shows a second history marks the conflict
+/// with one event, whatever was not kept.
+#[test]
+fn an_abandonment_or_a_conflict_counts_when_the_log_was_not_kept() {
+    let mut held = contact(1, 1);
+    held.mark_not_kept(&ALICE.ended(3)).unwrap();
+    assert_eq!(held.ended(), Some(Ended::Abandoned));
+    assert!(held.not_kept().is_some_and(|not_kept| not_kept.abandoned));
+
+    let mut held = contact(2, 1);
+    held.mark_not_kept(&ALICE.log(3)).unwrap();
+    assert_eq!(held.take_log(&ALICE_FORKED.log(2)), Ok(LogChange::Conflict));
+    assert_eq!(held.ended(), Some(Ended::Conflict));
 }

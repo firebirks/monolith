@@ -634,8 +634,9 @@ pub const ONION_MAX_STREAMS: u16 = 8;
 // disk, so its header is read with bounds like any other input.
 // ---------------------------------------------------------------------------
 
-/// Largest vault file that will be read.
-pub const MAX_VAULT_FILE_LEN: u64 = 16 * 1024 * 1024;
+/// Largest vault file that will be read or written. It holds the logs of
+/// the contacts (`docs/RESOURCE_LIMITS.md` section 14.4, P14).
+pub const MAX_VAULT_FILE_LEN: u64 = 32 * 1024 * 1024;
 
 /// Largest message store file that will be read or written
 /// (`docs/adr/0008-message-store.md`).

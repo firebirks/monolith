@@ -38,6 +38,23 @@ pub const MAX_LOG_REQUESTS_PER_SESSION: usize = 8;
 /// Fetch answers on one stream (section 18.3).
 pub const MAX_FETCH_REQUESTS_PER_STREAM: usize = 8;
 
+/// Events of one contact's log that the vault keeps. A local limit of
+/// storage, not a limit of the protocol on the length of a log (PQ-13): a
+/// longer log is verified and not kept, and the contact opens no session
+/// until it can be (`HeldIdentity::mark_not_kept`, P14).
+pub const MAX_STORED_EVENTS_PER_CONTACT: u64 = 256;
+
+/// Bytes of the vault that only the user's own changes may use: a rotation
+/// of a local identity, a block, the removal of a contact, a mark. What a
+/// peer causes, and a new contact, stops this much short of the largest
+/// vault, so that a peer never leaves the user unable to act (P14).
+pub const VAULT_USER_RESERVE: usize = 4 * 1024 * 1024;
+
+/// Bytes of the logs that the requests in the queue of one local identity
+/// keep in memory. A request whose log does not fit is refused as one that
+/// finds the queue full (P14).
+pub const MAX_QUEUED_REQUEST_LOG_BYTES: usize = 4 * 1024 * 1024;
+
 /// Time the first answer of a fetch may take, from the start of the stream
 /// (section 18.5). See [`fetch_timeout`] for the answers after it.
 pub const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
@@ -106,6 +123,16 @@ fn staged(first: Duration, each: Duration, steps: usize, most: Duration) -> Dura
 }
 
 const _: () = assert!(MAX_UNCONFIRMED_BODY_LEN == 806);
+// A contact's log that fills its quota fits many times in the reserve of
+// the user, and the queue of requests holds 8 logs of a whole connection.
+const _: () = assert!(
+    VAULT_USER_RESERVE as u64
+        > 2 * MAX_STORED_EVENTS_PER_CONTACT * monolith_identity::v1::EVENT_LEN as u64
+);
+const _: () = assert!(
+    MAX_QUEUED_REQUEST_LOG_BYTES
+        >= 8 * MAX_EVENTS_PER_CONNECTION * monolith_identity::v1::EVENT_LEN
+);
 const _: () = assert!(MAX_NON_CHUNK_BODY_LEN <= MAX_MESSAGE_BODY_LEN);
 const _: () = assert!(MAX_EVENTS_PER_SESSION == MAX_LOG_REQUESTS_PER_SESSION * MAX_PAGE_EVENTS);
 const _: () = assert!(MAX_EVENTS_PER_CONNECTION == MAX_FETCH_REQUESTS_PER_STREAM * MAX_PAGE_EVENTS);

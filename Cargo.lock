@@ -2069,6 +2069,7 @@ dependencies = [
  "hkdf",
  "monolith-identity",
  "monolith-protocol",
+ "monolith-session",
  "proptest",
  "rustix 1.1.6",
  "sha2",

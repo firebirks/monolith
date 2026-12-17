@@ -3493,7 +3493,14 @@ P14. Storage of logs. Every contact holds the events of its identity
     758 with two events each) are decided with the storage of
     Stage 3 (`RESOURCE_LIMITS.md` sections 14.3 and 14.4). The owner
     assigned it to Stage 3 on 2026-12-07 and is weighing a dedicated
-    encrypted store with explicit quotas.
+    encrypted store with explicit quotas. Decided by the owner on
+    2026-12-17: the logs are kept in the vault, which grows to 32 MiB; a
+    contact keeps at most 256 events, a local quota of storage and not a
+    limit of this protocol; 4 MiB of the vault are kept for the user's own
+    changes; and the queued requests of one identity hold at most 4 MiB of
+    logs. A verified log that does not fit is not kept: the contact keeps
+    what it holds and opens no session until the log can be kept
+    (`RESOURCE_LIMITS.md` section 14.4).
 
 P15. Closed. A second event at a published state (section 16.5). In the
     first text of this version a rotation was signed only by the keys it

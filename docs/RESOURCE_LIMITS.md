@@ -541,7 +541,10 @@ window or one desktop notification per request.
 | `MAX_CONTROL_REPLY_LEN` | 4096 |
 | `MAX_SOCKS_REPLY_LEN` | 262 |
 | `ONION_MAX_STREAMS` | 8, per rendezvous circuit (section 5), provisional |
-| `MAX_VAULT_FILE_LEN` | 16 MiB, under review (section 14.4) |
+| `MAX_VAULT_FILE_LEN` | 32 MiB (section 14.4) |
+| `VAULT_USER_RESERVE` | 4 MiB: the part of the vault that only the user's own changes may use (section 14.4) |
+| `MAX_STORED_EVENTS_PER_CONTACT` | 256, a local quota of storage, not a limit of the protocol (section 14.4) |
+| `MAX_QUEUED_REQUEST_LOG_BYTES` | 4 MiB per local identity (section 14.3) |
 | `MAX_MESSAGE_STORE_FILE_LEN` | 16 MiB |
 | `MESSAGE_STORE_PADDING_BLOCK_LEN` | 64 KiB |
 | `MIN_KDF_MEMORY_KIB` / `DEFAULT` / `MAX` | 64 MiB / 256 MiB / 1 GiB |
@@ -1251,13 +1254,15 @@ and not in the stores (`PROTOCOL.md` section 4.7). It holds it as follows:
 | with an unconfirmed session of a stranger | 478592 | up to `UNKNOWN_FIRST_MESSAGE_TIMEOUT`, 10 s, then until a request is queued or dropped; 4 held and 4 evicted still draining, 3.7 MiB |
 | in a queued request | 478592 | until the user accepts, declines or blocks it; `MAX_PENDING_CONTACT_REQUESTS`, 32, so 14.6 MiB for one identity, 116.8 MiB for the 256 of 8 identities |
 
-The queue is the only one of these that is not bounded in time. The
-bound is the count: 32 requests, 8 for one capability. Whether a queued
-request needs to hold the whole log, or can hold what the user is shown
-and ask for the log again when the request is accepted, is not decided
-here; `PROTOCOL.md` section 12 says that a queued request holds the log.
-A request that is dropped frees its log at once, and an accepted one
-stores it in the contact record (`PROTOCOL.md` section 16.3).
+The queue is the only one of these that is not bounded in time. It is
+bounded by the count, 32 requests and 8 for one capability, and by
+`MAX_QUEUED_REQUEST_LOG_BYTES`, 4 MiB of logs for one local identity
+(P14, decided by the owner on 2026-12-17): 32 requests with logs of up to
+17 events, or 8 with logs of 64, and 32 MiB for 8 identities instead of
+116.8 MiB. A queued request holds the whole log, as `PROTOCOL.md` section
+12 says; one whose log does not fit is refused as one that finds the
+queue full. A request that is dropped frees its log at once, and an
+accepted one stores it in the contact record (`PROTOCOL.md` section 16.3).
 
 `PENDING_HANDSHAKE_BYTES`, the state of a pending inbound handshake, is
 set at Stage 3. The lab holds 15.3 KiB on the heap for one state waiting
@@ -1265,28 +1270,90 @@ for message 3, with each state holding its own copy of the responder's
 keys, so that is an upper bound; 16 of them are 245 KiB at most. Nothing
 sized by a peer is allocated for it: the messages are fixed arrays.
 
-### 14.4 Storage held for logs (open)
+### 14.4 Storage held for logs
 
-A contact holds the state of the head (2088 bytes), each event it
-accepted with its digest (7478 bytes), a conflict mark and its progress
-(`PROTOCOL.md` section 16.3), and up to three credentials of 5079 bytes
-(section 5). Nothing bounds the number of events by definition: a contact
-that rotates its identity adds events, and each connection adds at most
-64. An attacker makes a log of any length offline, one signature of
-0.44 ms an event in the lab, so the only bounds are the connections it
-makes and the rates of section 6.
+Decided by the owner on 2026-12-17 (`PROTOCOL.md` section 21, P14): the
+logs of the contacts are kept in the vault, with explicit quotas. One
+file, written whole and replaced atomically, keeps a contact's events,
+its credentials and its marks in the one durable write that
+`PROTOCOL.md` sections 11.4 and 17.2 require, and a copy of that file
+stays a complete backup (`STORAGE.md` section 7). A dedicated encrypted
+archive was considered: it needs the same quotas, adds a format, a write
+job, the states a crash leaves between two files and a backup of two
+files, and with the logs alone in it the credentials could not change in
+the same write as the events.
 
-With one event and one credential a record is about 14.6 KB (14645
-bytes), so 1000 contacts (`MAX_CONTACTS`) are about 14.6 MB, 87 percent
-of `MAX_VAULT_FILE_LEN`, 16 MiB (section 9): 1145 such records fit, and
-758 with two events each. A contact with a successor and a few events
-exceeds the average by more. Whether the logs are kept in the vault, in
-a store of their own, or are pruned, and what bounds the events kept for
-one contact, belongs to the storage design of Stage 3 (vault format
-version 2 in `IMPLEMENTATION_PLAN.md`). `MAX_VAULT_FILE_LEN` and
-`MAX_CONTACTS` are under review until then (`PROTOCOL.md` section 21,
-P14). The limit of events kept per contact, if there is one, is not set
-here.
+What a contact takes. The vault keeps events as they are, 7446 bytes,
+and verifies them again when it is opened, so that only a valid log makes
+a key state; digests and the head's state are not stored. With one event
+and one credential a record is about 12.6 KB; three credentials and a
+card waiting for its fetch bring it to about 22.9 KB. 1000 such contacts
+of one event are about 12.6 MB, credentials 5.2 MB and logs 7.5 MB.
+
+The quotas:
+
+- `MAX_VAULT_FILE_LEN` is 32 MiB, so the payload is at most 32 MiB less
+  64 KiB. The three stores together are 49 MiB, under
+  `FILE_FREE_SPACE_MARGIN`.
+- `VAULT_USER_RESERVE`, 4 MiB: a change that a peer causes (events, a
+  credential) and a new contact (an accepted request, an imported card)
+  are refused when the payload would pass 28 MiB less 64 KiB; the user's
+  own changes (a rotation or abandonment of a local identity, a block, a
+  removal, a decline, an invitation) may use the vault up to its end. A
+  peer cannot leave the user unable to act.
+- `MAX_STORED_EVENTS_PER_CONTACT`, 256 events (1.9 MB): a local quota of
+  storage. The protocol sets no limit on the length of a log (PQ-13), and
+  a later build can raise the quota with the same format.
+- Every contact counts 7487 bytes more than its encoding, the room of one
+  event and of the head of a log not kept: the evidence of a second
+  history or the mark of a log that did not fit never needs room the
+  contact was not given.
+
+About 1460 contacts of one event fit within 28 MiB; with 1000 of them
+there is room for about 1250 more events.
+
+Beyond a quota. A longer log of a contact that is verified and does not
+fit, by the quota of the contact or by the room left, is not kept, and
+nothing else is lost:
+
+- The log held stays whole. No event is dropped and no log is cut: the
+  log held is a prefix of the log that was verified, as before.
+- The record keeps the head of the log that did not fit, its count, its
+  digest and whether it abandons the identity
+  (`HeldIdentity::mark_not_kept`), inside the room the contact counts.
+  Until the record holds a log that reaches that head it opens no
+  session, is not dialed and takes no credential, since the keys of the
+  log it holds may have been superseded; the user is told. A later log
+  that fits is taken as any other and lifts the mark once it reaches the
+  head.
+- A log that abandons the identity and does not fit counts as its
+  abandonment: the record opens no session again. The evidence of a
+  second history is one event and is always kept: the record is marked in
+  conflict as when there is room.
+- Nothing is deleted: no contact, no event, no mark. Removing a contact
+  stays the user's decision, which the reserve keeps possible.
+- Nothing incomplete or unverified is kept: the mark records only what a
+  verified log showed, and it can only close the record.
+- For the local identities the user's own changes may use the whole
+  vault; a rotation or abandonment that would not fit is refused before
+  anything is signed, so that no signed event exists that the device
+  could not keep (S77).
+
+The quotas are local and can be raised by a later build without a change
+of the protocol: the format stores what fits, and the quota is checked
+when a change is made, not when the vault is read.
+
+The cost. The whole file is written at each change of the durable state,
+not at each message. With a payload of 32 MiB less 64 KiB a write took
+118 to 122 ms on the development machine (five writes, release build,
+an SSD, 2026-12-17; seal, write, flush and rename), and opening it took
+147 ms with the floor of the key derivation, before the logs are
+verified. Verifying a log costs about 0.35 ms an event and 0.18 ms a
+credential in the lab, about 1.4 s for a vault full of events. A write
+holds about four copies of the payload in memory for its duration, about
+130 MiB at the largest. On a slow USB stick at 10 MB/s the largest vault
+takes about 3.4 s to write. A vault of 50 contacts is about 0.7 MB and
+takes a few milliseconds.
 
 ### 14.5 What the limits of logs do not prevent
 

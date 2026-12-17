@@ -143,6 +143,10 @@ pub enum Ended {
     /// The credential is not under the head of the log held: the record
     /// went on while the connection was made.
     NotHead,
+    /// A longer log of the identity was verified and the installation had
+    /// no room to keep it ([`HeldIdentity::not_kept`]). Until it has, the
+    /// keys of the log it holds may be superseded, so it trusts none.
+    NotKept,
 }
 
 /// What a log did to the record of an identity.
@@ -190,6 +194,26 @@ pub struct HeldIdentity {
     conflict: Option<SecondHistory>,
     credentials: Credentials,
     imported: Option<Card>,
+    not_kept: Option<NotKept>,
+}
+
+/// The head of a log of a held identity that was verified, went further
+/// than the log held, and was not kept: storing it would have passed a
+/// limit of the installation (`docs/RESOURCE_LIMITS.md`, P14). It is a limit
+/// of the local storage, not of the protocol.
+///
+/// The record opens no session and takes no credential until it holds a
+/// log with that event, since the keys of the log it holds may have been
+/// superseded. Nothing of the log held is dropped, and a log that brings no
+/// more than what fits is taken as before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NotKept {
+    /// The number of events of the log that was not kept.
+    pub count: u64,
+    /// The digest of its last event.
+    pub head: [u8; 32],
+    /// Its last event abandons the identity.
+    pub abandoned: bool,
 }
 
 impl HeldIdentity {
@@ -201,6 +225,7 @@ impl HeldIdentity {
             conflict: None,
             credentials: Credentials::of_card(card),
             imported: None,
+            not_kept: None,
         }
     }
 
@@ -218,31 +243,37 @@ impl HeldIdentity {
             conflict: None,
             credentials: Credentials::of_credential(credential),
             imported: None,
+            not_kept: None,
         })
     }
 
     /// Rebuilds a record that was stored, from a log verified again
     /// ([`KeyLog::new`]), evidence checked against it
-    /// ([`KeyLog::second_history`]) and credentials
-    /// ([`Credentials::restore`] with the same log).
+    /// ([`KeyLog::second_history`]), credentials ([`Credentials::restore`]
+    /// with the same log) and the head of a log that was not kept. That
+    /// head is stored as it was seen; it can only close the record.
     pub fn restore(
         log: Option<KeyLog>,
         conflict: Option<SecondHistory>,
         credentials: Credentials,
         imported: Option<Card>,
+        not_kept: Option<NotKept>,
     ) -> Result<Self, V1Error> {
         let identity = *credentials.identity();
         let consistent = log.as_ref().is_none_or(|log| log.identity() == identity)
             && (conflict.is_none() || log.is_some())
             && imported
                 .as_ref()
-                .is_none_or(|card| *card.identity() == identity);
+                .is_none_or(|card| *card.identity() == identity)
+            && not_kept
+                .is_none_or(|not_kept| not_kept.count > log.as_ref().map_or(0, KeyLog::count));
         if consistent {
             Ok(Self {
                 log,
                 conflict,
                 credentials,
                 imported,
+                not_kept,
             })
         } else {
             Err(V1Error::InvalidRecord)
@@ -282,15 +313,51 @@ impl HeldIdentity {
         self.imported.as_ref()
     }
 
-    /// Why this record opens no session, if it opens none.
+    /// The head of a longer log that was verified and not kept, if there is
+    /// one.
+    pub const fn not_kept(&self) -> Option<&NotKept> {
+        self.not_kept.as_ref()
+    }
+
+    /// Why this record opens no session, if it opens none. A log that was
+    /// not kept and ended in the abandonment of the identity counts as the
+    /// abandonment.
     pub fn ended(&self) -> Option<Ended> {
         if self.conflict.is_some() {
             Some(Ended::Conflict)
-        } else if self.is_abandoned() {
+        } else if self.is_abandoned() || self.not_kept.is_some_and(|not_kept| not_kept.abandoned) {
             Some(Ended::Abandoned)
+        } else if self.not_kept.is_some() {
+            Some(Ended::NotKept)
         } else {
             None
         }
+    }
+
+    /// Records that `log`, a verified log of the identity that goes further
+    /// than the log held, could not be kept. A head recorded before stays if
+    /// it is further. Nothing else changes.
+    ///
+    /// Fails with [`V1Error::WrongIdentity`] for the log of another
+    /// identity, and with [`V1Error::NotBehind`] if the log held is as long.
+    pub fn mark_not_kept(&mut self, log: &KeyLog) -> Result<(), V1Error> {
+        if log.identity() != *self.identity() {
+            return Err(V1Error::WrongIdentity);
+        }
+        if log.count() <= self.log.as_ref().map_or(0, KeyLog::count) {
+            return Err(V1Error::NotBehind);
+        }
+        if self
+            .not_kept
+            .is_none_or(|not_kept| not_kept.count < log.count())
+        {
+            self.not_kept = Some(NotKept {
+                count: log.count(),
+                head: *log.head().head(),
+                abandoned: log.head().is_abandoned(),
+            });
+        }
+        Ok(())
     }
 
     /// Returns true if a session whose peer authenticated with `credential`
@@ -368,6 +435,15 @@ impl HeldIdentity {
                 }
             },
         };
+        // The head that was not kept is in the log now, or it was of
+        // another history and the log held parts from it.
+        let reached = self.log.as_ref().is_some_and(|log| {
+            self.not_kept
+                .is_some_and(|not_kept| log.count() >= not_kept.count)
+        });
+        if reached {
+            self.not_kept = None;
+        }
         Ok(if self.is_abandoned() {
             LogChange::Abandoned
         } else if taken {
@@ -399,6 +475,7 @@ impl HeldIdentity {
     ) -> Result<CredentialChange, V1Error> {
         match self.ended() {
             Some(Ended::Conflict) => return Err(V1Error::InConflict),
+            Some(Ended::NotKept) => return Err(V1Error::NotKept),
             Some(_) => return Err(V1Error::Abandoned),
             None => {}
         }
@@ -422,6 +499,7 @@ impl HeldIdentity {
         }
         match self.ended() {
             Some(Ended::Conflict) => return Err(V1Error::InConflict),
+            Some(Ended::NotKept) => return Err(V1Error::NotKept),
             Some(_) => return Err(V1Error::Abandoned),
             None => {}
         }
