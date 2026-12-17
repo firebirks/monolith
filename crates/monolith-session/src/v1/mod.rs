@@ -59,7 +59,8 @@ pub enum EngineError {
     NonceExhausted,
     /// The operating system's random source failed.
     Randomness,
-    /// An answer opened but does not hold a page and a credential.
+    /// An answer opened but does not hold the page its request asks for and
+    /// a credential, or the log given to answer with is not one.
     Malformed,
     /// The payload of message 3 fails checks 3 to 5 of section 4.4, or a
     /// local credential does not state the local transport keys.

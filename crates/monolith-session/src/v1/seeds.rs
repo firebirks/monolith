@@ -67,6 +67,15 @@ fn with_mode(mode: u8, rest: &[u8]) -> Vec<u8> {
     out
 }
 
+/// A selector, then numbers of 8 bytes.
+fn numbers(selector: u8, numbers: &[u64]) -> Vec<u8> {
+    let mut out = vec![selector];
+    for number in numbers {
+        out.extend_from_slice(&number.to_be_bytes());
+    }
+    out
+}
+
 /// The odd mode of the damage targets: position, value.
 fn damage(position: u16, value: u8) -> Vec<u8> {
     let mut out = vec![1];
@@ -96,9 +105,31 @@ fn seeds() -> Vec<(String, Vec<u8>)> {
         p("initiator", "inception"),
     );
 
-    add("v1_log_page/responder_page0.bin", p("responder", "page0"));
-    add("v1_log_page/responder_page1.bin", p("responder", "page1"));
-    add("v1_log_page/initiator_page0.bin", p("initiator", "page0"));
+    for (name, place, from, section, key) in [
+        ("responder_page0", 0, 0, "responder", "page0"),
+        ("responder_page1", 0, 1, "responder", "page1"),
+        ("initiator_page0", 1, 0, "initiator", "page0"),
+    ] {
+        let mut page = numbers(place, &[from, 0]);
+        page.extend(with_mode(0, &p(section, key)));
+        add(&format!("v1_log_page/{name}.bin"), page);
+    }
+    // The shapes of section 17.1, as place, from, count, then the count,
+    // the first sequence number and the number of events of the page.
+    for (name, place, from, count, page, n) in [
+        ("shape_at", 0, 5, 0, [20, 5], 8),
+        ("shape_at_past_the_head", 0, 30, 0, [20, 19], 1),
+        ("shape_at_short", 0, 5, 0, [20, 5], 7),
+        ("shape_initiator_first", 1, 0, 0, [80, 16], 8),
+        ("shape_initiator_next", 2, 72, 80, [80, 72], 8),
+        ("shape_initiator_other_count", 2, 24, 80, [81, 24], 8),
+        ("shape_update", 3, 0, 0, [30, 23], 7),
+    ] {
+        let mut input = numbers(place, &[from, count]);
+        input.extend(numbers(1, &page));
+        input.push(n);
+        add(&format!("v1_log_page/{name}.bin"), input);
+    }
 
     add("v1_kit/qr_kit0.bin", with_mode(0, &p("responder", "kit0")));
     add("v1_kit/qr_kit1.bin", with_mode(0, &p("responder", "kit1")));
@@ -137,6 +168,15 @@ fn seeds() -> Vec<(String, Vec<u8>)> {
     let mut tag = damage(19, 0x01);
     tag[0] = 2;
     add("v1_fetch/answer_damaged.bin", tag);
+    for (name, asked, n) in [
+        ("shape_full", [0, 20, 0], 8),
+        ("shape_at_the_head", [19, 20, 19], 1),
+        ("shape_short", [0, 20, 0], 1),
+    ] {
+        let mut input = numbers(3, &asked);
+        input.push(n);
+        add(&format!("v1_fetch/{name}.bin"), input);
+    }
 
     let mut responder_stream = h("message1");
     responder_stream.extend(h("message3"));

@@ -5,7 +5,9 @@
 
 use monolith_identity::v1::{CompositeSecretKey, KeyEvent, KeyState, verify_log};
 use monolith_identity::{EndpointEpoch, OnionServiceKey};
-use monolith_protocol::v1::{CARD_LEN, Card, Credential, LogPage, V1Error, VerifiedCredential};
+use monolith_protocol::v1::{
+    CARD_LEN, Card, Credential, LogPage, PagePlace, V1Error, VerifiedCredential,
+};
 use sha2::{Digest, Sha256};
 
 use super::handshake::prologue;
@@ -222,7 +224,11 @@ fn the_recorded_handshake_replays_byte_for_byte() {
         confirmed.claimed_credential().encode(),
         credential("initiator").encode()
     );
-    let page = LogPage::decode(frame_body(confirmed.frame(), 0x0033)).unwrap();
+    let page = LogPage::decode(
+        frame_body(confirmed.frame(), 0x0033),
+        PagePlace::InitiatorFirst,
+    )
+    .unwrap();
     let state = verify_log(page.events()).unwrap();
     let (mut responder, authenticated) = confirmed.authenticate(&state).unwrap();
     assert_eq!(authenticated.identity(), initiator_side.identity());
@@ -1075,8 +1081,8 @@ fn fetch_keys() -> FetchKeys {
     FetchKeys::new(card.identity(), card.transport_commitment())
 }
 
-fn responder_page0() -> LogPage {
-    LogPage::decode(&p("responder", "page0")).unwrap()
+fn responder_log() -> [KeyEvent; 2] {
+    ["inception", "rotation"].map(|key| KeyEvent::decode(&p("responder", key)).unwrap())
 }
 
 #[test]
@@ -1089,12 +1095,7 @@ fn the_recorded_fetch_reproduces_and_opens() {
     assert_eq!(keys.verify_request(&request), Some(0));
 
     let answer = keys
-        .seal_answer_with_salt(
-            &request,
-            &salt,
-            &responder_page0(),
-            &credential("responder"),
-        )
+        .seal_answer_with_salt(&request, &salt, &responder_log(), &credential("responder"))
         .unwrap();
     assert_eq!(answer, p("fetch", "answer"));
     let length = answer_length(answer[..4].try_into().unwrap()).unwrap();
@@ -1130,7 +1131,7 @@ fn an_answer_opens_only_for_its_request_and_its_credential() {
     let keys = fetch_keys();
     let request = keys.request(0).unwrap();
     let answer = keys
-        .seal_answer(&request, &responder_page0(), &credential("responder"))
+        .seal_answer(&request, &responder_log(), &credential("responder"))
         .unwrap();
     assert!(keys.open_answer(&request, &answer[4..]).is_ok());
     // Another request: the associated data and the key differ.
@@ -1191,6 +1192,48 @@ fn an_answer_that_opens_but_holds_no_page_is_malformed() {
     );
     assert_eq!(
         keys.open_answer(&request, &answer[4..]).err(),
+        Some(EngineError::Malformed)
+    );
+}
+
+#[test]
+fn an_answer_holds_the_page_its_request_asks_for() {
+    let keys = fetch_keys();
+    let credential = credential("responder");
+    let log = responder_log();
+    let (page0, page1) = (p("responder", "page0"), p("responder", "page1"));
+    // The responder answers with the page at `from`, or with the last event
+    // if `from` is past it, and the initiator takes that page.
+    for (from, page) in [(0, &page0), (1, &page1), (2, &page1), (u64::MAX, &page1)] {
+        let request = keys.request(from).unwrap();
+        let answer = keys.seal_answer(&request, &log, &credential).unwrap();
+        let (got, _) = keys.open_answer(&request, &answer[4..]).unwrap();
+        assert_eq!(&got.encode(), page, "{from}");
+    }
+    // Any holder of the card can seal another page. One that holds fewer
+    // events than the count allows, or starts elsewhere, is refused.
+    let mut short = page0[..10 + 7446].to_vec();
+    short[9] = 1;
+    for (from, page) in [(0, short.clone()), (0, page1), (1, page0), (1, short)] {
+        let request = keys.request(from).unwrap();
+        let answer = keys.seal_raw_page(&request, page, &credential).unwrap();
+        assert_eq!(
+            keys.open_answer(&request, &answer[4..]).err(),
+            Some(EngineError::Malformed),
+            "{from}"
+        );
+    }
+    // A request that is not under this credential gets no answer, and an
+    // empty log has no page.
+    let mut altered = keys.request(0).unwrap();
+    altered[23] ^= 1;
+    assert_eq!(
+        keys.seal_answer(&altered, &log, &credential).err(),
+        Some(EngineError::Decrypt)
+    );
+    let request = keys.request(0).unwrap();
+    assert_eq!(
+        keys.seal_answer(&request, &[], &credential).err(),
         Some(EngineError::Malformed)
     );
 }

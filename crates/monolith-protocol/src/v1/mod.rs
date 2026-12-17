@@ -26,7 +26,10 @@ pub use card::{CARD_LEN, CARD_TEXT_PREFIX, CARD_WITH_CAPABILITY_LEN, Card};
 pub use credential::{
     CREDENTIAL_LEN, CREDENTIAL_SIGNED_LEN, CardPosition, Credential, VerifiedCredential,
 };
-pub use page::{LogPage, MAX_PAGE_EVENTS, MAX_PAGE_LEN, PAGE_HEADER_LEN};
+pub use page::{
+    LogPage, MAX_EVENTS_PER_CONNECTION, MAX_PAGE_EVENTS, MAX_PAGE_LEN, MAX_UPDATE_EVENTS,
+    PAGE_HEADER_LEN, PagePlace,
+};
 
 /// The endpoint type of an Onion Service v3 (section 11.1), the only one
 /// of this version, and its length.
@@ -59,6 +62,8 @@ pub enum V1Error {
     /// The events of a page are not consecutive, or the last is not below
     /// the count.
     PageOrder,
+    /// A page has not the shape of the place it was sent (section 17.1).
+    PageShape,
     /// An event of a page does not decode.
     Event,
     /// The identity is abandoned: its head commits to nothing.
@@ -99,6 +104,7 @@ impl fmt::Display for V1Error {
             Self::TooLong => "input too long",
             Self::PageEvents => "wrong number of events in a page",
             Self::PageOrder => "events of a page out of order",
+            Self::PageShape => "page of another shape than its place",
             Self::Event => "event does not decode",
             Self::Abandoned => "identity abandoned",
             Self::WrongIdentity => "another identity",

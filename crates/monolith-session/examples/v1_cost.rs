@@ -37,7 +37,7 @@ use monolith_identity::{EndpointEpoch, IdentitySecretKey, OnionServiceKey};
 use monolith_protocol::card::EndpointSet;
 use monolith_protocol::credential::Credentials;
 use monolith_protocol::session::PeerRecord;
-use monolith_protocol::v1::{Card, Credential, LogPage};
+use monolith_protocol::v1::{Card, Credential};
 use monolith_session::v1::{
     FetchKeys, LocalCredential, MESSAGE1_LEN, MESSAGE2_LEN, MESSAGE3_LEN, MESSAGE4_LEN, Responder,
     TransportSecretKeys, initiator_start,
@@ -236,15 +236,14 @@ fn hybrid(runs: usize) {
 fn fetch(runs: usize) {
     let card = Card::decode(&value("responder", "card")).expect("card");
     let credential = Credential::decode(&value("responder", "credential")).expect("credential");
-    let page = LogPage::decode(&value("responder", "page0")).expect("page");
+    let log = ["inception", "rotation"]
+        .map(|key| KeyEvent::decode(&value("responder", key)).expect("event"));
     let keys = FetchKeys::new(card.identity(), card.transport_commitment());
     let (mut seal, mut open) = (Vec::new(), Vec::new());
     for _ in 0..runs {
         let request = keys.request(0).expect("request");
         let answer = time(&mut seal, || {
-            assert!(keys.verify_request(&request).is_some());
-            keys.seal_answer(&request, &page, &credential)
-                .expect("seal")
+            keys.seal_answer(&request, &log, &credential).expect("seal")
         });
         time(&mut open, || {
             keys.open_answer(&request, &answer[4..]).expect("open")

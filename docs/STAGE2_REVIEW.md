@@ -22,7 +22,7 @@ product: no binary calls it yet (`DESIGN_QUESTIONS.md` section 17.9).
 | Recovery kit, QR and typed forms (16.4) | `crates/monolith-identity/src/v1/kit.rs` |
 | Credential (11.5, 11.6) | `crates/monolith-protocol/src/v1/credential.rs` |
 | Card, binary and text (11.2) | `crates/monolith-protocol/src/v1/card.rs` |
-| Log pages (17) | `crates/monolith-protocol/src/v1/page.rs` |
+| Log pages and their shape for each place (17.1) | `crates/monolith-protocol/src/v1/page.rs` |
 | Noise CipherState and SymmetricState, the HKDF of Noise (4.1, 4.3) | `crates/monolith-session/src/v1/symmetric.rs` |
 | The hybrid XK handshake, its checks, the transport cipher states (4, 5) | `crates/monolith-session/src/v1/handshake.rs` |
 | Transport secret keys, X25519 and ML-KEM operations (10.3, 10.6) | `crates/monolith-session/src/v1/keys.rs` |

@@ -7,8 +7,8 @@ use core::fmt;
 use chacha20poly1305::{AeadInOut, ChaCha20Poly1305, KeyInit};
 use hmac::{Hmac, Mac};
 use monolith_identity::redact::REDACTED;
-use monolith_identity::v1::{EVENT_LEN, Identity, label, labelled_hash};
-use monolith_protocol::v1::{CREDENTIAL_LEN, Credential, LogPage, MAX_PAGE_EVENTS};
+use monolith_identity::v1::{EVENT_LEN, Identity, KeyEvent, label, labelled_hash};
+use monolith_protocol::v1::{CREDENTIAL_LEN, Credential, LogPage, MAX_PAGE_EVENTS, PagePlace};
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
@@ -99,9 +99,7 @@ impl FetchKeys {
     /// Checks a request's tag in constant time and returns its `from`.
     /// `None` means the 56 bytes are not a request under this credential.
     pub fn verify_request(&self, request: &[u8; FETCH_REQUEST_LEN]) -> Option<u64> {
-        let (nonce, rest) = request.split_first_chunk::<16>()?;
-        let (from, tag) = rest.split_first_chunk::<8>()?;
-        let from = u64::from_be_bytes(*from);
+        let (nonce, from, tag) = split_request(request)?;
         self.tag(nonce, from).ok()?.verify_slice(tag).ok()?;
         Some(from)
     }
@@ -118,16 +116,31 @@ impl FetchKeys {
         ))
     }
 
-    /// Seals an answer to `request` with 16 random bytes of salt.
+    /// Answers `request` with the page of `log`, the responder's whole log,
+    /// at the sequence number it asks for, and `credential`, sealed with 16
+    /// random bytes of salt. The request's tag is checked here again: one
+    /// that is not under this credential gets no answer
+    /// ([`EngineError::Decrypt`]).
     pub fn seal_answer(
         &self,
         request: &[u8; FETCH_REQUEST_LEN],
-        page: &LogPage,
+        log: &[KeyEvent],
         credential: &Credential,
     ) -> Result<Vec<u8>, EngineError> {
+        let page = self.page_for(request, log)?;
         let mut salt = [0_u8; FETCH_SALT_LEN];
         getrandom::fill(&mut salt).map_err(|_| EngineError::Randomness)?;
-        self.seal(request, &salt, page.encode(), credential)
+        self.seal(request, &salt, page, credential)
+    }
+
+    fn page_for(
+        &self,
+        request: &[u8; FETCH_REQUEST_LEN],
+        log: &[KeyEvent],
+    ) -> Result<Vec<u8>, EngineError> {
+        let from = self.verify_request(request).ok_or(EngineError::Decrypt)?;
+        let page = LogPage::of_log(log, PagePlace::At(from)).map_err(|_| EngineError::Malformed)?;
+        Ok(page.encode())
     }
 
     /// [`FetchKeys::seal_answer`] with a chosen salt, for the test vectors
@@ -140,16 +153,17 @@ impl FetchKeys {
         &self,
         request: &[u8; FETCH_REQUEST_LEN],
         salt: &[u8; FETCH_SALT_LEN],
-        page: &LogPage,
+        log: &[KeyEvent],
         credential: &Credential,
     ) -> Result<Vec<u8>, EngineError> {
-        self.seal(request, salt, page.encode(), credential)
+        self.seal(request, salt, self.page_for(request, log)?, credential)
     }
 
-    /// Seals bytes in place of a page, for the tests of an answer that
-    /// opens and does not decode.
-    #[cfg(test)]
-    pub(crate) fn seal_raw_page(
+    /// Seals any bytes in place of a page, as any holder of the card can,
+    /// for the tests and the fuzz targets of an answer that opens and is
+    /// refused.
+    #[cfg(any(test, fuzzing))]
+    pub fn seal_raw_page(
         &self,
         request: &[u8; FETCH_REQUEST_LEN],
         page: Vec<u8>,
@@ -192,7 +206,11 @@ impl FetchKeys {
     }
 
     /// Opens the rest of an answer to `request`, the `length` bytes after
-    /// the length field, and decodes the page and the credential in it.
+    /// the length field, and decodes the page and the credential in it. The
+    /// page must have the shape of the page the request asks for (section
+    /// 17.1), so an answer that holds fewer events than the sender has, or
+    /// others, is refused ([`EngineError::Malformed`]).
+    ///
     /// The caller checks `length` with [`answer_length`] before it reads
     /// them (section 18.4); the length of `rest` is checked again here, so
     /// that nothing larger than an answer can be is copied. Nothing of the
@@ -214,6 +232,7 @@ impl FetchKeys {
             .len()
             .checked_sub(CREDENTIAL_LEN)
             .ok_or(EngineError::Length)?;
+        let (_, from, _) = split_request(request).ok_or(EngineError::Internal)?;
         let key = self.answer_key(request, salt);
         let mut plain = Zeroizing::new(body.to_vec());
         ChaCha20Poly1305::new((&*key).into())
@@ -225,10 +244,19 @@ impl FetchKeys {
             )
             .map_err(|_| EngineError::Decrypt)?;
         let (page, credential) = plain.split_at(page_len);
-        let page = LogPage::decode(page).map_err(|_| EngineError::Malformed)?;
+        let page =
+            LogPage::decode(page, PagePlace::At(from)).map_err(|_| EngineError::Malformed)?;
         let credential = Credential::decode(credential).map_err(|_| EngineError::Malformed)?;
         Ok((page, credential))
     }
+}
+
+/// The nonce, `from` and the tag of a request. `None` cannot happen: the
+/// three parts are 56 bytes.
+fn split_request(request: &[u8; FETCH_REQUEST_LEN]) -> Option<(&[u8; 16], u64, &[u8])> {
+    let (nonce, rest) = request.split_first_chunk::<16>()?;
+    let (from, tag) = rest.split_first_chunk::<8>()?;
+    Some((nonce, u64::from_be_bytes(*from), tag))
 }
 
 impl fmt::Debug for FetchKeys {

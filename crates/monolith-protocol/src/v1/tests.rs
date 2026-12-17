@@ -156,22 +156,21 @@ fn the_pages_are_reproduced() {
         event("responder", "inception"),
         event("responder", "rotation"),
     ];
-    for (from, key) in [(0, "page0"), (1, "page1")] {
+    // From past the head: the last event.
+    for (from, first, key) in [(0, 0, "page0"), (1, 1, "page1"), (9, 1, "page1")] {
         let bytes = v("responder", key);
-        let page = LogPage::decode(&bytes).unwrap();
+        let page = LogPage::decode(&bytes, PagePlace::At(from)).unwrap();
         assert_eq!(page.encode(), bytes);
         assert_eq!(page.count(), 2);
-        assert_eq!(page.first_sequence(), from);
-        assert_eq!(LogPage::of_log(&log, from).unwrap().encode(), bytes);
+        assert_eq!(page.first_sequence(), first);
+        let made = LogPage::of_log(&log, PagePlace::At(from)).unwrap();
+        assert_eq!(made.encode(), bytes);
     }
-    // From past the head: the last event.
-    assert_eq!(
-        LogPage::of_log(&log, 9).unwrap().encode(),
-        v("responder", "page1")
-    );
     let initiator = [event("initiator", "inception")];
     assert_eq!(
-        LogPage::of_log(&initiator, 0).unwrap().encode(),
+        LogPage::of_log(&initiator, PagePlace::InitiatorFirst)
+            .unwrap()
+            .encode(),
         v("initiator", "page0")
     );
 }
@@ -630,40 +629,46 @@ fn card_text_is_parsed_as_specified() {
 
 #[test]
 fn malformed_pages_are_refused_before_any_signature() {
+    fn decode(bytes: &[u8]) -> Option<V1Error> {
+        LogPage::decode(bytes, PagePlace::At(0)).err()
+    }
     let page0 = v("responder", "page0");
     let page1 = v("responder", "page1");
-    assert_eq!(
-        LogPage::decode(&page0[..page0.len() - 1]).err(),
-        Some(V1Error::Length)
-    );
-    assert_eq!(LogPage::decode(&page0[..9]).err(), Some(V1Error::Length));
+    assert_eq!(decode(&page0), None);
+    assert_eq!(decode(&page0[..page0.len() - 1]), Some(V1Error::Length));
+    assert_eq!(decode(&page0[..9]), Some(V1Error::Length));
     let mut b = page0.clone();
     b.push(0);
-    assert_eq!(LogPage::decode(&b).err(), Some(V1Error::Length));
+    assert_eq!(decode(&b), Some(V1Error::Length));
     // n of 0, of 9, and an n that does not match the length.
     for n in [0, 9] {
         let mut b = page1.clone();
         b[9] = n;
-        assert_eq!(LogPage::decode(&b).err(), Some(V1Error::PageEvents));
+        assert_eq!(decode(&b), Some(V1Error::PageEvents));
+        // The suite is read first.
+        b[0] = 2;
+        assert_eq!(decode(&b), Some(V1Error::Version));
     }
     let mut b = page1.clone();
     b[9] = 2;
-    assert_eq!(LogPage::decode(&b).err(), Some(V1Error::Length));
+    assert_eq!(decode(&b), Some(V1Error::Length));
     // The suite.
     let mut b = page0.clone();
     b[0] = 2;
-    assert_eq!(LogPage::decode(&b).err(), Some(V1Error::Version));
+    assert_eq!(decode(&b), Some(V1Error::Version));
     // A count that does not cover the last event.
-    let mut b = page0.clone();
-    b[1..9].copy_from_slice(&1_u64.to_be_bytes());
-    assert_eq!(LogPage::decode(&b).err(), Some(V1Error::PageOrder));
+    for count in [0_u64, 1] {
+        let mut b = page0.clone();
+        b[1..9].copy_from_slice(&count.to_be_bytes());
+        assert_eq!(decode(&b), Some(V1Error::PageOrder));
+    }
     // Events out of order: the rotation before the inception, or twice.
     let (inception, rotation) = (&page0[10..10 + 7446], &page0[10 + 7446..]);
     for events in [[rotation, inception], [rotation, rotation]] {
         let mut b = page0[..10].to_vec();
         b.extend_from_slice(events[0]);
         b.extend_from_slice(events[1]);
-        assert_eq!(LogPage::decode(&b).err(), Some(V1Error::PageOrder));
+        assert_eq!(decode(&b), Some(V1Error::PageOrder));
     }
     // A gap: the inception, then the abandonment at sequence number 2,
     // with a count that covers it.
@@ -672,26 +677,237 @@ fn malformed_pages_are_refused_before_any_signature() {
     b[1..9].copy_from_slice(&3_u64.to_be_bytes());
     b.extend_from_slice(inception);
     b.extend_from_slice(&abandonment);
-    assert_eq!(LogPage::decode(&b).err(), Some(V1Error::PageOrder));
+    assert_eq!(decode(&b), Some(V1Error::PageOrder));
     // An event that does not decode.
     let mut b = page0.clone();
     b[10] = 7;
-    assert_eq!(LogPage::decode(&b).err(), Some(V1Error::Event));
+    assert_eq!(decode(&b), Some(V1Error::Event));
     // Too long for any page.
-    assert_eq!(
-        LogPage::decode(&vec![0; MAX_PAGE_LEN + 1]).err(),
-        Some(V1Error::Length)
-    );
+    assert_eq!(decode(&vec![0; MAX_PAGE_LEN + 1]), Some(V1Error::Length));
     assert_eq!(MAX_PAGE_LEN, 59578);
-    // Building a page checks the same.
-    assert_eq!(LogPage::new(2, Vec::new()).err(), Some(V1Error::PageEvents));
-    assert_eq!(LogPage::of_log(&[], 0).err(), Some(V1Error::PageEvents));
+    // An empty log has no page.
+    for place in [
+        PagePlace::At(0),
+        PagePlace::InitiatorFirst,
+        PagePlace::Update,
+    ] {
+        assert_eq!(LogPage::of_log(&[], place).err(), Some(V1Error::PageShape));
+    }
+}
+
+/// An event that decodes, with a sequence number of the caller's choice.
+/// Its signature does not verify: a page is judged before any signature.
+fn numbered(sequence: u64) -> KeyEvent {
+    let key = if sequence == 0 {
+        "inception"
+    } else {
+        "rotation"
+    };
+    let mut bytes = v("responder", key);
+    bytes[33..41].copy_from_slice(&sequence.to_be_bytes());
+    KeyEvent::decode(&bytes).unwrap()
+}
+
+/// The encoding of a page of the events `first..first + n` of a log of
+/// `count`, written from the table of section 17.1.
+fn page_bytes(count: u64, first: u64, n: u8) -> Vec<u8> {
+    let mut out = vec![1];
+    out.extend_from_slice(&count.to_be_bytes());
+    out.push(n);
+    for sequence in first..first + u64::from(n) {
+        out.extend_from_slice(&numbered(sequence).encode());
+    }
+    out
+}
+
+/// Whether the page of `first..first + n` of a log of `count` is taken at a
+/// place.
+fn shape(count: u64, first: u64, n: u8, place: PagePlace) -> Result<(), V1Error> {
+    let page = LogPage::decode(&page_bytes(count, first, n), place)?;
+    assert_eq!(page.count(), count);
+    assert_eq!(page.first_sequence(), first);
+    assert_eq!(page.events().len(), usize::from(n));
+    Ok(())
 }
 
 #[test]
-fn a_page_holds_at_most_eight_events() {
-    // A log of 10 events made here, hedged: the page from 0 holds 8, the
-    // page from 5 holds 5, the page from 20 the last event.
+fn a_page_asked_for_holds_every_event_it_can() {
+    // A log of 20 events: for every position asked for, every page of
+    // consecutive events of the log is refused but one.
+    const COUNT: u64 = 20;
+    for from in [0, 1, 5, 11, 12, 13, 18, 19, 20, 21, u64::MAX] {
+        let (first, n) = match from {
+            0..=11 => (from, 8),
+            12..=19 => (from, u8::try_from(COUNT - from).unwrap()),
+            _ => (19, 1),
+        };
+        for other_first in first.saturating_sub(2)..(first + 3).min(COUNT) {
+            for other_n in 1..=8_u8 {
+                if other_first + u64::from(other_n) > COUNT {
+                    continue;
+                }
+                let expected = if (other_first, other_n) == (first, n) {
+                    Ok(())
+                } else {
+                    Err(V1Error::PageShape)
+                };
+                assert_eq!(
+                    shape(COUNT, other_first, other_n, PagePlace::At(from)),
+                    expected,
+                    "from {from}: {other_n} events at {other_first}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_page_at_the_end_of_the_numbers_has_a_shape() {
+    // The largest count a page can state: 2^64 - 1 events, the last at
+    // 2^64 - 2.
+    let count = u64::MAX;
+    for from in [count - 8, count - 1, count] {
+        let first = from.min(count - 1);
+        let n = u8::try_from(count - first).unwrap();
+        assert_eq!(shape(count, first, n, PagePlace::At(from)), Ok(()));
+    }
+    assert_eq!(
+        shape(count, count - 64, 8, PagePlace::InitiatorFirst),
+        Ok(())
+    );
+    assert_eq!(shape(count, count - 7, 7, PagePlace::Update), Ok(()));
+    let from = count - 8;
+    assert_eq!(
+        shape(count, from, 8, PagePlace::InitiatorNext { from, count }),
+        Ok(())
+    );
+}
+
+#[test]
+fn the_pages_of_the_initiator_are_its_last_64_events_once_each() {
+    let log: Vec<KeyEvent> = (0..150).map(numbered).collect();
+    for count in [1, 2, 7, 8, 9, 16, 17, 63, 64, 65, 71, 72, 73, 128, 150_u64] {
+        let log = &log[..usize::try_from(count).unwrap()];
+        let mut expected = count.saturating_sub(64);
+        let mut place = PagePlace::InitiatorFirst;
+        let mut pages = 0;
+        loop {
+            let sent = LogPage::of_log(log, place).unwrap();
+            let page = LogPage::decode(&sent.encode(), place).unwrap();
+            // Only the last page holds fewer than 8 events.
+            assert_eq!(page.first_sequence(), expected);
+            let n = page.events().len() as u64;
+            assert_eq!(n, (count - expected).min(8));
+            expected += n;
+            pages += 1;
+            // The same page again is not the next one.
+            let Some(next) = page.next_of_initiator() else {
+                break;
+            };
+            assert_eq!(
+                LogPage::decode(&sent.encode(), next).err(),
+                Some(V1Error::PageShape)
+            );
+            place = next;
+        }
+        assert_eq!(expected, count);
+        assert_eq!(pages, count.min(64).div_ceil(8));
+    }
+}
+
+#[test]
+fn a_later_page_of_the_initiator_keeps_its_count_and_its_step() {
+    // A log of 80 events: the pages start at 16, 24 and so on to 72.
+    let next = |from| PagePlace::InitiatorNext { from, count: 80 };
+    assert_eq!(shape(80, 16, 8, PagePlace::InitiatorFirst), Ok(()));
+    assert_eq!(shape(80, 24, 8, next(24)), Ok(()));
+    assert_eq!(shape(80, 72, 8, next(72)), Ok(()));
+    let refused = [
+        // The first page at the start of the log, or one event short.
+        (80, 0, 8, PagePlace::InitiatorFirst),
+        (80, 16, 7, PagePlace::InitiatorFirst),
+        // A later page that overlaps, skips, or holds fewer events.
+        (80, 23, 8, next(24)),
+        (80, 25, 8, next(24)),
+        (80, 24, 7, next(24)),
+        // Another count, by one event more or less.
+        (81, 24, 8, next(24)),
+        (79, 24, 8, next(24)),
+        // Places that no page of such a log has: out of step, before the
+        // second page, or at the first.
+        (80, 25, 8, next(25)),
+        (80, 8, 8, next(8)),
+        (80, 16, 8, next(16)),
+    ];
+    for (count, first, n, place) in refused {
+        assert_eq!(
+            shape(count, first, n, place),
+            Err(V1Error::PageShape),
+            "{n} events at {first} of {count}, {place:?}"
+        );
+    }
+    // Nothing is sent after the last event.
+    let log: Vec<KeyEvent> = (0..10).map(numbered).collect();
+    let last = PagePlace::InitiatorNext { from: 8, count: 10 };
+    let page = LogPage::of_log(&log, last).unwrap();
+    assert_eq!(page.events().len(), 2);
+    assert_eq!(page.next_of_initiator(), None);
+    let past = PagePlace::InitiatorNext {
+        from: 16,
+        count: 10,
+    };
+    assert_eq!(LogPage::of_log(&log, past).err(), Some(V1Error::PageShape));
+    // A page taken elsewhere does not lead into the initiator's pages.
+    let log: Vec<KeyEvent> = (0..80).map(numbered).collect();
+    let fetched = LogPage::of_log(&log, PagePlace::At(0)).unwrap();
+    let place = fetched.next_of_initiator().unwrap();
+    assert_eq!(LogPage::of_log(&log, place).err(), Some(V1Error::PageShape));
+}
+
+#[test]
+fn an_update_holds_the_last_seven_events() {
+    for (count, first, n) in [(1, 0, 1), (6, 0, 6), (7, 0, 7), (8, 1, 7), (30, 23, 7)] {
+        assert_eq!(shape(count, first, n, PagePlace::Update), Ok(()));
+        // The same events are the fetch's page only where they are all the
+        // events from there on.
+        assert_eq!(shape(count, first, n, PagePlace::At(first)), Ok(()));
+    }
+    for (count, first, n) in [(8, 0, 8), (8, 2, 6), (8, 0, 7), (30, 24, 6)] {
+        assert_eq!(
+            shape(count, first, n, PagePlace::Update),
+            Err(V1Error::PageShape),
+            "{n} events at {first} of {count}"
+        );
+    }
+}
+
+#[test]
+fn every_page_asked_for_at_the_head_goes_forward() {
+    // Section 17.1: from a sender whose count is above what the side
+    // holds, the page at the head carries at least one event past it. A
+    // side that starts from nothing and asks at its head holds 57 events
+    // after the 64 that one connection may carry (section 17.4).
+    let log: Vec<KeyEvent> = (0..100).map(numbered).collect();
+    let mut held = 0_usize;
+    let mut taken = 0_usize;
+    while taken < MAX_EVENTS_PER_CONNECTION {
+        let from = held.saturating_sub(1) as u64;
+        let page = LogPage::of_log(&log, PagePlace::At(from)).unwrap();
+        taken += page.events().len();
+        let after = usize::try_from(page.events().last().unwrap().sequence()).unwrap() + 1;
+        assert!(after > held, "no event past {held}");
+        held = after;
+    }
+    assert_eq!((held, taken), (57, 64));
+    for held in 1..100_u64 {
+        let page = LogPage::of_log(&log, PagePlace::At(held - 1)).unwrap();
+        assert!(page.events().last().unwrap().sequence() >= held);
+    }
+}
+
+#[test]
+fn a_page_of_a_signed_log_verifies() {
+    // A log of 10 events made here, hedged.
     let mut kit = monolith_identity::v1::RecoveryKit::generate().unwrap();
     let authority = CompositeSecretKey::generate().unwrap();
     let mut log = vec![KeyEvent::inception(&authority, &kit).unwrap()];
@@ -704,23 +920,13 @@ fn a_page_holds_at_most_eight_events() {
         log.push(event);
         kit = next;
     }
-    for (from, first, n) in [(0, 0, 8), (5, 5, 5), (9, 9, 1), (20, 9, 1)] {
-        let page = LogPage::of_log(&log, from).unwrap();
-        assert_eq!(
-            (page.first_sequence(), page.events().len(), page.count()),
-            (first, n, 10)
-        );
-        assert_eq!(
-            LogPage::decode(&page.encode()).unwrap().encode(),
-            page.encode()
-        );
+    let first = LogPage::of_log(&log, PagePlace::At(0)).unwrap();
+    assert_eq!(first.encode().len(), MAX_PAGE_LEN);
+    let mut state = verify_log(first.events()).unwrap();
+    let second = LogPage::of_log(&log, first.next_of_initiator().unwrap()).unwrap();
+    let second = LogPage::decode(&second.encode(), PagePlace::At(8)).unwrap();
+    for event in second.events() {
+        state = state.apply(event).unwrap();
     }
-    assert_eq!(
-        LogPage::of_log(&log, 0).unwrap().encode().len(),
-        MAX_PAGE_LEN
-    );
-    assert_eq!(
-        LogPage::new(10, log[..9].to_vec()).err(),
-        Some(V1Error::PageEvents)
-    );
+    assert_eq!(state.count(), Some(second.count()));
 }

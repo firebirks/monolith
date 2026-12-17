@@ -99,6 +99,40 @@ pub static RESPONDER_HEAD: LazyLock<KeyState> =
 pub static INITIATOR_HEAD: LazyLock<KeyState> =
     LazyLock::new(|| KeyState::incept(&event("initiator", "inception")).unwrap());
 
+/// A number of 8 bytes and the bytes after it.
+pub fn number(data: &[u8]) -> Option<(u64, &[u8])> {
+    let (number, rest) = data.split_first_chunk::<8>()?;
+    Some((u64::from_be_bytes(*number), rest))
+}
+
+/// The page of `n` events from `first` on, of a log of `count` events,
+/// written from the table of section 17.1. The events are the genuine
+/// inception and rotation with other sequence numbers: they decode, and
+/// their signatures do not verify. `None` if a sequence number passes
+/// 2^64 - 1.
+pub fn numbered_page(count: u64, first: u64, n: u8) -> Option<Vec<u8>> {
+    let mut page = vec![1];
+    page.extend_from_slice(&count.to_be_bytes());
+    page.push(n);
+    for i in 0..u64::from(n) {
+        let sequence = first.checked_add(i)?;
+        let start = page.len();
+        page.extend_from_slice(&GENUINE_EVENTS[usize::from(sequence != 0)]);
+        page[start + 33..start + 41].copy_from_slice(&sequence.to_be_bytes());
+    }
+    Some(page)
+}
+
+/// The shape of the page of a log of `count` events at the sequence number
+/// `from` (section 17.1): its first sequence number and number of events.
+pub fn at_shape(from: u64, count: u64) -> Option<(u64, u64)> {
+    match count {
+        0 => None,
+        _ if from >= count => Some((count - 1, 1)),
+        _ => Some((from, (count - from).min(8))),
+    }
+}
+
 pub fn transport_keys(section: &str) -> TransportSecretKeys {
     let mut seed = p(section, "transport_dh_secret");
     seed.extend(p(section, "transport_kem_seed"));
