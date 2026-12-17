@@ -800,10 +800,6 @@ fn an_event_changed_after_signing_is_refused() {
     }
 }
 
-/// The Ed25519 half of a composite signature with S replaced by S + L,
-/// the group order: the same point equation holds, and the signature must
-/// still be refused (section 10.1, strict verification), so that a
-/// signature has one encoding.
 /// Public keys that FIPS 203 and 204 accept and no key generation gives:
 /// the vector t or t1 is zero. They are valid here too, and weaken only
 /// the party that makes them (`docs/THREAT_MODEL.md`, adversary U).
@@ -833,6 +829,10 @@ fn degenerate_post_quantum_keys_pass_the_checks_of_the_standards() {
     assert!(CompositePublicKey::from_bytes(&no_ed25519).is_err());
 }
 
+/// The Ed25519 half of a composite signature with S replaced by S + L,
+/// the group order: the same point equation holds, and the signature must
+/// still be refused (section 10.1, strict verification), so that a
+/// signature has one encoding.
 #[test]
 fn a_non_canonical_ed25519_scalar_in_a_composite_is_refused() {
     const L: [u8; 32] = [
@@ -861,4 +861,229 @@ fn a_non_canonical_ed25519_scalar_in_a_composite_is_refused() {
         ),
         Err(IdentityError::InvalidSignature)
     );
+}
+
+/// `sum(bytes[i] * 256^i) * a`, in the field of the scalars of Ed25519.
+fn times<S>(a: S, little_endian: &[u8]) -> S
+where
+    S: Copy + From<u64> + std::ops::Add<Output = S> + std::ops::Mul<Output = S>,
+{
+    little_endian.iter().rev().fold(S::from(0), |sum, byte| {
+        sum * S::from(256) + S::from(u64::from(*byte))
+    }) * a
+}
+
+/// The holder of a key can sign with the identity element as R: then
+/// S = H(R, A, M) a satisfies the equation, and the same S serves every
+/// message that hashes alike. Strict verification refuses an R of small
+/// order, and one in a second encoding (section 10.1); the ordinary
+/// verification of the library accepts the first, which shows that the
+/// equation holds and the strict check is what refuses.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "shows what verification that is not strict accepts"
+)]
+fn an_ed25519_r_of_small_order_or_not_canonical_is_refused() {
+    use ed25519_dalek::{Signature, SigningKey, Verifier};
+
+    let key = CompositeSecretKey::from_seed(&[9; 64]).unwrap();
+    let context = SignatureContext::Credential;
+    let good = key.sign(context, b"m").unwrap();
+    let m = message_representative(context.as_bytes(), b"m").unwrap();
+    let ed25519 = SigningKey::from_bytes(&[9; 32]);
+
+    // y = 1, and the same point written as y = 1 + p.
+    let mut identity = [0_u8; 32];
+    identity[0] = 1;
+    let mut second_encoding = [0xff_u8; 32];
+    second_encoding[0] = 0xee;
+    second_encoding[31] = 0x7f;
+    for (r, ordinary) in [(identity, true), (second_encoding, false)] {
+        let challenge = sha2::Sha512::new()
+            .chain_update(r)
+            .chain_update(ed25519.verifying_key().as_bytes())
+            .chain_update(&m)
+            .finalize();
+        let mut half = [0_u8; 64];
+        half[..32].copy_from_slice(&r);
+        half[32..].copy_from_slice(&times(ed25519.to_scalar(), &challenge).to_bytes());
+        let signature = Signature::from_bytes(&half);
+        assert_eq!(
+            ed25519.verifying_key().verify(&m, &signature).is_ok(),
+            ordinary
+        );
+        let mut bytes = *good.as_bytes();
+        bytes[MLDSA65_SIGNATURE_LEN..].copy_from_slice(&half);
+        assert!(
+            key.public_key()
+                .verify(context, b"m", &CompositeSignature::from_bytes(bytes))
+                .is_err()
+        );
+    }
+}
+
+/// ML-DSA-65 halves that do not decode (section 10.4). The first two say
+/// the same as the valid signature to a reader that does not insist on one
+/// encoding of the hint.
+#[test]
+fn a_malformed_ml_dsa_half_in_a_composite_is_refused() {
+    // FIPS 204, sigEncode: 48 bytes of challenge, 5 * 256 coefficients of z
+    // in 20 bits, then the hint: 55 positions and 6 running counts.
+    const Z: usize = 48;
+    const HINT: usize = Z + 5 * 640;
+    const COUNTS: usize = HINT + 55;
+    assert_eq!(COUNTS + 6, MLDSA65_SIGNATURE_LEN);
+
+    type Break = fn(&mut [u8]);
+    let cases: [(&str, Break); 7] = [
+        ("a position after the last one in use", |s| {
+            s[COUNTS - 1] = 1;
+        }),
+        ("two positions in the other order", |s| {
+            s.swap(HINT, HINT + 1);
+        }),
+        ("a position twice", |s| s[HINT + 1] = s[HINT]),
+        ("more positions than the hint holds", |s| {
+            s[COUNTS + 5] = 56;
+        }),
+        ("counts that go down", |s| s[COUNTS + 1] = 0),
+        ("z at its lower bound", |s| {
+            // gamma1 - z = 0xfffff, so z = -(2^19 - 1).
+            s[Z] = 0xff;
+            s[Z + 1] = 0xff;
+            s[Z + 2] |= 0x0f;
+        }),
+        ("z at its upper bound", |s| {
+            // gamma1 - z = 0, so z = 2^19.
+            s[Z] = 0;
+            s[Z + 1] = 0;
+            s[Z + 2] &= 0xf0;
+        }),
+    ];
+    let key = CompositeSecretKey::from_seed(&[9; 64]).unwrap();
+    let context = SignatureContext::KeyEvent;
+    let good = key.sign_deterministic(context, b"m").unwrap();
+    key.public_key().verify(context, b"m", &good).unwrap();
+    // What the first two cases rely on: positions left over, and two in the
+    // first polynomial.
+    assert!(good.as_bytes()[COUNTS + 5] < 55);
+    assert!(good.as_bytes()[COUNTS] >= 2);
+    for (name, change) in cases {
+        let mut bytes = *good.as_bytes();
+        change(&mut bytes);
+        assert!(bytes != *good.as_bytes(), "{name}");
+        assert!(
+            key.public_key()
+                .verify(context, b"m", &CompositeSignature::from_bytes(bytes))
+                .is_err(),
+            "{name}"
+        );
+    }
+}
+
+/// `verify_log` over whole logs: every event is genuine and correctly
+/// signed, and only its place is wrong.
+#[test]
+fn a_log_with_a_gap_or_an_event_of_another_identity_is_refused() {
+    let (inception, rotation, state0, _) = responder_log();
+    let abandonment = KeyEvent::decode(&v("responder", "abandonment")).unwrap();
+    let kit0 = kit("responder", "kit0_secret");
+
+    // Another identity whose first kit is the same one, so that its second
+    // event reveals the rotation keys the responder's inception commits to.
+    let authority = CompositeSecretKey::from_seed(&[21; 64]).unwrap();
+    let next = CompositeSecretKey::from_seed(&[22; 64]).unwrap();
+    let next_kit = RecoveryKit::from_secret(&[23; 32]).unwrap();
+    let other_inception = KeyEvent::inception_deterministic(&authority, &kit0).unwrap();
+    let other_state = KeyState::incept(&other_inception).unwrap();
+    let other_rotation =
+        KeyEvent::rotation_deterministic(&other_state, &kit0, Some((next.public_key(), &next_kit)))
+            .unwrap();
+
+    let [i, r, a] = [&inception, &rotation, &abandonment];
+    let [oi, or] = [&other_inception, &other_rotation];
+    let cases: [(&str, &[&KeyEvent], Option<LogError>); 11] = [
+        ("the whole log", &[i, r, a], None),
+        ("the other log", &[oi, or], None),
+        ("no inception", &[r, a], Some(LogError::Chain)),
+        ("a gap", &[i, a], Some(LogError::Chain)),
+        ("an event twice", &[i, r, r], Some(LogError::Chain)),
+        ("the inception twice", &[i, i], Some(LogError::Chain)),
+        ("out of order", &[i, a, r], Some(LogError::Chain)),
+        ("another identity's event", &[i, or], Some(LogError::Chain)),
+        ("another identity's start", &[oi, r], Some(LogError::Chain)),
+        (
+            "another identity after the end",
+            &[i, r, a, or],
+            Some(LogError::Abandoned),
+        ),
+        ("the end twice", &[i, r, a, a], Some(LogError::Abandoned)),
+    ];
+    for (name, events, expected) in cases {
+        let events: Vec<KeyEvent> = events.iter().map(|event| (*event).clone()).collect();
+        assert_eq!(verify_log(&events).err(), expected, "{name}");
+    }
+
+    // Renamed to the responder's identity and signed again, the other
+    // event still names another head.
+    let mut b = other_rotation.encode();
+    b[at::IDENTITY].copy_from_slice(state0.identity().as_bytes());
+    let renamed = resigned(&b, kit0.rotation_keys());
+    assert_eq!(
+        verify_log(&[inception.clone(), renamed]).err(),
+        Some(LogError::Chain)
+    );
+
+    // An identity can be abandoned from its first state.
+    let ended = KeyEvent::abandonment(&state0, &kit0).unwrap();
+    assert!(verify_log(&[inception, ended]).unwrap().is_abandoned());
+}
+
+/// No two of the keys that meet in a rotation share a component: the
+/// authority keys of the state left, the rotation keys and the new
+/// authority keys (section 16.2, rule 2), with either component shared.
+#[test]
+fn keys_that_share_one_component_are_refused() {
+    /// The keys whose seeds are these bytes, ML-DSA-65 then Ed25519.
+    fn keys(mldsa: u8, ed25519: u8) -> CompositeSecretKey {
+        let mut seed = [mldsa; 64];
+        seed[32..].fill(ed25519);
+        CompositeSecretKey::from_seed(&seed).unwrap()
+    }
+    /// An inception by `authority` that commits to `rotation`, and the
+    /// result of a rotation signed by `rotation` to `new`.
+    fn rotate(
+        authority: &CompositeSecretKey,
+        rotation: &CompositeSecretKey,
+        new: &CompositeSecretKey,
+    ) -> Result<KeyState, LogError> {
+        let mut b = v("responder", "inception");
+        b[at::AUTHORITY].copy_from_slice(authority.public_key().as_bytes());
+        b[at::NEXT].copy_from_slice(&rotation.public_key().commitment());
+        let state = KeyState::incept(&resigned(&b, authority))?;
+        let mut b = v("responder", "rotation");
+        b[at::IDENTITY].copy_from_slice(state.identity().as_bytes());
+        b[at::PREVIOUS].copy_from_slice(state.head());
+        b[at::AUTHORITY].copy_from_slice(new.public_key().as_bytes());
+        b[at::ROTATION].copy_from_slice(rotation.public_key().as_bytes());
+        state.apply(&resigned(&b, rotation))
+    }
+
+    let [authority, rotation, new] = [keys(1, 2), keys(3, 4), keys(5, 6)];
+    assert!(rotate(&authority, &rotation, &new).is_ok());
+    for (name, authority, rotation, new) in [
+        ("rotation, old ML-DSA", &authority, &keys(1, 4), &new),
+        ("rotation, old Ed25519", &authority, &keys(3, 2), &new),
+        ("new, old ML-DSA", &authority, &rotation, &keys(1, 6)),
+        ("new, old Ed25519", &authority, &rotation, &keys(5, 2)),
+        ("new, rotation ML-DSA", &authority, &rotation, &keys(3, 6)),
+        ("new, rotation Ed25519", &authority, &rotation, &keys(5, 4)),
+    ] {
+        assert_eq!(
+            rotate(authority, rotation, new).err(),
+            Some(LogError::KeysNotApart),
+            "{name}"
+        );
+    }
 }

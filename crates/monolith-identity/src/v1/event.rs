@@ -596,30 +596,52 @@ pub fn verify_log(events: &[KeyEvent]) -> Result<KeyState, LogError> {
 mod tests {
     use super::*;
 
+    /// The last sequence number is valid, and an event that would wrap it
+    /// is refused though it is signed and right in everything else.
     #[test]
     fn a_sequence_number_past_the_last_is_refused() {
-        let key = CompositeSecretKey::from_seed(&[1; 64]).unwrap();
+        let key = |byte| CompositeSecretKey::from_seed(&[byte; 64]).unwrap();
+        let [authority, rotation, next, next_rotation] = [1, 2, 3, 4].map(key);
         let state = KeyState {
             identity: Identity::from_bytes([2; 32]),
-            sequence: u64::MAX,
+            sequence: u64::MAX - 1,
             head: [3; 32],
             live: Some(Live {
-                authority: key.public_key().clone(),
-                next: [4; 32],
+                authority: authority.public_key().clone(),
+                next: rotation.public_key().commitment(),
             }),
         };
-        assert_eq!(state.count(), None);
-        let event = KeyEvent {
-            kind: EventKind::Rotation,
-            identity: [2; 32],
-            sequence: 0,
-            previous: [3; 32],
-            authority: None,
-            rotation: None,
-            next: [0; 32],
-            signature: CompositeSignature::from_bytes([0; COMPOSITE_SIGNATURE_LEN]),
+        let signed = |sequence, previous, authority: &CompositeSecretKey, rotation, next| {
+            let rotation: &CompositeSecretKey = rotation;
+            let mut event = KeyEvent {
+                kind: EventKind::Rotation,
+                identity: [2; 32],
+                sequence,
+                previous,
+                authority: Some(authority.public_key().clone()),
+                rotation: Some(rotation.public_key().clone()),
+                next,
+                signature: CompositeSignature::from_bytes([0; COMPOSITE_SIGNATURE_LEN]),
+            };
+            event.signature = rotation
+                .sign_deterministic(SignatureContext::KeyEvent, &event.signed_bytes())
+                .unwrap();
+            event
         };
-        assert_eq!(state.apply(&event).err(), Some(LogError::SequenceOverflow));
+        let last = signed(
+            u64::MAX,
+            [3; 32],
+            &next,
+            &rotation,
+            next_rotation.public_key().commitment(),
+        );
+        let state = state.apply(&last).unwrap();
+        assert_eq!(state.sequence(), u64::MAX);
+        assert_eq!(state.count(), None);
+        for sequence in [0, u64::MAX] {
+            let event = signed(sequence, *state.head(), &authority, &next_rotation, [9; 32]);
+            assert_eq!(state.apply(&event).err(), Some(LogError::SequenceOverflow));
+        }
     }
 
     #[test]
