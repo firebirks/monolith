@@ -747,7 +747,10 @@ record. The engine does not make them and does not say that it did.
   a cipher key, until Stage 3. The owner decided on 2026-12-05 that no
   build of the classical product is distributed.
 - `quick-xml` and `ttf-parser` keep their advisory exceptions, reviewed and
-  due again on 2027-01-15.
+  due again on 2027-01-15. So do `zvariant`, `zvariant_derive` and
+  `zbus_names` under the accessibility bridge: no vulnerability is known,
+  they are unmaintained, and what replaces them needs Rust 1.89, as before.
+  `deny.toml` gives each reason.
 - A party that makes weak keys on purpose weakens what its peers have with
   it (AUD-13).
 
