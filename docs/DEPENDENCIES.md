@@ -73,7 +73,8 @@ Reasons:
   `ed25519-dalek` has had no 2.x release since 2.2.0. A fix that lands only
   in the current generation would have forced the move later, under
   pressure.
-- The current generation supports Rust 1.85, below the project's minimum.
+- The current generation supports Rust 1.85, the project's minimum at the
+  time of the move (1.87 since PQ-11).
 - It is a coherent family: one `curve25519-dalek`, one `sha2`, one
   `digest`.
 
@@ -112,7 +113,7 @@ the core or of the `monolith` binary.
 | `ed25519-dalek` | 3.0.0, pinned exactly | BSD-3-Clause | 1.85 | identity signatures, key validation | `fast`, `zeroize`; no default features |
 | `sha2` | 0.11.0 | MIT OR Apache-2.0 | 1.85 | identity fingerprint; the hash of HKDF for the vault payload key | none; no default features |
 | `subtle` | 2.6.1 | BSD-3-Clause | not declared | constant-time comparison of invitation capabilities | no default features |
-| `snow` | 0.10.0, pinned exactly | Apache-2.0 OR MIT | 1.85 | the Noise state machine of the session handshake and transport | none; no default features |
+| `snow` | 0.10.3, pinned exactly (0.10.0 until Stage 2.1) | Apache-2.0 OR MIT | 1.87 | the Noise state machine of the session handshake and transport | none; no default features |
 | `x25519-dalek` | 3.0.0, pinned exactly | BSD-3-Clause | 1.85 | X25519 for the session handshake | `static_secrets`, `zeroize`; no default features |
 | `chacha20poly1305` | 0.11.0, pinned exactly | Apache-2.0 OR MIT | 1.85 | the session cipher; the cipher states of the Protocol v1 handshake engine and the sealed fetch answer; XChaCha20-Poly1305 of the vault | `zeroize`; no default features |
 | `getrandom` | 0.3.4 | MIT OR Apache-2.0 | 1.63 | the random source of the operating system | none; no default features |
@@ -187,7 +188,19 @@ the core or of the `monolith` binary.
 - The Noise Protocol Framework in Rust: handshake state, symmetric state
   and cipher states. Monolith uses one pattern, `XK`, with one suite.
 - Maintained by one person, as a "reasonable-effort" project. 0.10.0 was
-  released on 2025-07-19 and is the newest release.
+  released on 2025-07-19; 0.10.3 is the newest release of that line
+  (2026-12-17).
+- It leaves the product in Stage 3 of Protocol v1, with the classical
+  session. Until then 0.10.3 replaces 0.10.0 for RUSTSEC-2026-0626 (below).
+  The source of the two releases was compared: a failed handshake message
+  now restores the cipher key and nonce and the remote keys with the hash;
+  the lengths of the keys given to the builder and of the output buffers
+  are checked; a transport message can carry associated data, which
+  Monolith does not use; BLAKE3 is a new option, off. The traits the
+  resolver implements are the same, and so is every byte on the wire: the
+  recorded handshakes reproduce. To restore it, the handshake state keeps
+  a second copy of the cipher key, which `snow` does not clear, as it does
+  not clear the chaining key (TOB-SNOW-8).
 - Features: none. Every default feature is off. In particular the stock
   crypto resolver (`default-resolver-crypto`) is not compiled, so none of
   the cryptographic crates `snow` would bring is in the tree, and neither
@@ -203,7 +216,7 @@ the core or of the `monolith` binary.
 - Advisories: RUSTSEC-2024-0011. A message that failed authentication
   still advanced the receiving nonce of the transport state, so that
   someone who could inject bytes could stop delivery. Fixed in 0.9.5 and
-  not applicable to 0.10.0. In Monolith a frame that fails authentication
+  not applicable to 0.10. In Monolith a frame that fails authentication
   ends the session in any case.
 - Unsafe: none; the crate forbids it.
 - What it does not do, and Monolith does around it: it checks nothing
@@ -453,7 +466,7 @@ the core or of the `monolith` binary.
 | `mio` | 1.2.3 | MIT | `tokio` | 176 |
 | `socket2` | 0.6.5 | MIT OR Apache-2.0 | `tokio` | 247 |
 | `bytes` | 1.12.1 | MIT | `tokio` | 151 |
-| `pin-project-lite` | 0.2.17 | Apache-2.0 OR MIT | `tokio` | 20 |
+| `pin-project-lite` | 0.2.19 | Apache-2.0 OR MIT | `tokio` | 15 |
 | `cpufeatures` | 0.3.1 | MIT OR Apache-2.0 | `sha2`, `curve25519-dalek` | 11 |
 | `cfg-if` | 1.0.5 | MIT OR Apache-2.0 | several | 0 |
 | `chacha20` | 0.10.2 | MIT OR Apache-2.0 | `chacha20poly1305` | 66 |
@@ -560,9 +573,9 @@ Dependencies of `monolith-desktop`, `monolith-ui`, `monolith-ui-kit`,
 `egui` and `eframe`
 
 - Maintained by the egui project. 0.32.3 was released on 2025-09-12. It
-  is the newest release that builds with Rust 1.85; later releases need a
-  newer compiler (`epaint` 0.36.2 declares 1.95). ADR 0010 records the
-  choice.
+  is the newest release that builds with Rust 1.87; later releases need a
+  newer compiler (0.33 declares 1.88, 0.36 declares 1.95). ADR 0010
+  records the choice.
 - Not enabled: `default_fonts` (the fonts are Monolith's, ADR 0012),
   `persistence` (Monolith keeps the window size and its preferences
   itself, ADR 0011), `wgpu`, `web_screen_reader`. `wgpu`, `naga` and the
@@ -646,9 +659,9 @@ gives the full list.
 | `wayland-client` | 0.31.15 | MIT | `winit`, on Linux | 1 |
 | `wayland-backend` | 0.3.17 | MIT | `wayland-client` | 212 |
 | `smithay-client-toolkit` | 0.19.2 and 0.20.0 | MIT | `winit`; `smithay-clipboard` | 18 |
-| `ab_glyph` | 0.2.32 | Apache-2.0 | `epaint` | 0 |
+| `ab_glyph` | 0.2.33 | Apache-2.0 | `epaint` | 0 |
 | `ab_glyph_rasterizer` | 0.1.10 | Apache-2.0 | `ab_glyph` | 5 |
-| `owned_ttf_parser` | 0.25.1 | Apache-2.0 | `ab_glyph` | 5 |
+| `owned_ttf_parser` | 0.25.3 | Apache-2.0 | `ab_glyph` | 5 |
 | `ttf-parser` | 0.25.1 | MIT OR Apache-2.0 | `owned_ttf_parser` | 0 |
 | `ahash` | 0.8.12 | MIT OR Apache-2.0 | `egui`, `epaint`, `winit` | 7 |
 | `arboard` | 3.6.1 | MIT OR Apache-2.0 | `egui-winit` | 53 |
@@ -670,7 +683,7 @@ gives the full list.
 | `accesskit_windows` | 0.27.0 | MIT OR Apache-2.0 | `accesskit_winit`, on Windows | 85 |
 | `windows` | 0.61.3 | MIT OR Apache-2.0 | `accesskit_windows` | bindings |
 | `webbrowser` | 1.2.4 | MIT OR Apache-2.0 | `egui-winit` | 8 |
-| `url` | 2.5.8 | MIT OR Apache-2.0 | `webbrowser` | 1 |
+| `url` | 2.5.9 | MIT OR Apache-2.0 | `webbrowser` | 1 |
 | `image` | 0.25.9 | MIT OR Apache-2.0 | `eframe`, `arboard` | 6 |
 | `jiff-tzdb-platform`, `jiff-tzdb` | 0.1.3, 0.1.9 | Unlicense OR MIT | `jiff`, on Windows | 0 |
 | `fdeflate` | 0.3.7 | MIT OR Apache-2.0 | `png` | 0 |
@@ -720,8 +733,16 @@ Advisories ignored, to be reviewed on 2027-01-15:
   number of attributes; the second lets the namespace declarations of a
   start tag allocate without bound in `NsReader`. Both are fixed in
   0.41.0. This `quick-xml` comes only through `zbus_xml` 5.1.0, which
-  requires 0.38. `zbus_xml` 5.1.1 moved to 0.39 and 5.2 parses XML
-  without `quick-xml`, but both need Rust 1.87. `zbus_xml` serves
+  requires 0.38. `zbus_xml` 5.1.1 moved to 0.39, which is not fixed
+  either; 5.2 parses XML without `quick-xml`. Both need Rust 1.87, which
+  was the reason to wait until the minimum version was raised to it. What
+  remains (2026-12-17): `zbus_xml` 5.2 needs `zvariant` 5.13 or later and
+  takes it from 5.9.2 to 5.15.1, with `zbus_names` 4.3.5, a new
+  `zvariant_utils` and one new crate. Those are the D-Bus types the
+  accessibility bridge uses while the client runs on Linux, and the
+  advisories touch only a build-time parser of fixed input. The update is
+  left to the next change of the window stack, to be tested with
+  assistive technology on Linux. `zbus_xml` serves
   `zbus-lockstep` and its procedural macro, which `atspi-common` uses to
   check that its message types match the XML interface descriptions
   shipped inside `atspi-common`: the macro parses those files when
@@ -737,9 +758,9 @@ Advisories ignored, to be reviewed on 2027-01-15:
   render, and the system fonts of the fixed list of ADR 0012, which are
   read only if they are no larger than 32 MiB and are first tried in a
   separate egui context, so that a font egui cannot read is left out. No
-  font comes from a peer or from a file the user names. `epaint` 0.36
-  replaces it with `skrifa` and needs Rust 1.95; raising the minimum Rust
-  version is the way to drop it (ADR 0010).
+  font comes from a peer or from a file the user names. `epaint` 0.34,
+  the first release that replaces it with `skrifa`, needs Rust 1.92;
+  raising the minimum Rust version is the way to drop it (ADR 0010).
 - RUSTSEC-2026-0370, `zvariant` 5.9.2, RUSTSEC-2026-0372, its derive
   macros `zvariant_derive` 5.9.2, and RUSTSEC-2026-0371, `zbus_names`
   4.3.1 (2026-10-19, found by the final verification of Phase 7):
@@ -778,8 +799,10 @@ Advisories ignored, to be reviewed on 2027-01-15:
   to try a step again.
   A failed handshake ends the stream (S52). The fix touches the handshake
   only, not the transport state. 0.10.2 and 0.10.3, the fixed releases of
-  0.10, need Rust 1.87, above the minimum Rust version; 0.9.7, also
-  fixed, is the previous minor version. `Cargo.lock` keeps 0.10.0.
+  0.10, need Rust 1.87, which was above the minimum Rust version then.
+  Resolved on 2026-12-17 (Stage 2.1): with the minimum at 1.87,
+  `Cargo.lock` and the lock file of the fuzz project take 0.10.3, and the
+  exception is removed from `deny.toml` and `.cargo/audit.toml`.
 
 Yanked releases replaced in Phase 8 (found by the final verification):
 `async-executor` 1.14.0 by 1.14.1 and `clipboard-win` 5.4.1 by 5.4.3,
@@ -844,13 +867,14 @@ Run on the dependency set above; the date is in each row.
 | `cargo deny check` (advisories, bans, licences, sources) | passes with the repository policy, no warning (2026-10-14; again on 2026-10-19 with the three exceptions of that day; again on 2026-11-11 with `rustix` 1.1.6, which 1.1.5 failed) |
 | `cargo tree -d` | in the core, one pair: `rand_core` 0.9.5 and 0.10.1; in the desktop, the second versions of its window stack; see below (2026-10-14) |
 | Build and tests with Rust 1.85.1 | pass; after the Phase 6 changes to `Cargo.lock` the workspace was built with 1.85.1 on Windows (2026-10-14); after P9-B0 built and tested with 1.85.1 on Linux (2026-11-11) |
-| Highest declared MSRV in the tree | 1.85 (the dalek and RustCrypto crates, `snow`, `zeroize`, `proptest`; for the desktop `egui`, `eframe`, `zbus`, `zbus_xml`, `webbrowser`, `image`, `unicode-segmentation` and others) |
+| Highest declared MSRV in the tree | 1.87 (`ctutils`, `ml-kem`, `ml-dsa`, `module-lattice`, `snow`), then 1.85 (the dalek crates, the other RustCrypto crates, `zeroize`, `proptest`; for the desktop `egui`, `eframe`, `zbus`, `zbus_xml`, `webbrowser`, `image`, `unicode-segmentation` and others) (2026-12-17) |
 
 The highest declared MSRV equals the project's. A later release of any of
 these crates may need a newer compiler; the resolver will then keep the
 older version, and the MSRV job in CI fails if it cannot. This already
-holds the egui crates at 0.32.3 (ADR 0010) and `zbus_xml` at 5.1.0, whose
-successors need Rust 1.87 or later.
+holds the egui crates at 0.32.3 (ADR 0010), whose successors need Rust
+1.88 or later. `zbus_xml` stays at 5.1.0 for another reason (section 3,
+RUSTSEC-2026-0194).
 
 `Cargo.lock` lists every optional dependency that some feature could
 enable, also those no build of Monolith compiles, such as the `wgpu` back
@@ -942,7 +966,8 @@ makes `cargo deny` fail on `getrandom` until it is reviewed again.
 - https://blog.quarkslab.com/security-audit-of-dalek-libraries.html
 - https://docs.rs/ed25519-dalek/3.0.0/ed25519_dalek/struct.VerifyingKey.html
 - https://crates.io/crates/sha2/versions
-- https://crates.io/crates/snow/0.10.0
+- https://crates.io/crates/snow/0.10.3
+- https://rustsec.org/advisories/RUSTSEC-2026-0626.html
 - https://github.com/trailofbits/publications/blob/master/reviews/2024-03-agilebits-snow-securityreview.pdf
 - https://rustsec.org/advisories/RUSTSEC-2024-0011.html
 - https://crates.io/crates/x25519-dalek/3.0.0

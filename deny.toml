@@ -9,21 +9,23 @@ yanked = "deny"
 # The same advisories are ignored for cargo audit in .cargo/audit.toml.
 # docs/DEPENDENCIES.md section 3 records each one.
 ignore = [
-    # quick-xml 0.38.4 comes only through zbus_xml 5.1.0, the newest
-    # zbus_xml that builds with Rust 1.85; 5.1.1 and later need 1.87.
-    # zbus_xml serves zbus-lockstep, which atspi-common uses in a procedural
-    # macro, at build time, on the XML interface files shipped inside
-    # atspi-common, and in its own tests. The desktop parses no XML when it
-    # runs. Review on 2027-01-15.
-    { id = "RUSTSEC-2026-0194", reason = "quick-xml through zbus_xml parses only XML shipped in atspi-common, at build time; no fixed zbus_xml builds with Rust 1.85. Review 2027-01-15." },
-    { id = "RUSTSEC-2026-0195", reason = "quick-xml through zbus_xml parses only XML shipped in atspi-common, at build time; no fixed zbus_xml builds with Rust 1.85. Review 2027-01-15." },
+    # quick-xml 0.38.4 comes only through zbus_xml 5.1.0. zbus_xml serves
+    # zbus-lockstep, which atspi-common uses in a procedural macro, at build
+    # time, on the XML interface files shipped inside atspi-common, and in
+    # its own tests. The desktop parses no XML when it runs. zbus_xml 5.2
+    # drops quick-xml and builds with Rust 1.87, but takes zvariant from 5.9
+    # to 5.15 with it, which the accessibility bridge uses at run time on
+    # Linux: it goes in with an update of the window stack that is tested
+    # with assistive technology there. Review on 2027-01-15.
+    { id = "RUSTSEC-2026-0194", reason = "quick-xml through zbus_xml parses only XML shipped in atspi-common, at build time; zbus_xml 5.2 without it moves zvariant at run time, left to a tested update of the window stack. Review 2027-01-15." },
+    { id = "RUSTSEC-2026-0195", reason = "quick-xml through zbus_xml parses only XML shipped in atspi-common, at build time; zbus_xml 5.2 without it moves zvariant at run time, left to a tested update of the window stack. Review 2027-01-15." },
     # ttf-parser is unmaintained, with no release after 0.25.1. It parses
     # fonts for ab_glyph under epaint 0.32.3. Monolith gives it the fonts
     # compiled into the binary and the system fonts of the fixed list of
     # ADR 0012, each tried in a separate egui context before use; no font
-    # comes from a peer. epaint 0.36 replaces it with skrifa and needs
-    # Rust 1.95. Review on 2027-01-15.
-    { id = "RUSTSEC-2026-0192", reason = "ttf-parser reads only bundled fonts and the fixed system fonts of ADR 0012; no egui that drops it builds with Rust 1.85. Review 2027-01-15." },
+    # comes from a peer. epaint 0.34, the first that replaces it with
+    # skrifa, needs Rust 1.92. Review on 2027-01-15.
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser reads only bundled fonts and the fixed system fonts of ADR 0012; no egui that drops it builds with Rust 1.87. Review 2027-01-15." },
     # zvariant 5.9.2, its derive macros zvariant_derive 5.9.2 and
     # zbus_names 4.3.1 are unmaintained as crates of their own: zbus 6 took
     # them in as its wire and names modules. No
@@ -34,15 +36,6 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "zvariant through zbus 5, the accessibility bridge of accesskit on Linux; unmaintained, no vulnerability; zbus 6 needs Rust 1.89. Review 2027-01-15." },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names through zbus 5, the accessibility bridge of accesskit on Linux; unmaintained, no vulnerability; zbus 6 needs Rust 1.89. Review 2027-01-15." },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive, the derive macros of zvariant through zbus 5, the accessibility bridge of accesskit on Linux; unmaintained, no vulnerability; zbus 6 needs Rust 1.89. Review 2027-01-15." },
-    # snow 0.10.0: when a handshake message fails, the rollback does not
-    # restore the cipher key and nonce, so a handshake used again after the
-    # error is out of step, and a write tried again can expose a sealed
-    # public key. monolith-session takes the handshake state by value at
-    # every step, reading and writing, and drops it on the first error; no
-    # step is tried again. The fix changes the handshake only. 0.10.2 and
-    # 0.10.3 need Rust 1.87; 0.9.7, also fixed, is the previous minor
-    # version. Review on 2027-01-15.
-    { id = "RUSTSEC-2026-0626", reason = "snow handshake rollback; monolith-session drops the handshake state on its first error and never uses it again; the fix needs Rust 1.87. Review 2027-01-15." },
 ]
 
 [licenses]
@@ -97,7 +90,7 @@ skip = [
     { crate = "thiserror-impl@1.0.69", reason = "the derive of thiserror 1, build time" },
     { crate = "hashbrown@0.15.5", reason = "accesskit_consumer and the AccessKit platform crates; 0.17 is under toml_edit, build time" },
     { crate = "winnow@0.7.15", reason = "zbus and zvariant of the accessibility bus; 1.0 is under toml_edit, build time" },
-    { crate = "quick-xml@0.38.4", reason = "zbus_xml 5.1.0, the newest that builds with Rust 1.85; wayland-scanner uses 0.41" },
+    { crate = "quick-xml@0.38.4", reason = "zbus_xml 5.1.0 under atspi-common, build time; wayland-scanner uses 0.41" },
     { crate = "syn@3.0.9", reason = "procedural macros of the window stack and tokio-macros, build time; the rest of the workspace uses syn 2" },
     { crate = "miniz_oxide@0.9.1", reason = "flate2 1.1.10 under png; png 0.18 itself uses miniz_oxide 0.8" },
     { crate = "windows-sys@0.52.0", reason = "glutin, glutin_egl_sys and winit on Windows; the rest of the workspace uses 0.61" },

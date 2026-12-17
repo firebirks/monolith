@@ -8,19 +8,22 @@
 ignore = [
     # quick-xml 0.38.4: quadratic duplicate-attribute check, and unbounded
     # namespace declarations in NsReader. It comes only through zbus_xml
-    # 5.1.0, the newest zbus_xml that builds with Rust 1.85; 5.1.1 and later
-    # need 1.87. zbus_xml serves zbus-lockstep, which atspi-common uses in a
+    # 5.1.0. zbus_xml serves zbus-lockstep, which atspi-common uses in a
     # procedural macro, at build time, on the XML interface files shipped
     # inside atspi-common, and in its own tests. The desktop parses no XML
-    # when it runs. Review on 2027-01-15.
+    # when it runs. zbus_xml 5.2 drops quick-xml and builds with Rust 1.87,
+    # but takes zvariant from 5.9 to 5.15 with it, which the accessibility
+    # bridge uses at run time on Linux: it goes in with an update of the
+    # window stack that is tested with assistive technology there. Review on
+    # 2027-01-15.
     "RUSTSEC-2026-0194",
     "RUSTSEC-2026-0195",
     # ttf-parser 0.25.1 is unmaintained. It parses fonts for ab_glyph under
     # epaint 0.32.3. Monolith gives it the fonts compiled into the binary
     # and the system fonts of the fixed list of ADR 0012, each tried in a
     # separate egui context before use; no font comes from a peer. epaint
-    # 0.36 replaces it with skrifa and needs Rust 1.95. Review on
-    # 2027-01-15.
+    # 0.34, the first that replaces it with skrifa, needs Rust 1.92. Review
+    # on 2027-01-15.
     "RUSTSEC-2026-0192",
     # zvariant 5.9.2, zvariant_derive 5.9.2 and zbus_names 4.3.1 are
     # unmaintained as crates of their own: zbus 6 took them in. They come through zbus 5.13.2, the
@@ -29,10 +32,4 @@ ignore = [
     "RUSTSEC-2026-0370",
     "RUSTSEC-2026-0371",
     "RUSTSEC-2026-0372",
-    # snow 0.10.0: when a handshake message fails, the rollback does not
-    # restore the cipher key and nonce. monolith-session takes the handshake
-    # state by value at every step and drops it on the first error; no step
-    # is tried again. 0.10.2 and 0.10.3 need Rust 1.87. Review on
-    # 2027-01-15.
-    "RUSTSEC-2026-0626",
 ]
