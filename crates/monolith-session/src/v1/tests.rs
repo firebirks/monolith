@@ -1086,6 +1086,13 @@ fn an_initiator_behind_its_own_log_gets_pages_and_no_session() {
             Some(expected)
         );
     }
+    // A credential that verifies under the state named, with a later head of
+    // another identity: the two states are not of one log.
+    let (_, confirmed) = confirmed_with(&local("initiator"), "responder");
+    assert_eq!(
+        confirmed.answer_behind_log(&other, &rotated).err(),
+        Some(V1Error::WrongIdentity)
+    );
     // A credential under the head is not behind it.
     let (_, confirmed) = confirmed_with(&local("responder"), "initiator");
     assert_eq!(

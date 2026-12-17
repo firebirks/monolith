@@ -860,6 +860,10 @@ fn a_later_page_of_the_initiator_keeps_its_count_and_its_step() {
         // Another count, by one event more or less.
         (81, 24, 8, next(24)),
         (79, 24, 8, next(24)),
+        // By 8 events, where the pages of the other log are in step with
+        // those of this one.
+        (88, 32, 8, next(32)),
+        (72, 24, 8, next(24)),
         // Places that no page of such a log has: out of step, before the
         // second page, or at the first.
         (80, 25, 8, next(25)),
@@ -884,6 +888,20 @@ fn a_later_page_of_the_initiator_keeps_its_count_and_its_step() {
         count: 10,
     };
     assert_eq!(LogPage::of_log(&log, past).err(), Some(V1Error::PageShape));
+    let full: Vec<KeyEvent> = (0..16).map(numbered).collect();
+    let after = PagePlace::InitiatorNext {
+        from: 16,
+        count: 16,
+    };
+    assert_eq!(
+        LogPage::of_log(&full, after).err(),
+        Some(V1Error::PageShape)
+    );
+    // The second page of a log of 20 events does not shrink to that of a
+    // log of 12.
+    let short = PagePlace::InitiatorNext { from: 8, count: 20 };
+    assert_eq!(shape(20, 8, 8, short), Ok(()));
+    assert_eq!(shape(12, 8, 4, short), Err(V1Error::PageShape));
     // A page taken elsewhere does not lead into the initiator's pages.
     let log: Vec<KeyEvent> = (0..80).map(numbered).collect();
     let fetched = LogPage::of_log(&log, PagePlace::At(0)).unwrap();
