@@ -62,6 +62,18 @@ jobs:
       - run: rustup toolchain install
       - run: cargo test --workspace --locked --features monolith-ui/fixtures
 
+  # The cryptographic crates with the profile the programs are built with:
+  # optimized, with integer overflow checked. The other crates are tested
+  # without optimization only, to keep the run short.
+  test-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - run: cargo test --release --locked -p monolith-identity -p monolith-protocol -p monolith-session
+
   # The documentation of every crate, with its intra-doc links checked.
   doc:
     runs-on: ubuntu-latest
@@ -85,6 +97,20 @@ jobs:
       - run: rustup toolchain install "$MSRV" --profile minimal
       - run: cargo "+$MSRV" check --workspace --all-targets --locked
       - run: cargo "+$MSRV" test --workspace --locked
+
+  # The same on Windows, for the code and the dependencies that only
+  # Windows builds. The tests run there on the pinned toolchain.
+  msrv-windows:
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$MSRV" --profile minimal
+      - run: cargo "+$MSRV" check --workspace --all-targets --locked
 
   # The newest stable compiler, to notice breakage before it reaches users
   # who build with it.
