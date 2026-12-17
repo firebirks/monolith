@@ -21,6 +21,7 @@ mod composite;
 mod event;
 mod identity;
 mod kit;
+mod log;
 mod random;
 mod reader;
 mod transport;
@@ -42,6 +43,7 @@ pub use event::{
 };
 pub use identity::{IDENTITY_LEN, Identity};
 pub use kit::{KIT_QR_LEN, KIT_SECRET_LEN, KIT_TYPED_LEN, KitSheet, RecoveryKit};
+pub use log::{ASK_BACK, KeyLog, Offer, SecondHistory};
 pub use random::fill_random;
 pub use transport::{
     MLKEM1024_PUBLIC_KEY_LEN, MlKemPublicKey, TRANSPORT_COMMITMENT_LEN, TransportKeys,

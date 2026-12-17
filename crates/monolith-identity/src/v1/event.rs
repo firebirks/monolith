@@ -59,6 +59,8 @@ impl EventKind {
 pub enum LogError {
     /// The log has no event.
     Empty,
+    /// The log is of another identity than the one expected.
+    OtherIdentity,
     /// The event is not where it claims to be: the wrong kind, identity,
     /// sequence number or previous digest for its place, or the fields an
     /// inception must leave zero are not zero.
@@ -85,6 +87,7 @@ impl fmt::Display for LogError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Empty => "empty log",
+            Self::OtherIdentity => "log of another identity",
             Self::Chain => "event out of place",
             Self::SequenceOverflow => "sequence number overflow",
             Self::Abandoned => "event after an abandonment",
@@ -225,6 +228,23 @@ impl KeyEvent {
             &self.signature,
         )
         .is_ok()
+    }
+
+    /// Checks the signature alone, with the keys the event states as its
+    /// signer's: the authority keys of an inception, the revealed rotation
+    /// keys of a later event (section 16.1). For an event whose digest is
+    /// that of a held one, which settles everything but the signature
+    /// (section 17.2, rule 3).
+    pub(super) fn verify_signature(&self) -> Result<(), LogError> {
+        let signer = match self.kind {
+            EventKind::Inception => self.authority.as_ref(),
+            EventKind::Rotation => self.rotation.as_ref(),
+        };
+        if signer.is_some_and(|keys| self.signed_by(keys)) {
+            Ok(())
+        } else {
+            Err(LogError::Signature)
+        }
     }
 
     /// Signs an inception with `authority` that commits to the rotation
@@ -394,7 +414,9 @@ impl fmt::Debug for KeyEvent {
 /// check the next event and nothing more.
 ///
 /// Only a valid log makes one: [`KeyState::incept`] and
-/// [`KeyState::apply`] are its only constructors. The head's authority
+/// [`KeyState::apply`] verify the event that leads to it, and
+/// [`super::KeyLog::state_at`] gives a state that a verified log passed
+/// through. The head's authority
 /// keys and its commitment are held together, so a state has both or, once
 /// abandoned, neither (section 16.2, rules 1 and 2).
 #[derive(Clone)]
@@ -517,6 +539,25 @@ impl KeyState {
                 next: event.next,
             }),
         })
+    }
+
+    /// The state after `event`, which a log that was verified holds at
+    /// `sequence` with the digest `head`.
+    pub(super) fn of_held(
+        identity: Identity,
+        sequence: u64,
+        head: [u8; 32],
+        event: &KeyEvent,
+    ) -> Self {
+        Self {
+            identity,
+            sequence,
+            head,
+            live: event.authority.as_ref().map(|keys| Live {
+                authority: keys.clone(),
+                next: event.next,
+            }),
+        }
     }
 
     /// The identity.
