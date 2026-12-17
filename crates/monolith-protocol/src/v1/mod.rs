@@ -25,6 +25,7 @@ mod card;
 mod contact;
 mod credential;
 mod credentials;
+mod follow;
 mod message;
 mod page;
 mod state;
@@ -50,6 +51,9 @@ pub use credential::{
 };
 pub use credentials::{
     ActiveCredential, CredentialChange, Credentials, Evaluation, Holding, Relation, Source,
+};
+pub use follow::{
+    FetchStep, FetchedLog, Finding, InitiatorLog, MissingEvents, RecordView, Verdict,
 };
 pub use message::MessageType;
 pub use page::{

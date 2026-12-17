@@ -30,6 +30,7 @@ use super::V1Error;
 use super::card::Card;
 use super::credential::VerifiedCredential;
 use super::credentials::{CredentialChange, Credentials, Holding, Relation, Source};
+use super::follow::RecordView;
 
 /// The kind of record the local side has of an identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -609,6 +610,19 @@ impl PeerRecord<'_> {
             Self::Blocked => RecordKind::Blocked,
             Self::Requested(_) => RecordKind::Requested,
             Self::Accepted(_) => RecordKind::Accepted,
+        }
+    }
+
+    /// What the local side holds of the identity now, for the pages of its
+    /// log that a connection is about to bring. Declined and blocked
+    /// identities are not held: the responder takes their pages from
+    /// nothing, as those of any stranger.
+    pub fn view(&self) -> RecordView {
+        match self {
+            Self::None | Self::Declined | Self::Blocked => RecordView::stranger(),
+            Self::Requested(held) | Self::Accepted(held) => {
+                RecordView::of_held(held.log.clone(), held.conflict.is_some())
+            }
         }
     }
 

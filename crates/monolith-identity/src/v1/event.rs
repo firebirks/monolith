@@ -247,6 +247,23 @@ impl KeyEvent {
         }
     }
 
+    /// Checks what an event shows without the log around it: that it names
+    /// `identity`, as its digest for an inception and in its field for a
+    /// later event, and that the holder of the keys it states as its
+    /// signer's signed it. That it is in the history of the identity is
+    /// shown only by the chain from the inception ([`super::KeyLog`]), so an
+    /// event that passes here is not taken (section 17.2).
+    pub fn verify_alone(&self, identity: &Identity) -> Result<(), LogError> {
+        let named = match self.kind {
+            EventKind::Inception => self.digest(),
+            EventKind::Rotation => self.identity,
+        };
+        if named != *identity.as_bytes() {
+            return Err(LogError::OtherIdentity);
+        }
+        self.verify_signature()
+    }
+
     /// Signs an inception with `authority` that commits to the rotation
     /// keys of `next_kit` (section 16.1), and checks the result as a
     /// verifier would before returning it.
