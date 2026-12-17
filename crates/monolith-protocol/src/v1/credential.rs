@@ -25,7 +25,8 @@ pub const CREDENTIAL_SIGNED_LEN: usize = 22 + 1 + 32 + 32 + 8 + 32 + 2 + 32;
 
 /// A credential that decoded (section 11.5): a signed statement by an
 /// identity, under one key state, of its transport keys and endpoint as of
-/// an epoch. Unverified until [`Credential::verify_under`] has checked it.
+/// an epoch. Unverified: nothing of it is true until
+/// [`Credential::verify_under`] makes a [`VerifiedCredential`] of it.
 #[derive(Clone)]
 pub struct Credential {
     identity: Identity,
@@ -36,16 +37,55 @@ pub struct Credential {
     signature: CompositeSignature,
 }
 
-/// How a credential that verified stands to a card of its identity
-/// (section 11.6, rules 7 and 8).
+/// A credential that passed rules 3 to 6 of section 11.6 against one key
+/// state: [`Credential::verify_under`] and [`Credential::issue`] are its
+/// only constructors.
+///
+/// What it shows: the identity was not abandoned at that state, the
+/// credential names that state's identity and head, its composite signature
+/// verifies with the head's authority keys, and its keys are kept apart.
+///
+/// What it does not show, because it needs the record the receiver holds
+/// of the identity (Stage 3): that the state is still the head of that
+/// record, that the record is not in conflict (rule 1), how a card it came
+/// with stands to the log beyond the cases [`VerifiedCredential::position`]
+/// settles (rule 2), or that the identity is admitted (section 6.2).
+///
+/// No other code can declare a credential verified:
+///
+/// ```compile_fail,E0451
+/// use monolith_protocol::v1::{Credential, VerifiedCredential};
+///
+/// fn declare(credential: Credential) -> VerifiedCredential {
+///     VerifiedCredential { credential, sequence: 0 }
+/// }
+/// ```
+#[derive(Clone)]
+pub struct VerifiedCredential {
+    credential: Credential,
+    sequence: u64,
+}
+
+/// Where a verified credential stands against a card of its identity
+/// (section 11.6, rules 2, 7 and 8), as far as the credential and the card
+/// alone can tell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CardMatch {
-    /// At the card's position, stating what the card states.
-    Same,
-    /// Newer than the card: under a later key state, or under the card's
-    /// with a greater epoch. The rules of section 11.4 judge it as a
-    /// successor.
-    Successor,
+pub enum CardPosition {
+    /// At the card's position, stating what the card states (rule 7). The
+    /// card's key state is the head the credential verified under, so it is
+    /// an event of that log (rule 2).
+    AtCard,
+    /// Under the card's key state with a greater epoch: a successor of the
+    /// card (rule 8), which section 11.4 judges. Rule 2 holds as for
+    /// `AtCard`.
+    LaterEpoch,
+    /// The card names another key state than the head the credential
+    /// verified under. Nothing here shows that the card's key state is an
+    /// event of the identity's log: rule 2 decides with the log the
+    /// receiver holds. If it is one, the credential is a successor of the
+    /// card under a later key state (rule 8); if not, the card is refused.
+    /// This value is neither, and must not be taken as a successor.
+    OtherKeyState,
 }
 
 impl Credential {
@@ -124,7 +164,7 @@ impl Credential {
         epoch: EndpointEpoch,
         transport: &TransportKeys,
         endpoint: &OnionServiceKey,
-    ) -> Result<Self, V1Error> {
+    ) -> Result<VerifiedCredential, V1Error> {
         let head_keys = state.authority_keys().ok_or(V1Error::Abandoned)?;
         if head_keys != authority.public_key() {
             return Err(V1Error::WrongAuthority);
@@ -146,8 +186,7 @@ impl Credential {
             endpoint: *endpoint,
             signature,
         };
-        credential.verify_under(state)?;
-        Ok(credential)
+        credential.verify_under(state)
     }
 
     /// Signs without the checks of [`Credential::issue`], for tests that
@@ -179,8 +218,9 @@ impl Credential {
 
     /// Checks the credential with the state at the head of the log the
     /// receiver holds of its identity: rules 3 to 6 of section 11.6, in
-    /// that order. Rules 1, 2, 7 and 8 need the receiver's record and the
-    /// card; [`Credential::match_card`] gives rules 7 and 8.
+    /// that order. Rules 1 and 2 need the receiver's record;
+    /// [`VerifiedCredential::position`] gives rules 7 and 8 and what it can
+    /// of rule 2.
     ///
     /// 3. The identity is not abandoned.
     /// 4. The credential names the identity of the log and, as its key
@@ -190,7 +230,7 @@ impl Credential {
     /// 6. The endpoint is not the Ed25519 component of the head's authority
     ///    keys, and the X25519 transport key is not the Montgomery form of
     ///    that component or of the endpoint.
-    pub fn verify_under(&self, state: &KeyState) -> Result<(), V1Error> {
+    pub fn verify_under(&self, state: &KeyState) -> Result<VerifiedCredential, V1Error> {
         // A state has authority keys exactly when it is not abandoned.
         let authority = state.authority_keys().ok_or(V1Error::Abandoned)?;
         if self.identity != state.identity() {
@@ -210,39 +250,24 @@ impl Credential {
             authority.ed25519_component(),
             &self.transport,
             &self.endpoint,
-        )
+        )?;
+        Ok(VerifiedCredential {
+            credential: self.clone(),
+            sequence: state.sequence(),
+        })
     }
 
-    /// How this credential stands to `card` (section 11.6, rules 7 and 8),
-    /// for a credential that passed [`Credential::verify_under`] with a log
-    /// that holds the card's key state (rule 2).
-    ///
-    /// Under the card's key state and epoch the credential must state the
-    /// card's transport commitment and endpoint. Under the card's key state
-    /// with a lower epoch it is older than the card and refused. Anything
-    /// else is newer: under the card's key state with a greater epoch, or
-    /// under a later key state, since by rules 2 and 4 the card's key state
-    /// is an event of the log at or below the head.
-    pub fn match_card(&self, card: &Card) -> Result<CardMatch, V1Error> {
-        if *card.identity() != self.identity {
-            return Err(V1Error::WrongIdentity);
-        }
-        if card.key_state() != &self.key_state {
-            return Ok(CardMatch::Successor);
-        }
-        match self.epoch.get().cmp(&card.epoch().get()) {
-            core::cmp::Ordering::Less => Err(V1Error::OlderThanCard),
-            core::cmp::Ordering::Greater => Ok(CardMatch::Successor),
-            core::cmp::Ordering::Equal => {
-                if *card.transport_commitment() == self.transport.commitment()
-                    && card.endpoint() == &self.endpoint
-                {
-                    Ok(CardMatch::Same)
-                } else {
-                    Err(V1Error::CardMismatch)
-                }
-            }
-        }
+    /// Whether the credential states exactly what `card` states: the same
+    /// identity, key state, epoch, transport commitment and endpoint. This
+    /// is check 4 of section 4.4 between the card and the credential of
+    /// message 3. It looks at no signature and no log: it says that the two
+    /// agree, not that either is true.
+    pub fn states_card(&self, card: &Card) -> bool {
+        *card.identity() == self.identity
+            && card.key_state() == &self.key_state
+            && card.epoch() == self.epoch
+            && *card.transport_commitment() == self.transport.commitment()
+            && card.endpoint() == &self.endpoint
     }
 
     /// The identity it names.
@@ -268,6 +293,71 @@ impl Credential {
     /// The endpoint: an onion service key.
     pub const fn endpoint(&self) -> &OnionServiceKey {
         &self.endpoint
+    }
+}
+
+impl VerifiedCredential {
+    /// The credential.
+    pub const fn credential(&self) -> &Credential {
+        &self.credential
+    }
+
+    /// The identity it names, which is that of the log it verified with.
+    pub const fn identity(&self) -> &Identity {
+        &self.credential.identity
+    }
+
+    /// The transport keys it states.
+    pub const fn transport(&self) -> &TransportKeys {
+        &self.credential.transport
+    }
+
+    /// The key state it verified under: the digest of the head it names.
+    pub const fn key_state(&self) -> &[u8; 32] {
+        &self.credential.key_state
+    }
+
+    /// The sequence number of the head it verified under.
+    pub const fn sequence(&self) -> u64 {
+        self.sequence
+    }
+
+    /// Where it stands against `card` (section 11.6, rules 7 and 8, and
+    /// rule 2 where the card names the same key state).
+    ///
+    /// Refused: a card of another identity; under the card's key state, an
+    /// epoch below the card's (older than the card), or the card's epoch
+    /// with another transport commitment or endpoint. A card under another
+    /// key state gives [`CardPosition::OtherKeyState`], which leaves rule 2
+    /// to the receiver's log.
+    pub fn position(&self, card: &Card) -> Result<CardPosition, V1Error> {
+        let credential = &self.credential;
+        if *card.identity() != credential.identity {
+            return Err(V1Error::WrongIdentity);
+        }
+        if card.key_state() != &credential.key_state {
+            return Ok(CardPosition::OtherKeyState);
+        }
+        match credential.epoch.get().cmp(&card.epoch().get()) {
+            core::cmp::Ordering::Less => Err(V1Error::OlderThanCard),
+            core::cmp::Ordering::Greater => Ok(CardPosition::LaterEpoch),
+            core::cmp::Ordering::Equal => {
+                if credential.states_card(card) {
+                    Ok(CardPosition::AtCard)
+                } else {
+                    Err(V1Error::CardMismatch)
+                }
+            }
+        }
+    }
+}
+
+impl fmt::Debug for VerifiedCredential {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VerifiedCredential")
+            .field("sequence", &self.sequence)
+            .field("credential", &self.credential)
+            .finish()
     }
 }
 

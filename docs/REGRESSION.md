@@ -163,11 +163,13 @@ Not changed, recorded:
   event. The code followed the text; the product's own inception builder
   cannot make one. Changed in Stage 2.1: ADR 0020 amends rule 1, and
   `KeyState::incept` refuses it.
-- `Credential::match_card` treats any other key state as newer; it relies
-  on the caller having checked rule 2 of section 11.6, as its
-  documentation says. `KeyEvent::rotation` takes a kit without the head's
-  sequence number and digest; `KitSheet::matches_head` holds that check.
-  Both are contracts for the wiring of Stage 3.
+- `Credential::match_card` treated any other key state as newer; it
+  relied on the caller having checked rule 2 of section 11.6. Changed in
+  Stage 2.1: `VerifiedCredential::position` says `OtherKeyState` there,
+  which is neither a successor nor a refusal.
+- `KeyEvent::rotation` takes a kit without the head's sequence number and
+  digest; `KitSheet::matches_head` holds that check. This is a contract
+  for the wiring of Stage 3.
 - A lower-case card prefix (`monolith1:`) is accepted; section 11.3
   accepts letters in either case and does not single out the prefix.
 - `cfg(fuzzing)` is refused in release builds by a `compile_error!` in

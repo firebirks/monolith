@@ -30,17 +30,16 @@ mod tests;
 
 use core::fmt;
 
-pub use fetch::{FETCH_LENGTH_LEN, FETCH_REQUEST_LEN, FETCH_SALT_LEN, FetchKeys, answer_length};
-#[cfg(any(test, fuzzing))]
-pub use handshake::initiator_start_fixed;
+pub use fetch::{FETCH_LENGTH_LEN, FETCH_REQUEST_LEN, FetchKeys, answer_length};
 pub use handshake::{
-    InitiatorAwaitingMessage2, InitiatorAwaitingMessage4, InitiatorReadyForMessage3, MESSAGE1_LEN,
-    MESSAGE2_LEN, MESSAGE3_LEN, MESSAGE3_PAYLOAD_LEN, MESSAGE4_LEN, MessageRandomness,
-    PROLOGUE_LEN, PROTOCOL_NAME, Responder, ResponderAwaitingMessage3, ResponderChecked,
-    ResponderReceivedMessage3, Transport, initiator_start, prologue,
+    AuthenticatedInitiator, InitiatorAwaitingMessage2, InitiatorAwaitingMessage4,
+    InitiatorReadyForMessage3, LocalCredential, MESSAGE1_LEN, MESSAGE2_LEN, MESSAGE3_LEN,
+    MESSAGE3_PAYLOAD_LEN, MESSAGE4_LEN, Responder, ResponderAwaitingMessage3, ResponderBehindLog,
+    ResponderConfirmed, ResponderUnconfirmed, Transport, initiator_start,
 };
-pub use keys::{MLKEM1024_CIPHERTEXT_LEN, TRANSPORT_SECRET_KEYS_LEN, TransportSecretKeys};
-pub use symmetric::CipherState;
+#[cfg(any(test, fuzzing))]
+pub use handshake::{MessageRandomness, initiator_start_fixed};
+pub use keys::{TRANSPORT_SECRET_KEYS_LEN, TransportSecretKeys};
 
 /// Why a step of the handshake, a transport message or a fetch failed. For
 /// the local side only: the peer sees the stream close, whatever the cause
@@ -63,8 +62,13 @@ pub enum EngineError {
     /// An answer opened but does not hold a page and a credential.
     Malformed,
     /// The payload of message 3 fails checks 3 to 5 of section 4.4, or a
-    /// card and credential given for it would.
+    /// local credential does not state the local transport keys.
     Payload,
+    /// The initiator dialed its own identity (section 4.4, check 1).
+    OwnIdentity,
+    /// The session ended on an earlier failure of a transport message;
+    /// its keys are erased.
+    Ended,
     /// A state that cannot occur; nothing was sent.
     Internal,
 }
@@ -80,6 +84,8 @@ impl fmt::Display for EngineError {
             Self::Randomness => "random source failed",
             Self::Malformed => "malformed answer",
             Self::Payload => "message 3 payload refused",
+            Self::OwnIdentity => "own identity dialed",
+            Self::Ended => "session ended",
             Self::Internal => "internal error",
         })
     }

@@ -32,14 +32,14 @@
 
 use std::time::{Duration, Instant};
 
-use monolith_identity::v1::Identity;
+use monolith_identity::v1::{KeyEvent, KeyState, verify_log};
 use monolith_identity::{EndpointEpoch, IdentitySecretKey, OnionServiceKey};
 use monolith_protocol::card::EndpointSet;
 use monolith_protocol::credential::Credentials;
 use monolith_protocol::session::PeerRecord;
 use monolith_protocol::v1::{Card, Credential, LogPage};
 use monolith_session::v1::{
-    FetchKeys, MESSAGE1_LEN, MESSAGE2_LEN, MESSAGE3_LEN, MESSAGE4_LEN, Responder,
+    FetchKeys, LocalCredential, MESSAGE1_LEN, MESSAGE2_LEN, MESSAGE3_LEN, MESSAGE4_LEN, Responder,
     TransportSecretKeys, initiator_start,
 };
 use monolith_session::{
@@ -72,6 +72,24 @@ fn transport_keys(section: &str) -> TransportSecretKeys {
     let mut seed = value(section, "transport_dh_secret");
     seed.extend(value(section, "transport_kem_seed"));
     TransportSecretKeys::from_seed(&seed.try_into().expect("96 bytes")).expect("keys")
+}
+
+/// The state at the head of a party's log, from the events of the vectors.
+fn head(section: &str, events: &[&str]) -> KeyState {
+    let log: Vec<KeyEvent> = events
+        .iter()
+        .map(|key| KeyEvent::decode(&value(section, key)).expect("event"))
+        .collect();
+    verify_log(&log).expect("log")
+}
+
+fn local(section: &str, head: &KeyState) -> LocalCredential {
+    let credential = Credential::decode(&value(section, "credential")).expect("credential");
+    LocalCredential::new(
+        transport_keys(section),
+        credential.verify_under(head).expect("verified"),
+    )
+    .expect("local side")
 }
 
 /// Median and 90th percentile, in microseconds.
@@ -161,49 +179,46 @@ fn classical(runs: usize) {
 }
 
 fn hybrid(runs: usize) {
-    let initiator_keys = transport_keys("initiator");
-    let responder_keys = transport_keys("responder");
-    let responder = Identity::from_bytes(value("responder", "identity").try_into().expect("32"));
-    let card = Card::decode(&value("initiator", "card")).expect("card");
-    let credential = Credential::decode(&value("initiator", "credential")).expect("credential");
+    let initiator_head = head("initiator", &["inception"]);
+    let alice = local("initiator", &initiator_head);
+    let bob = local("responder", &head("responder", &["inception", "rotation"]));
     let (mut initiator, mut answering, mut refusal) = (Vec::new(), Vec::new(), Vec::new());
     for _ in 0..runs {
         let mut i_total = Duration::ZERO;
         let mut r_total = Duration::ZERO;
         let start = Instant::now();
-        let (first, m1) =
-            initiator_start(&initiator_keys, &responder, responder_keys.public_keys()).expect("1");
+        let (first, m1) = initiator_start(&alice, bob.credential()).expect("1");
         i_total += start.elapsed();
         let start = Instant::now();
-        let (waiting, m2) = Responder::new(&responder_keys, &responder)
-            .read_message_1(&m1)
-            .expect("2");
+        let (waiting, m2) = Responder::new(&bob).read_message_1(&m1).expect("2");
         r_total += start.elapsed();
         let start = Instant::now();
         let (last, m3) = first
             .read_message_2(&m2)
             .expect("read 2")
-            .write_message_3(&card, &credential)
+            .write_message_3()
             .expect("3");
         i_total += start.elapsed();
         let start = Instant::now();
-        let (_, m4) = waiting
-            .read_message_3(&m3)
-            .expect("read 3")
-            .check_payload(&responder)
-            .expect("payload")
-            .write_message_4()
-            .expect("4");
+        let (unconfirmed, m4) = waiting.read_message_3(&m3).expect("4");
         r_total += start.elapsed();
         let start = Instant::now();
-        last.read_message_4(&m4).expect("read 4");
+        let mut transport = last.read_message_4(&m4).expect("read 4");
         i_total += start.elapsed();
+        // Not timed: the confirmation, which the sizes of the handshake
+        // messages do not count either.
+        let frame = transport.encrypt(&[0; 1024]).expect("frame");
+        unconfirmed
+            .confirm(&frame)
+            .expect("confirmed")
+            .authenticate(&initiator_head)
+            .expect("authenticated");
         initiator.push(i_total);
         answering.push(r_total);
 
         let mut junk = m1;
         junk[0] ^= 1;
-        let fresh = Responder::new(&responder_keys, &responder);
+        let fresh = Responder::new(&bob);
         time(&mut refusal, || fresh.read_message_1(&junk).is_err());
     }
     report("hybrid XK, initiator (messages 1 to 4)", initiator);

@@ -23,7 +23,9 @@ use monolith_identity::IdentityError;
 use crate::ProtocolError;
 
 pub use card::{CARD_LEN, CARD_TEXT_PREFIX, CARD_WITH_CAPABILITY_LEN, Card};
-pub use credential::{CREDENTIAL_LEN, CREDENTIAL_SIGNED_LEN, CardMatch, Credential};
+pub use credential::{
+    CREDENTIAL_LEN, CREDENTIAL_SIGNED_LEN, CardPosition, Credential, VerifiedCredential,
+};
 pub use page::{LogPage, MAX_PAGE_EVENTS, MAX_PAGE_LEN, PAGE_HEADER_LEN};
 
 /// The endpoint type of an Onion Service v3 (section 11.1), the only one
@@ -65,6 +67,8 @@ pub enum V1Error {
     WrongIdentity,
     /// The credential is not under the head of the log.
     NotHead,
+    /// The key state given as an earlier one is not before the head.
+    NotBehind,
     /// The credential's signature does not verify with the head's
     /// authority keys.
     Signature,
@@ -99,6 +103,7 @@ impl fmt::Display for V1Error {
             Self::Abandoned => "identity abandoned",
             Self::WrongIdentity => "another identity",
             Self::NotHead => "credential not under the head",
+            Self::NotBehind => "key state not before the head",
             Self::Signature => "invalid credential signature",
             Self::KeySeparation => "keys not kept apart",
             Self::CardMismatch => "credential does not match the card",

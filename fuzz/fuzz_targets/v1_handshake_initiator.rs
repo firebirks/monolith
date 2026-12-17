@@ -19,7 +19,7 @@ mod v1_fixtures;
 
 use libfuzzer_sys::fuzz_target;
 use monolith_session::v1::{MESSAGE2_LEN, MESSAGE4_LEN, initiator_start_fixed};
-use v1_fixtures::{INITIATOR_KEYS, card, credential, damaged, h, identity, recorded_randomness};
+use v1_fixtures::{INITIATOR, RESPONDER, damaged, h, recorded_randomness};
 
 fuzz_target!(|data: &[u8]| {
     let [mode, rest @ ..] = data else {
@@ -36,15 +36,9 @@ fuzz_target!(|data: &[u8]| {
         damaged
     };
     let undamaged = mode % 2 == 1 && !changed;
-    let [r1, _, _] = recorded_randomness();
-    let dialed = credential("responder");
-    let (initiator, message1) = initiator_start_fixed(
-        &INITIATOR_KEYS,
-        &identity("responder"),
-        dialed.transport(),
-        &r1,
-    )
-    .unwrap();
+    let (r1, _, _) = recorded_randomness();
+    let (initiator, message1) =
+        initiator_start_fixed(&INITIATOR, RESPONDER.credential(), r1).unwrap();
     assert_eq!(message1.as_slice(), h("message1").as_slice());
 
     let Some(message2) = stream.get(..MESSAGE2_LEN) else {
@@ -57,9 +51,7 @@ fuzz_target!(|data: &[u8]| {
     // Only the recorded responder, who holds the transport keys, can
     // answer the recorded message 1.
     assert_eq!(message2, &genuine[..MESSAGE2_LEN]);
-    let (waiting, message3) = ready
-        .write_message_3(&card("initiator"), &credential("initiator"))
-        .unwrap();
+    let (waiting, message3) = ready.write_message_3().unwrap();
     assert_eq!(message3.as_slice(), h("message3").as_slice());
 
     let Some(message4) = stream.get(MESSAGE2_LEN..MESSAGE2_LEN + MESSAGE4_LEN) else {

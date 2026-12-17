@@ -14,7 +14,7 @@ use zeroize::{Zeroize, Zeroizing};
 use super::EngineError;
 
 /// Length of an ML-KEM-1024 ciphertext.
-pub const MLKEM1024_CIPHERTEXT_LEN: usize = 1568;
+pub(crate) const MLKEM1024_CIPHERTEXT_LEN: usize = 1568;
 
 /// Length of the kept form of a pair of transport secret keys: the 32-byte
 /// X25519 private key, then the 64-byte ML-KEM seed `d || z`.

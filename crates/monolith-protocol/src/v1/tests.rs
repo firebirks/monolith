@@ -114,7 +114,7 @@ fn the_cards_are_reproduced_in_both_forms() {
         let from_text = Card::from_text(value("responder", text)).unwrap();
         assert_eq!(from_bin.encode().as_slice(), v("responder", bin));
         assert_eq!(from_text.encode().as_slice(), v("responder", bin));
-        assert_eq!(credential.match_card(&from_bin), Ok(CardMatch::Same));
+        assert!(credential.states_card(&from_bin));
     }
     assert_eq!(
         Card::from_text(value("responder", "card_capability_text"))
@@ -182,8 +182,9 @@ fn the_message_3_payload_is_the_initiators_card_and_credential() {
     assert_eq!(payload.len(), CARD_LEN + CREDENTIAL_LEN);
     let card = Card::decode(&payload[..CARD_LEN]).unwrap();
     let credential = Credential::decode(&payload[CARD_LEN..]).unwrap();
-    credential.verify_under(&initiator_head()).unwrap();
-    assert_eq!(credential.match_card(&card), Ok(CardMatch::Same));
+    let verified = credential.verify_under(&initiator_head()).unwrap();
+    assert!(credential.states_card(&card));
+    assert_eq!(verified.position(&card), Ok(CardPosition::AtCard));
 }
 
 #[test]
@@ -194,15 +195,19 @@ fn issued_credentials_verify_and_refuse_what_they_must() {
     let transport = vector.transport().clone();
     let endpoint = *vector.endpoint();
 
-    let issued =
+    let verified =
         Credential::issue(&head, &key, EndpointEpoch::FIRST, &transport, &endpoint).unwrap();
+    assert_eq!(verified.sequence(), head.sequence());
+    assert_eq!(verified.key_state(), head.head());
+    assert_eq!(verified.identity(), &head.identity());
+    let issued = verified.credential().clone();
     issued.verify_under(&head).unwrap();
     // Hedged: the signature differs from the vector's, the rest does not.
     assert_eq!(issued.signed_bytes(), vector.signed_bytes());
     assert_ne!(issued.encode(), vector.encode());
     assert_eq!(
-        issued.match_card(&Card::for_credential(&vector, None)),
-        Ok(CardMatch::Same)
+        verified.position(&Card::for_credential(&vector, None)),
+        Ok(CardPosition::AtCard)
     );
 
     // Not the head's authority keys: the inception's.
@@ -259,12 +264,12 @@ fn a_receiver_refuses_credentials_by_rules_3_to_6() {
 
     // 3. Abandoned.
     let ended = head.apply(&event("responder", "abandonment")).unwrap();
-    assert_eq!(vector.verify_under(&ended), Err(V1Error::Abandoned));
+    assert_eq!(vector.verify_under(&ended).err(), Some(V1Error::Abandoned));
     // 4. Another identity's log; a credential under an earlier key state;
     //    a log that has not reached the credential's state.
     assert_eq!(
-        vector.verify_under(&initiator_head()),
-        Err(V1Error::WrongIdentity)
+        vector.verify_under(&initiator_head()).err(),
+        Some(V1Error::WrongIdentity)
     );
     let old = Credential::sign_unchecked(
         identity,
@@ -274,8 +279,8 @@ fn a_receiver_refuses_credentials_by_rules_3_to_6() {
         &transport,
         &endpoint,
     );
-    assert_eq!(old.verify_under(&head), Err(V1Error::NotHead));
-    assert_eq!(vector.verify_under(&state0), Err(V1Error::NotHead));
+    assert_eq!(old.verify_under(&head).err(), Some(V1Error::NotHead));
+    assert_eq!(vector.verify_under(&state0).err(), Some(V1Error::NotHead));
     // A credential by a device behind its own log verifies with its own
     // state's keys; rule 4 alone refuses it at the head.
     old.verify_under(&state0).unwrap();
@@ -290,28 +295,37 @@ fn a_receiver_refuses_credentials_by_rules_3_to_6() {
             &transport,
             &endpoint,
         );
-        assert_eq!(forged.verify_under(&head), Err(V1Error::Signature));
+        assert_eq!(forged.verify_under(&head).err(), Some(V1Error::Signature));
     }
     // Transport keys or an endpoint substituted under a valid signature.
     let mut bytes = vector.encode();
     let other_x = TransportPublicKey::from_bytes(&[9; 32]).unwrap();
     bytes[72..104].copy_from_slice(other_x.as_bytes());
     assert_eq!(
-        Credential::decode(&bytes).unwrap().verify_under(&head),
-        Err(V1Error::Signature)
+        Credential::decode(&bytes)
+            .unwrap()
+            .verify_under(&head)
+            .err(),
+        Some(V1Error::Signature)
     );
     let mut bytes = vector.encode();
     let other_onion = authority("initiator", "0");
     bytes[1674..1706].copy_from_slice(other_onion.public_key().ed25519_component());
     assert_eq!(
-        Credential::decode(&bytes).unwrap().verify_under(&head),
-        Err(V1Error::Signature)
+        Credential::decode(&bytes)
+            .unwrap()
+            .verify_under(&head)
+            .err(),
+        Some(V1Error::Signature)
     );
     let mut bytes = vector.encode();
     bytes[64..72].copy_from_slice(&2_u64.to_be_bytes());
     assert_eq!(
-        Credential::decode(&bytes).unwrap().verify_under(&head),
-        Err(V1Error::Signature)
+        Credential::decode(&bytes)
+            .unwrap()
+            .verify_under(&head)
+            .err(),
+        Some(V1Error::Signature)
     );
     // 6. Key separation under a valid signature.
     let ed = OnionServiceKey::from_bytes(key.public_key().ed25519_component()).unwrap();
@@ -323,7 +337,10 @@ fn a_receiver_refuses_credentials_by_rules_3_to_6() {
         &transport,
         &ed,
     );
-    assert_eq!(reused.verify_under(&head), Err(V1Error::KeySeparation));
+    assert_eq!(
+        reused.verify_under(&head).err(),
+        Some(V1Error::KeySeparation)
+    );
     for edwards in [key.public_key().ed25519_component(), endpoint.as_bytes()] {
         let bad = TransportKeys::new(montgomery_form(edwards), transport.mlkem().clone());
         let reused = Credential::sign_unchecked(
@@ -334,7 +351,10 @@ fn a_receiver_refuses_credentials_by_rules_3_to_6() {
             &bad,
             &endpoint,
         );
-        assert_eq!(reused.verify_under(&head), Err(V1Error::KeySeparation));
+        assert_eq!(
+            reused.verify_under(&head).err(),
+            Some(V1Error::KeySeparation)
+        );
     }
 }
 
@@ -355,11 +375,23 @@ fn credentials_are_judged_against_the_card() {
         &transport,
         &endpoint,
     );
+    let verified = vector.verify_under(&head).unwrap();
+    let verified_at2 = at2.verify_under(&head).unwrap();
 
-    // Newer and older under the card's key state.
-    assert_eq!(at2.match_card(&card2(&vector)), Ok(CardMatch::Successor));
-    assert_eq!(vector.match_card(&card2(&at2)), Err(V1Error::OlderThanCard));
-    // A card under an earlier key state: the credential is newer.
+    // At the card's position; newer and older under the card's key state.
+    assert_eq!(verified.position(&card2(&vector)), Ok(CardPosition::AtCard));
+    assert_eq!(
+        verified_at2.position(&card2(&vector)),
+        Ok(CardPosition::LaterEpoch)
+    );
+    assert_eq!(
+        verified.position(&card2(&at2)).err(),
+        Some(V1Error::OlderThanCard)
+    );
+    // A card under an earlier key state of the log, and a card under a key
+    // state that is in no log, look the same from the credential and the
+    // card: neither is called a successor here, since only the receiver's
+    // log tells them apart (section 11.6, rule 2).
     let state0 = KeyState::incept(&event("responder", "inception")).unwrap();
     let old = Credential::sign_unchecked(
         head.identity(),
@@ -369,7 +401,24 @@ fn credentials_are_judged_against_the_card() {
         &transport,
         &endpoint,
     );
-    assert_eq!(vector.match_card(&card2(&old)), Ok(CardMatch::Successor));
+    old.verify_under(&state0).unwrap();
+    assert_eq!(
+        verified.position(&card2(&old)),
+        Ok(CardPosition::OtherKeyState)
+    );
+    let made_up = Credential::sign_unchecked(
+        head.identity(),
+        [0x5a; 32],
+        &key,
+        epoch(1),
+        &transport,
+        &endpoint,
+    );
+    assert_eq!(made_up.verify_under(&head).err(), Some(V1Error::NotHead));
+    assert_eq!(
+        verified.position(&card2(&made_up)),
+        Ok(CardPosition::OtherKeyState)
+    );
     // At the card's position with other transport keys or endpoint.
     let other_mlkem = {
         let initiator = Credential::decode(&v("initiator", "credential")).unwrap();
@@ -383,8 +432,12 @@ fn credentials_are_judged_against_the_card() {
         &other_mlkem,
         &endpoint,
     );
+    assert!(!swapped.states_card(&card2(&vector)));
     assert_eq!(
-        swapped.match_card(&card2(&vector)),
+        swapped
+            .verify_under(&head)
+            .unwrap()
+            .position(&card2(&vector)),
         Err(V1Error::CardMismatch)
     );
     let onion =
@@ -398,16 +451,22 @@ fn credentials_are_judged_against_the_card() {
         &transport,
         &onion,
     );
+    assert!(!moved.states_card(&card2(&vector)));
     assert_eq!(
-        moved.match_card(&card2(&vector)),
+        moved.verify_under(&head).unwrap().position(&card2(&vector)),
         Err(V1Error::CardMismatch)
     );
     // Another identity's card.
     let initiator_card = Card::decode(&v("initiator", "card")).unwrap();
+    assert!(!vector.states_card(&initiator_card));
     assert_eq!(
-        vector.match_card(&initiator_card),
+        verified.position(&initiator_card),
         Err(V1Error::WrongIdentity)
     );
+    // A credential states its own card, and no card of another epoch.
+    assert!(vector.states_card(&card2(&vector)));
+    assert!(!at2.states_card(&card2(&vector)));
+    assert!(!old.states_card(&card2(&vector)));
 }
 
 #[test]

@@ -30,7 +30,7 @@ fn nonce(counter: u64) -> [u8; 12] {
 /// Noise reserves the nonce 2^64 - 1; a state whose counter reaches it
 /// refuses to encrypt or decrypt again (section 5.1). The key is erased
 /// when the state is dropped.
-pub struct CipherState {
+pub(crate) struct CipherState {
     key: Option<Zeroizing<[u8; HASH_LEN]>>,
     counter: u64,
 }
@@ -56,7 +56,8 @@ impl CipherState {
 
     /// The nonce counter: the number of messages this state has sealed or
     /// opened.
-    pub const fn counter(&self) -> u64 {
+    #[cfg(test)]
+    pub(crate) const fn counter(&self) -> u64 {
         self.counter
     }
 
@@ -228,13 +229,20 @@ impl SymmetricState {
     }
 
     /// Split: the first cipher state is for messages from the initiator to
-    /// the responder, the second for the other direction.
-    pub(crate) fn split(&self) -> (CipherState, CipherState) {
+    /// the responder, the second for the other direction; with them the
+    /// handshake hash. The symmetric state ends here, so each key exists
+    /// once on each side.
+    pub(crate) fn split(self) -> (CipherState, CipherState, Zeroizing<[u8; HASH_LEN]>) {
         let [k1, k2] = &*hkdf::<2>(&self.ck, &[]);
-        (CipherState::with_key(k1), CipherState::with_key(k2))
+        (
+            CipherState::with_key(k1),
+            CipherState::with_key(k2),
+            Zeroizing::new(self.h),
+        )
     }
 
     /// The handshake hash.
+    #[cfg(test)]
     pub(crate) const fn handshake_hash(&self) -> &[u8; HASH_LEN] {
         &self.h
     }

@@ -12,7 +12,7 @@ use std::sync::LazyLock;
 
 use monolith_identity::v1::{Identity, KeyEvent, KeyState, verify_log};
 use monolith_protocol::v1::{Card, Credential};
-use monolith_session::v1::{MessageRandomness, TransportSecretKeys};
+use monolith_session::v1::{LocalCredential, MessageRandomness, TransportSecretKeys};
 
 const PROTOCOL: &str = include_str!("../../docs/vectors/protocol-v1.txt");
 const HANDSHAKE: &str = include_str!("../../docs/vectors/handshake-v1.txt");
@@ -105,11 +105,17 @@ pub fn transport_keys(section: &str) -> TransportSecretKeys {
     TransportSecretKeys::from_seed(&seed.try_into().unwrap()).unwrap()
 }
 
-pub static INITIATOR_KEYS: LazyLock<TransportSecretKeys> =
-    LazyLock::new(|| transport_keys("initiator"));
+fn local(section: &str, head: &KeyState) -> LocalCredential {
+    let credential = credential(section).verify_under(head).unwrap();
+    LocalCredential::new(transport_keys(section), credential).unwrap()
+}
 
-pub static RESPONDER_KEYS: LazyLock<TransportSecretKeys> =
-    LazyLock::new(|| transport_keys("responder"));
+/// The two parties, each as either role.
+pub static INITIATOR: LazyLock<LocalCredential> =
+    LazyLock::new(|| local("initiator", &INITIATOR_HEAD));
+
+pub static RESPONDER: LazyLock<LocalCredential> =
+    LazyLock::new(|| local("responder", &RESPONDER_HEAD));
 
 fn stream<const N: usize>(label: &str) -> [u8; N] {
     use sha2::{Digest, Sha256};
@@ -127,12 +133,12 @@ fn stream<const N: usize>(label: &str) -> [u8; N] {
 }
 
 /// The randomness of the recorded handshake: the initiator's message 1,
-/// the responder's message 2, the responder's message 4.
-pub fn recorded_randomness() -> [MessageRandomness; 3] {
+/// the responder's message 2, the `m` of the responder's message 4.
+pub fn recorded_randomness() -> (MessageRandomness, MessageRandomness, [u8; 32]) {
     let m: [u8; 64] = stream("pq-lab handshake randomness");
     let first: [u8; 32] = m[..32].try_into().unwrap();
     let second: [u8; 32] = m[32..].try_into().unwrap();
-    [
+    (
         MessageRandomness::fixed(
             stream("initiator ephemeral dh"),
             stream("initiator ephemeral kem"),
@@ -143,8 +149,8 @@ pub fn recorded_randomness() -> [MessageRandomness; 3] {
             stream("responder ephemeral kem"),
             first,
         ),
-        MessageRandomness::fixed([1; 32], [1; 64], second),
-    ]
+        second,
+    )
 }
 
 /// A genuine input with one byte changed: the position as two bytes and

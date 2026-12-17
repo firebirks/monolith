@@ -29,9 +29,8 @@ product: no binary calls it yet (`DESIGN_QUESTIONS.md` section 17.9).
 | Fetch request, tag and sealed answer (18) | `crates/monolith-session/src/v1/fetch.rs` |
 
 Out of scope, because Stage 3 builds it: reading the handshake from a
-stream, timeouts, admission of a peer against the local record, key
-confirmation, the initiator's log after message 4 and its taking under
-section 17.2, the fetch exchange on a stream, the contact store, the
+stream, timeouts, admission of a peer against the local record, the
+taking of the initiator's log after message 4 under section 17.2, the fetch exchange on a stream, the contact store, the
 vault records, and the removal of the classical session and `snow`.
 The classical code is not reviewed here; it leaves the product at
 Stage 3.
@@ -106,10 +105,15 @@ To write the vectors again (only to check that they reproduce):
   though it is never used.
 - An X25519 result of all zeros ends the handshake. With keys that pass
   section 10.2 it cannot occur; the check does not rely on that.
-- Message 4 can be written only through the state that the responder's
-  checks 3 to 5 of section 4.4 return. The initiator refuses to write a
-  message 3 whose card and credential a responder would refuse; that is
-  a local check the specification does not require.
+- Message 4 is written by the step that reads message 3 and makes the
+  responder's checks 2 to 5 of section 4.4. The responder then holds a
+  `ResponderUnconfirmed`, which cannot send and names nobody; the first
+  frame makes it a `ResponderConfirmed`, which shows what the initiator
+  claims and still cannot send; only `authenticate`, with the head of the
+  initiator's log, gives a `Transport` (sections 4.3 and 4.9; since Stage
+  2.1). The card and credential of message 3 come from a
+  `LocalCredential`, which states the local transport keys by
+  construction.
 - The functions that take chosen ephemeral keys and chosen encapsulation
   randomness exist only under `cfg(test)` and `cfg(fuzzing)`. No Cargo
   feature enables them.

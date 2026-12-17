@@ -19,7 +19,7 @@ use super::symmetric::TAG_LEN;
 pub const FETCH_REQUEST_LEN: usize = 16 + 8 + 32;
 
 /// Length of the salt of an answer.
-pub const FETCH_SALT_LEN: usize = 16;
+const FETCH_SALT_LEN: usize = 16;
 
 /// Length of the length field that starts an answer.
 pub const FETCH_LENGTH_LEN: usize = 4;
@@ -66,12 +66,22 @@ impl FetchKeys {
     pub fn request(&self, from: u64) -> Result<[u8; FETCH_REQUEST_LEN], EngineError> {
         let mut nonce = [0_u8; 16];
         getrandom::fill(&mut nonce).map_err(|_| EngineError::Randomness)?;
-        self.request_with_nonce(&nonce, from)
+        self.make_request(&nonce, from)
     }
 
-    /// A request with a chosen nonce: `nonce || from || HMAC-SHA256(K_mac,
-    /// nonce || from)`.
+    /// [`FetchKeys::request`] with a chosen nonce, for the test vectors and
+    /// the fuzz targets only.
+    #[cfg(any(test, fuzzing))]
     pub fn request_with_nonce(
+        &self,
+        nonce: &[u8; 16],
+        from: u64,
+    ) -> Result<[u8; FETCH_REQUEST_LEN], EngineError> {
+        self.make_request(nonce, from)
+    }
+
+    /// `nonce || from || HMAC-SHA256(K_mac, nonce || from)`.
+    fn make_request(
         &self,
         nonce: &[u8; 16],
         from: u64,

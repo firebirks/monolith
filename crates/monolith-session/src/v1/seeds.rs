@@ -140,6 +140,7 @@ fn seeds() -> Vec<(String, Vec<u8>)> {
 
     let mut responder_stream = h("message1");
     responder_stream.extend(h("message3"));
+    responder_stream.extend_from_slice(&h("first_frame_of_initiator")[2..]);
     add(
         "v1_handshake_responder/stream.bin",
         with_mode(0, &responder_stream),
@@ -152,6 +153,10 @@ fn seeds() -> Vec<(String, Vec<u8>)> {
     add(
         "v1_handshake_responder/damaged_message3.bin",
         damage(5000, 0x01),
+    );
+    add(
+        "v1_handshake_responder/damaged_first_frame.bin",
+        damage(12000, 0x01),
     );
     add(
         "v1_handshake_responder/payload_initiator.bin",
