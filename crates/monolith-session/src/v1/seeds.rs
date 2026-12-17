@@ -105,6 +105,36 @@ fn seeds() -> Vec<(String, Vec<u8>)> {
         p("initiator", "inception"),
     );
 
+    // Recipes of events that the target builds and signs: the state, the
+    // kind, the identity, the sequence number, the previous digest, the
+    // authority keys, the rotation keys, the commitment, the signer and the
+    // context. Keys count from 0 as signer and from 1 elsewhere, where 0 is
+    // none: authority 0, authority 1, kit 0 and kit 1 are 0, 5, 10 and 15.
+    for (name, recipe) in [
+        ("built_inception", [0, 0, 0, 0, 0, 1, 0, 11, 0, 0]),
+        ("built_inception_to_nothing", [0, 0, 0, 0, 0, 1, 0, 0, 0, 0]),
+        ("built_rotation", [1, 1, 1, 1, 1, 6, 11, 16, 10, 0]),
+        (
+            "built_rotation_by_authority",
+            [1, 1, 1, 1, 1, 6, 11, 16, 0, 0],
+        ),
+        (
+            "built_rotation_one_component",
+            [1, 1, 1, 1, 1, 2, 11, 16, 10, 0],
+        ),
+        (
+            "built_rotation_other_context",
+            [1, 1, 1, 1, 1, 6, 11, 16, 10, 1],
+        ),
+        ("built_abandonment", [2, 1, 1, 2, 2, 0, 16, 0, 15, 0]),
+        (
+            "built_after_the_abandonment",
+            [3, 1, 1, 3, 3, 0, 16, 0, 15, 0],
+        ),
+    ] {
+        add(&format!("v1_key_event/{name}.bin"), recipe.to_vec());
+    }
+
     for (name, place, from, section, key) in [
         ("responder_page0", 0, 0, "responder", "page0"),
         ("responder_page1", 0, 1, "responder", "page1"),
@@ -133,6 +163,12 @@ fn seeds() -> Vec<(String, Vec<u8>)> {
 
     add("v1_kit/qr_kit0.bin", with_mode(0, &p("responder", "kit0")));
     add("v1_kit/qr_kit1.bin", with_mode(0, &p("responder", "kit1")));
+    let kit1 = p("responder", "kit1");
+    add("v1_kit/qr_without_check.bin", with_mode(2, &kit1[..105]));
+    add(
+        "v1_kit/secret.bin",
+        with_mode(3, &p("responder", "kit1_secret")),
+    );
     for kit in ["kit0_text", "kit1_text"] {
         let text = value(PROTOCOL, "responder", kit);
         add(
@@ -146,9 +182,11 @@ fn seeds() -> Vec<(String, Vec<u8>)> {
         ("responder_capability", "responder", "card_capability"),
         ("initiator", "initiator", "card"),
     ] {
+        let card = p(section, key);
+        add(&format!("v1_card/binary_{name}.bin"), with_mode(0, &card));
         add(
-            &format!("v1_card/binary_{name}.bin"),
-            with_mode(0, &p(section, key)),
+            &format!("v1_card/body_{name}.bin"),
+            with_mode(2, &card[..card.len() - 4]),
         );
         let text = value(PROTOCOL, section, &format!("{key}_text"));
         add(
@@ -157,8 +195,35 @@ fn seeds() -> Vec<(String, Vec<u8>)> {
         );
     }
 
+    // One byte of the responder's card, for each rule after the check bytes.
+    let card = p("responder", "card");
+    for (name, offset, byte) in [
+        ("flags", 140, 1),
+        ("epoch_zero", 105, 0),
+        ("endpoint", 108, card[108] ^ 1),
+    ] {
+        let mut body = card[..card.len() - 4].to_vec();
+        assert_ne!(body[offset], byte);
+        body[offset] = byte;
+        add(&format!("v1_card/body_{name}.bin"), with_mode(2, &body));
+    }
+
     add("v1_credential/responder.bin", p("responder", "credential"));
     add("v1_credential/initiator.bin", p("initiator", "credential"));
+    // Recipes of credentials: the events of the log, the identity, the key
+    // state, the epoch, the X25519 key, the ML-KEM key, the endpoint, the
+    // signer and the context.
+    for (name, recipe) in [
+        ("built", [1, 0, 1, 1, 0, 0, 4, 5, 0]),
+        ("built_by_old_authority", [1, 0, 1, 1, 0, 0, 4, 0, 0]),
+        ("built_under_old_state", [1, 0, 0, 1, 0, 0, 4, 5, 0]),
+        ("built_after_the_end", [2, 0, 2, 1, 0, 0, 4, 5, 0]),
+        ("built_endpoint_is_authority", [1, 0, 1, 1, 0, 0, 1, 5, 0]),
+        ("built_x25519_is_authority", [1, 0, 1, 1, 5, 0, 4, 5, 0]),
+        ("built_x25519_is_endpoint", [1, 0, 1, 1, 8, 0, 4, 5, 0]),
+    ] {
+        add(&format!("v1_credential/{name}.bin"), recipe.to_vec());
+    }
 
     add("v1_fetch/request.bin", with_mode(0, &p("fetch", "request")));
     add("v1_fetch/answer.bin", with_mode(1, &p("fetch", "answer")));

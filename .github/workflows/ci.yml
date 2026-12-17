@@ -98,10 +98,10 @@ jobs:
       - run: cargo +stable test --workspace --locked
 
   # The fuzz targets are a separate cargo project that needs nightly. This
-  # job only checks that they still compile; it does not fuzz. `fuzzing` is
-  # the configuration cargo-fuzz builds with; the session targets need the
-  # fixed handshake keys that exist only under it. The last step shows that
-  # no program of the workspace can be built that way.
+  # job builds them and runs each committed seed once; it does not fuzz.
+  # `fuzzing` is the configuration cargo-fuzz builds with; the session
+  # targets need the fixed handshake keys that exist only under it. The last
+  # step shows that no program of the workspace can be built that way.
   fuzz-build:
     runs-on: ubuntu-latest
     steps:
@@ -109,9 +109,7 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install nightly --profile minimal
-      - run: cargo +nightly check --manifest-path fuzz/Cargo.toml --bins --locked
-        env:
-          RUSTFLAGS: --cfg fuzzing
+      - run: bash tests/fuzz-seeds.sh
       - run: rustup toolchain install
       - run: bash tests/fuzzing-refused.sh
 
@@ -134,6 +132,7 @@ jobs:
       - run: rustup toolchain install
       - run: cargo install --locked cargo-audit@0.22.2
       - run: cargo audit
+      - run: cargo audit --file fuzz/Cargo.lock
 
   # The Windows host tools of the P9-S laboratory (tools/p9s/host), which
   # are not part of Monolith: their synthetic tests and targeted mutants on

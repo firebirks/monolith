@@ -10,7 +10,9 @@
 
 use std::sync::LazyLock;
 
-use monolith_identity::v1::{Identity, KeyEvent, KeyState, verify_log};
+use monolith_identity::v1::{
+    CompositeSecretKey, Identity, KeyEvent, KeyState, RecoveryKit, verify_log,
+};
 use monolith_protocol::v1::{Card, Credential};
 use monolith_session::v1::{LocalCredential, MessageRandomness, TransportSecretKeys};
 
@@ -98,6 +100,89 @@ pub static RESPONDER_HEAD: LazyLock<KeyState> =
 /// The initiator's state after its inception.
 pub static INITIATOR_HEAD: LazyLock<KeyState> =
     LazyLock::new(|| KeyState::incept(&event("initiator", "inception")).unwrap());
+
+/// The responder's states after its inception, its rotation and its
+/// abandonment.
+pub static RESPONDER_STATES: LazyLock<[KeyState; 3]> =
+    LazyLock::new(|| [1, 2, 3].map(|events| verify_log(&responder_log()[..events]).unwrap()));
+
+/// A composite key made of two components of the responder's four keys: its
+/// authority keys before and after the rotation, and the rotation keys of
+/// its two kits. Only four of the sixteen are keys the responder has.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct KeyChoice {
+    mldsa: u8,
+    ed25519: u8,
+}
+
+pub const AUTHORITY0: KeyChoice = KeyChoice::both(0);
+pub const AUTHORITY1: KeyChoice = KeyChoice::both(1);
+pub const KIT0: KeyChoice = KeyChoice::both(2);
+pub const KIT1: KeyChoice = KeyChoice::both(3);
+
+impl KeyChoice {
+    const fn both(of: u8) -> Self {
+        Self {
+            mldsa: of,
+            ed25519: of,
+        }
+    }
+
+    pub const fn new(byte: u8) -> Self {
+        Self {
+            mldsa: byte % 4,
+            ed25519: byte / 4 % 4,
+        }
+    }
+
+    /// No keys for 0, and for what a byte holds past 16.
+    pub const fn optional(byte: u8) -> Option<Self> {
+        match byte {
+            1..=16 => Some(Self::new(byte - 1)),
+            _ => None,
+        }
+    }
+
+    /// The place in [`KEYS`].
+    pub fn index(self) -> usize {
+        usize::from(self.mldsa + 4 * self.ed25519)
+    }
+
+    /// The Ed25519 component alone.
+    pub const fn ed25519(self) -> u8 {
+        self.ed25519
+    }
+
+    pub const fn shares(self, other: Self) -> bool {
+        self.mldsa == other.mldsa || self.ed25519 == other.ed25519
+    }
+}
+
+/// The kept forms of the responder's four keys.
+pub static SEEDS: LazyLock<[[u8; 64]; 4]> = LazyLock::new(|| {
+    let kit = |key| {
+        let kit = RecoveryKit::from_secret(&p("responder", key).try_into().unwrap()).unwrap();
+        *kit.rotation_keys().to_seed()
+    };
+    [
+        p("responder", "authority0_private").try_into().unwrap(),
+        p("responder", "authority1_private").try_into().unwrap(),
+        kit("kit0_secret"),
+        kit("kit1_secret"),
+    ]
+});
+
+/// The keys of every [`KeyChoice`].
+pub static KEYS: LazyLock<Vec<CompositeSecretKey>> = LazyLock::new(|| {
+    (0..16)
+        .map(|byte| {
+            let choice = KeyChoice::new(byte);
+            let mut seed = SEEDS[usize::from(choice.mldsa)];
+            seed[32..].copy_from_slice(&SEEDS[usize::from(choice.ed25519)][32..]);
+            CompositeSecretKey::from_seed(&seed).unwrap()
+        })
+        .collect()
+});
 
 /// A number of 8 bytes and the bytes after it.
 pub fn number(data: &[u8]) -> Option<(u64, &[u8])> {
