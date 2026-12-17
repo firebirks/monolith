@@ -94,6 +94,21 @@ pub struct LogPage {
     events: Vec<KeyEvent>,
 }
 
+/// Equal if the count is the same and the events have the same digests.
+impl PartialEq for LogPage {
+    fn eq(&self, other: &Self) -> bool {
+        self.count == other.count
+            && self.events.len() == other.events.len()
+            && self
+                .events
+                .iter()
+                .zip(&other.events)
+                .all(|(a, b)| a.digest() == b.digest())
+    }
+}
+
+impl Eq for LogPage {}
+
 impl LogPage {
     /// The page of a log for a place. `log` is a whole log from its
     /// inception, so that an event's sequence number is its index.
@@ -140,10 +155,7 @@ impl LogPage {
     /// The only constructor: 1 to 8 events, consecutive, the last below the
     /// count, in the shape of the place.
     fn checked(count: u64, events: Vec<KeyEvent>, place: PagePlace) -> Result<Self, V1Error> {
-        let n = u64::try_from(events.len()).map_err(|_| V1Error::PageEvents)?;
-        let (Some(first), Some(last)) = (events.first(), events.last()) else {
-            return Err(V1Error::PageEvents);
-        };
+        let last = events.last().ok_or(V1Error::PageEvents)?;
         if events.len() > MAX_PAGE_EVENTS {
             return Err(V1Error::PageEvents);
         }
@@ -154,10 +166,12 @@ impl LogPage {
         if !consecutive || last.sequence() >= count {
             return Err(V1Error::PageOrder);
         }
-        if place.shape(count) != Some((first.sequence(), n)) {
-            return Err(V1Error::PageShape);
+        let page = Self { count, events };
+        if page.is_at(place) {
+            Ok(page)
+        } else {
+            Err(V1Error::PageShape)
         }
-        Ok(Self { count, events })
     }
 
     /// The place of the page the initiator sends after this one (section
@@ -196,6 +210,12 @@ impl LogPage {
     /// The events, 1 to 8, consecutive.
     pub fn events(&self) -> &[KeyEvent] {
         &self.events
+    }
+
+    /// Returns true if the page has the shape of `place`.
+    pub fn is_at(&self, place: PagePlace) -> bool {
+        let events = u64::try_from(self.events.len()).ok();
+        events.is_some_and(|n| place.shape(self.count) == Some((self.first_sequence(), n)))
     }
 
     /// The sequence number of the first event.

@@ -29,39 +29,43 @@ pub const ALICE: History = History {
 };
 /// Alice's identity with a second history from the event 1 on.
 pub const ALICE_FORKED: History = History {
-    branch: 51,
+    branch: 2,
     shared: 1,
 };
 /// Another identity.
 pub const MALLORY: History = History {
-    branch: 101,
+    branch: 3,
     shared: 0,
 };
 /// And another.
 pub const BOB: History = History {
-    branch: 151,
+    branch: 4,
     shared: 0,
 };
 
 impl History {
-    /// The seeds of the authority keys of the state at `n` and of the kit it
-    /// commits to.
-    fn seeds(self, n: u8) -> (u8, u8) {
+    /// The seed of the keys of the state at `n`: both halves of the seed of
+    /// a composite key depend on it.
+    fn seed<const LEN: usize>(self, n: u8) -> [u8; LEN] {
         let branch = if n < self.shared {
             ALICE.branch
         } else {
             self.branch
         };
-        (branch + 2 * n, branch + 2 * n + 1)
+        let mut seed = [branch; LEN];
+        for half in seed.chunks_mut(32) {
+            half[0] = n;
+        }
+        seed
     }
 
     fn authority(self, n: u8) -> CompositeSecretKey {
-        CompositeSecretKey::from_seed(&[self.seeds(n).0; 64]).unwrap()
+        CompositeSecretKey::from_seed(&self.seed(n)).unwrap()
     }
 
     /// The kit that rotates from the state at `n`.
     fn kit(self, n: u8) -> RecoveryKit {
-        RecoveryKit::from_secret(&[self.seeds(n).1; 32]).unwrap()
+        RecoveryKit::from_secret(&self.seed(n)).unwrap()
     }
 
     /// The first `count` events.
@@ -71,6 +75,10 @@ impl History {
             if count == 1 {
                 let event = KeyEvent::inception(&self.authority(0), &self.kit(0)).unwrap();
                 return KeyLog::of_inception(event).unwrap();
+            }
+            // From the shortest on, so that no call is more than two deep.
+            for shorter in 1..count - 1 {
+                self.log(shorter);
             }
             let before = self.log(count - 1);
             let event = KeyEvent::rotation(

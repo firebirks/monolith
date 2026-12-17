@@ -8,17 +8,26 @@
 //! decision about every credential of it ([`Credentials::evaluate`]) and
 //! about the standing it gives a session ([`PeerRecord`]).
 //!
-//! This module stands beside the classical card and credential types while
-//! the product moves to Monolith Protocol v1. Nothing here accepts a
-//! classical card, and nothing outside it accepts a value of this module.
-//! The contact store and the exchanges on a stream come with the switch to
-//! Monolith Protocol v1 and are not here.
+//! And it holds the exchanges on a stream after the handshake: frames
+//! ([`frame`]), message bodies ([`body`]) and the state machine of a session
+//! ([`session`]).
+//!
+//! This module stands beside the classical types while the product moves to
+//! Monolith Protocol v1. Nothing here accepts a classical card, and nothing
+//! outside it accepts a value of this module.
+
+pub mod body;
+pub mod frame;
+pub mod limits;
+pub mod session;
 
 mod card;
 mod contact;
 mod credential;
 mod credentials;
+mod message;
 mod page;
+mod state;
 
 #[cfg(test)]
 mod testing;
@@ -42,10 +51,12 @@ pub use credential::{
 pub use credentials::{
     ActiveCredential, CredentialChange, Credentials, Evaluation, Holding, Relation, Source,
 };
+pub use message::MessageType;
 pub use page::{
     LogPage, MAX_EVENTS_PER_CONNECTION, MAX_PAGE_EVENTS, MAX_PAGE_LEN, MAX_UPDATE_EVENTS,
     PAGE_HEADER_LEN, PagePlace,
 };
+pub use state::SessionState;
 
 /// The endpoint type of an Onion Service v3 (section 11.1), the only one
 /// of this version, and its length.
