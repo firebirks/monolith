@@ -10,7 +10,7 @@
 // `fuzzing` gives the session layer handshakes with fixed ephemeral keys,
 // for the fuzz targets. A product must never be built that way.
 #[cfg(fuzzing)]
-compile_error!("monolith must not be built with --cfg fuzzing");
+compile_error!("a program must not be built with --cfg fuzzing");
 
 mod dev;
 mod messenger;

@@ -57,6 +57,14 @@
 // Tests build their own inputs and do arithmetic and indexing on them.
 #![cfg_attr(test, allow(clippy::arithmetic_side_effects))]
 
+// `cargo fuzz` sets `fuzzing`, and code under it takes fixed ephemeral keys
+// and fixed randomness. Every program of the workspace depends on this
+// crate, so none can be built that way by accident: the configuration also
+// needs a feature that only fuzz/Cargo.toml enables. The feature alone adds
+// nothing. `tests/fuzzing-refused.sh` shows it.
+#[cfg(all(fuzzing, not(feature = "fuzz-harness")))]
+compile_error!("only the fuzz project may be built with --cfg fuzzing");
+
 mod error;
 mod handshake;
 mod key;

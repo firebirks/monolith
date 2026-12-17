@@ -1548,15 +1548,18 @@ listed in `mutation/README.md`.
   handshake with fixed ephemeral keys can be built only in the tests of
   that crate and in a build made with `--cfg fuzzing`; no cargo feature
   enables it, so it cannot be switched on through a dependency. The
-  `monolith` binary refuses to compile with that configuration, through a
-  `compile_error!` that no test exercises. `TransportSecretKey::from_bytes`
+  session crate refuses to compile with that configuration unless the
+  manifest of the fuzz project asks for it, and both programs refuse it
+  always, each through a `compile_error!`; `tests/fuzzing-refused.sh` makes
+  the builds and checks that they are refused. `TransportSecretKey::from_bytes`
   refuses 32 zero bytes, which is what a buffer that the source never
   filled holds.
 - Tests: `resolver::tests` (the source fills its buffer, two keys differ,
   a failing source leaves no key), `key::tests` (two generated transport
   keys differ, 32 zero bytes are not a key), `tests::handshake` (two
   handshakes differ in every message, a failing source fails the
-  handshake), T-RNG-1, T-RNG-2.
+  handshake), T-RNG-1, T-RNG-2, `structure.rs`
+  `no_program_can_be_built_with_the_configuration_of_the_fuzz_targets`.
 
 ### S18. Secrets and sensitive values do not appear in ordinary logs
 

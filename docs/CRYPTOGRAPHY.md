@@ -224,9 +224,14 @@ that returns fixed bytes. It is compiled only into the tests of the
 session crate and into builds made with `--cfg fuzzing`. That flag is
 passed by `cargo fuzz` and by the CI job that checks that the fuzz
 targets compile, and by nothing else. It is not a cargo feature, so no
-crate in a dependency tree can switch it on, and `monolith-cli` refuses
-to compile with it, so no build of the application can contain the fixed
-source. No fixed source exists for the hedging randomness of a signature:
+crate in a dependency tree can switch it on. `monolith-session` refuses to
+compile with it unless its feature `fuzz-harness` is enabled too, which
+only the manifest of the fuzz project does; the feature alone adds no
+code. Every program depends on that crate, and `monolith-cli` and
+`monolith-desktop` refuse the flag themselves whatever the features are,
+so no build of the application can contain the fixed source.
+`tests/fuzzing-refused.sh` makes those builds in CI and checks that each
+guard refuses them. No fixed source exists for the hedging randomness of a signature:
 signatures are checked by verifying them, not by reproducing them.
 
 Jitter for reconnect timing and ping intervals uses the operating system

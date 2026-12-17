@@ -100,17 +100,20 @@ jobs:
   # The fuzz targets are a separate cargo project that needs nightly. This
   # job only checks that they still compile; it does not fuzz. `fuzzing` is
   # the configuration cargo-fuzz builds with; the session targets need the
-  # fixed handshake keys that exist only under it.
+  # fixed handshake keys that exist only under it. The last step shows that
+  # no program of the workspace can be built that way.
   fuzz-build:
     runs-on: ubuntu-latest
-    env:
-      RUSTFLAGS: --cfg fuzzing
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
       - run: rustup toolchain install nightly --profile minimal
       - run: cargo +nightly check --manifest-path fuzz/Cargo.toml --bins --locked
+        env:
+          RUSTFLAGS: --cfg fuzzing
+      - run: rustup toolchain install
+      - run: bash tests/fuzzing-refused.sh
 
   deny:
     runs-on: ubuntu-latest

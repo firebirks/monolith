@@ -172,8 +172,9 @@ Not changed, recorded:
   for the wiring of Stage 3.
 - A lower-case card prefix (`monolith1:`) is accepted; section 11.3
   accepts letters in either case and does not single out the prefix.
-- `cfg(fuzzing)` is refused in release builds by a `compile_error!` in
-  the CLI only, as in the baseline; the desktop crate has no such guard.
+- `cfg(fuzzing)` was refused by a `compile_error!` in the CLI only, as in
+  the baseline. Changed in Stage 2.1: the session crate and both programs
+  refuse it, and `tests/fuzzing-refused.sh` checks the refusals.
 - Values of `ml-kem` and `ml-dsa` that are `Copy` leave copies that this
   code cannot erase, and the HKDF state of the recovery kit is not wiped
   by `hkdf`.

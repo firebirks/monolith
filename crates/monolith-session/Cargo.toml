@@ -7,6 +7,12 @@ rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[features]
+# Lets this crate compile with `--cfg fuzzing` (src/lib.rs). It changes
+# nothing in a build without that configuration. Only fuzz/Cargo.toml
+# enables it.
+fuzz-harness = []
+
 [dependencies]
 monolith-identity.workspace = true
 monolith-protocol.workspace = true

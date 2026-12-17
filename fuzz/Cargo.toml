@@ -12,7 +12,7 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 monolith-identity = { path = "../crates/monolith-identity" }
 monolith-protocol = { path = "../crates/monolith-protocol" }
-monolith-session = { path = "../crates/monolith-session" }
+monolith-session = { path = "../crates/monolith-session", features = ["fuzz-harness"] }
 monolith-tor = { path = "../crates/monolith-tor" }
 monolith-storage = { path = "../crates/monolith-storage" }
 monolith-core = { path = "../crates/monolith-core" }
@@ -30,7 +30,8 @@ debug = true
 overflow-checks = true
 
 # cargo-fuzz sets `--cfg fuzzing`. The session crate has code under it that
-# gives the handshake targets fixed ephemeral keys.
+# gives the handshake targets fixed ephemeral keys, and refuses to compile
+# with it unless its feature `fuzz-harness` is enabled, as above.
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
 

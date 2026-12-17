@@ -116,7 +116,8 @@ To write the vectors again (only to check that they reproduce):
   construction.
 - The functions that take chosen ephemeral keys and chosen encapsulation
   randomness exist only under `cfg(test)` and `cfg(fuzzing)`. No Cargo
-  feature enables them.
+  feature enables them, and no program can be built with `--cfg fuzzing`
+  (`tests/fuzzing-refused.sh`).
 - The ML-KEM seed and key types of `ml-kem` are `Copy`. Copies made when
   they are passed by value cannot be erased by this code; the local
   copies are.

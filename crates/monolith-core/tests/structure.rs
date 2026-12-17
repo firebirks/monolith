@@ -16,6 +16,9 @@
 //!   calls, for a MessageAck a link received; the runtime sends a
 //!   MessageAck only for what `LocalIdentity::take_in` returned once it
 //!   was durable.
+//! - S17: no program can be built with the configuration of the fuzz
+//!   targets, and nothing but the fuzz project lifts the guard of the
+//!   session crate (`tests/fuzzing-refused.sh` makes the builds).
 //! - P5-12: `monolith-runtime`, the boundary of a front end, hands out
 //!   plain values and nothing that holds an identity's authority.
 
@@ -439,6 +442,42 @@ fn a_store_key_made_for_tests_is_used_by_no_production_code() {
             assert!(!text.contains("from_bytes_for_testing"), "{name}");
         }
     }
+}
+
+#[test]
+fn no_program_can_be_built_with_the_configuration_of_the_fuzz_targets() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut programs = Vec::new();
+    for entry in fs::read_dir(&crates).unwrap() {
+        let dir = entry.unwrap().path();
+        let name = dir.file_name().unwrap().to_str().unwrap().to_owned();
+        if let Ok(main) = fs::read_to_string(dir.join("src/main.rs")) {
+            assert!(
+                main.contains("\n#[cfg(fuzzing)]\ncompile_error!("),
+                "{name} has no guard"
+            );
+            programs.push(name.clone());
+        }
+        // The feature is defined by the session crate, and no manifest of
+        // the workspace enables it.
+        let manifest = fs::read_to_string(dir.join("Cargo.toml")).unwrap();
+        let defines = usize::from(name == "monolith-session");
+        assert_eq!(manifest.matches("fuzz-harness").count(), defines, "{name}");
+        assert_eq!(
+            manifest.matches("\nfuzz-harness = []\n").count(),
+            defines,
+            "{name}"
+        );
+    }
+    programs.sort();
+    assert_eq!(programs, ["monolith-cli", "monolith-desktop"]);
+    let workspace = fs::read_to_string(crates.join("../Cargo.toml")).unwrap();
+    assert!(!workspace.contains("fuzz-harness"));
+    let session = fs::read_to_string(crates.join("monolith-session/src/lib.rs")).unwrap();
+    assert!(
+        session
+            .contains("\n#[cfg(all(fuzzing, not(feature = \"fuzz-harness\")))]\ncompile_error!(")
+    );
 }
 
 #[test]
