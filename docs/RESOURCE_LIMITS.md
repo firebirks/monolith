@@ -73,8 +73,8 @@ State-dependent ceiling: in `AuthenticatedUnknown` the only legal messages
 one padding block, so in that state the frame length must be exactly 1040.
 There are two exceptions, both LogPage frames (`PROTOCOL.md` sections 4.7,
 4.8 and 5): in `LogExchange` the only frames accepted are the initiator's
-pages, and their length is the padded size of the page, from 6160 bytes
-(one event) to 44048 (eight); and a responder sends the pages of section
+pages, and their length is the padded size of the page, from 8208 bytes
+(one event) to 60432 (eight); and a responder sends the pages of section
 4.8 to an initiator that is behind its own log, which that initiator
 takes in `AuthenticatedUnknown` before any other frame, at the same sizes.
 Before `LogExchange` no frame is accepted at all. A peer gets the full

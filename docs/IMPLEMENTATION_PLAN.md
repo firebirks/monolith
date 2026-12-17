@@ -7,11 +7,15 @@ Monolith Protocol v1 is frozen (ADRs 0018 and 0019,
 the same day. On 2026-12-13 the owner moved the removal of `snow` from
 Stage 2 to Stage 3 (`DESIGN_QUESTIONS.md` section 17.9). Stage 2 ended on
 2026-12-14 and was audited; the owner authorized Stage 2.1, which acts on
-the findings of that audit (`STAGE2_1_HARDENING.md`), the same day. Stage 3
-is not authorized. Each stage starts only on the
+the findings of that audit (`STAGE2_1_HARDENING.md`), the same day. It
+ended on 2026-12-17 at abcb157 with a green CI run; its independent
+verification stayed partial, which the owner accepted. The owner authorized
+Stage 3 on 2026-12-17. The independent review of PQ-2 stays required
+before Monolith is called fit for sensitive communication (section 5).
+Stages 4 to 6 are not authorized. Each stage starts only on the
 owner's brief, as every phase of the product has (release convergence
-rules: finite gates, no open-ended verification). It replaces the
-migration plan written earlier the same day for a "version 2" beside
+rules: finite gates, no open-ended verification). The plan replaces the
+migration plan written on 2026-12-05 for a "version 2" beside
 version 1 (ADR 0016).
 
 ## 1. Principle

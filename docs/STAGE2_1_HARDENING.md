@@ -32,8 +32,9 @@ outside this repository. `AUD-nn` and `TG-n` are its numbers.
   record of a contact. They are listed in section 11 as duties of Stage 3;
   the API hands them over under names that say so, and gives no value that
   looks as if they had been made.
-- Nothing was pushed. The CI jobs this stage adds have not run on the CI
-  machines (section 10).
+- When the report was written nothing was pushed. The branch was pushed
+  afterwards, and the whole workflow passed on abcb157 (run 50060124453, 15
+  jobs of 15; section 10).
 
 ## 2. State of the repository
 
@@ -43,7 +44,8 @@ outside this repository. `AUD-nn` and `TG-n` are its numbers.
 | Start | 79cf344, the end of Stage 2, pushed |
 | Code verified at the end | c18167d |
 | After it | documents only: this report, `REGRESSION.md`, `SECURITY_INVARIANTS.md`, `STAGE2_REVIEW.md`, `TEST_PLAN.md`, `IMPLEMENTATION_PLAN.md` |
-| Pushed, merged, tagged, released | nothing |
+| Pushed | abcb157, after the report was written |
+| Merged, tagged, released | nothing |
 | Classical baseline | tag `baseline-classical` untouched; the classical crates changed only where section 8 says |
 
 Commits, oldest first:
@@ -87,7 +89,12 @@ by its step:
 
 `AuthenticatedInitiator` has private fields and one constructor,
 `authenticate`. The `Transport` and the initiator it belongs to come out of
-one call, so a caller cannot pair one with another.
+one call, as two values. Nothing in the types keeps them together
+afterwards: a caller with two sessions can pair the transport of one with
+the initiator of the other. (An earlier text of this report said it could
+not.) On the initiator's side `read_message_4` returns the `Transport`
+alone. One value that owns both, for both roles, is a duty of Stage 3
+(section 11, item 11).
 
 ### 3.2 The local side and the dialed side
 
@@ -225,7 +232,7 @@ its reason.
 | TG-3 | test gap | RESOLVED, a campaign DEFERRED | fa2b6ae, 7798c79 | nothing |
 | TG-4 | test gap | RESOLVED | 6d46c69 | nothing |
 | TG-5 | test gap | RESOLVED | e17ad66 | nothing |
-| TG-6 | test gap | RESOLVED, not yet run in CI | b098bc9 | nothing |
+| TG-6 | test gap | RESOLVED | b098bc9 | nothing |
 | TG-7 | test gap | DOCUMENTED, new models DEFERRED | d554c7d | nothing |
 
 Where section 10.1 lists a planted fault for a finding, the tests named
@@ -537,8 +544,8 @@ there fail without the fix.
 
 ### TG-6: platforms and profiles
 
-- State: RESOLVED in the workflow and run locally on Windows; the jobs
-  themselves have not run (section 10).
+- State: RESOLVED in the workflow, run locally on Windows and passed in
+  the CI (section 10).
 - Decision: a check of the workspace with Rust 1.87 on Windows, and the
   tests of identity, protocol and session in the release profile. The whole
   workspace in release, or the whole suite with 1.87 on Windows, would cost
@@ -656,12 +663,13 @@ one.
 
 ### 10.2 Not run, with the command
 
-Nothing here is claimed as done.
+Nothing here is claimed as done. The CI, which this list named while nothing
+was pushed, passed afterwards on abcb157 with the new jobs `test-release`,
+`msrv-windows`, the seed replay and the audit of the fuzz lock, and with the
+workspace tests on Linux (run 50060124453, 15 jobs of 15).
 
 | Check | Why not | Command |
 | --- | --- | --- |
-| The CI on this branch, with the new jobs `test-release`, `msrv-windows`, the seed replay and the audit of the fuzz lock | nothing was pushed | push, when the owner decides |
-| The workspace tests on Linux | no local run was made there | the CI job `test`, or the same command on Linux |
 | 10 minutes per fuzz target | no intensive campaign on a shared machine | in `fuzz/`: `cargo +nightly fuzz run <target> corpus/<target> seeds/<target> -- -malloc_limit_mb=64 -timeout=5 -max_total_time=600` for each `v1_*` target |
 | Time, memory and binary size | no performance measurement on a shared machine | `REGRESSION.md` section 3 |
 | New ProVerif or Tamarin models | not authorized for this stage | `research/pq-lab/formal/RESULTS.md`, "Proposals for a later campaign" |
@@ -734,6 +742,39 @@ record. The engine does not make them and does not say that it did.
 10. Write the row per test of the classical suite (`REGRESSION.md` section
     1) and take the measurements of its section 3.
 
+The final review of this stage (2026-12-17) found this list incomplete for
+the scope it states. These belong to it too:
+
+11. One value that owns the transport and the verified credential of the
+    peer it belongs to, for both roles, with no access that could pair them
+    anew (section 3.1; the session of PROTOCOL.md section 7).
+12. Message 3 only after the responder was admitted against the record as it
+    is after message 2, held by the types and not by a comment (section 4.4,
+    check 3; S50, S51).
+13. After `authenticate`: the standing, the budgets and what the credential
+    changes (section 6.2). An `AuthenticatedInitiator` is not an admitted
+    peer.
+14. Before the initiator is authenticated, only a conflict mark or the
+    abandonment of an identity held may change; the pages and the credential
+    are durable before the admission; an abandonment is stored, marked,
+    withdraws the sessions and ends the connection without a check of the
+    credential (sections 4.7, 16.3 and 16.4).
+15. A fetch answer is checked against the identity expected and then against
+    the card before it is stored or dialed. An answer that opens proves
+    neither (sections 11.6, 17.2 and 18.4).
+16. The responder's side of the fetch: the current credential and the one
+    retired last, at most 8 answers on a stream, a request told from a
+    message 1, the length checked before anything is read, the timeout
+    (sections 18.2 to 18.5).
+17. The pages for an initiator behind its log: LogPage alone, at most 64
+    events, then Close; the initiator takes them only while it restores, as
+    the first frames (section 4.8).
+18. A stored `KeyState` is made again from the stored events. A decoder for
+    it would be a decision of its own (section 16.3, S81).
+19. `KitSheet::matches_head` before a rotation with a kit read from its QR
+    code: `KeyEvent::rotation` compares the commitment, not the number and
+    the digest (section 16.4, step 1).
+
 ## 12. Residual risks
 
 - The vectors of the log, the credential, the card, the kit and the fetch
@@ -761,15 +802,14 @@ record. The engine does not make them and does not say that it did.
   it.
 - **Local criteria.** The sixteen acceptance criteria of the stage are met as
   far as a local run can show (the table below).
-- **CI.** Still needed: a run of the whole workflow on the pushed branch.
-  What this stage changed in the workflow has only run as local commands,
-  on Windows.
-- **Independent audit.** The branch is ready to be reviewed from c18167d
-  or its documents-only successors, with the evidence of section 10.3. The
-  result of that audit is not anticipated here.
-- **Stage 3.** Not started and not authorized. Before it starts: the
-  owner's decision, the audit of this stage, and a green CI run. No
-  technical impediment is known; section 11 is the list it has to satisfy.
+- **CI.** The whole workflow passed on the pushed branch at abcb157 (run
+  50060124453, 15 jobs of 15).
+- **Independent audit.** Started and not finished. On 2026-12-17 the owner
+  accepted that it stays partial. The branch can be reviewed from c18167d or
+  its documents-only successors with the evidence of section 10.3.
+- **Stage 3.** Authorized by the owner on 2026-12-17
+  (`IMPLEMENTATION_PLAN.md`). Section 11 is the list it has to satisfy, with
+  the additions of the final review.
 
 | Criterion | Where it is shown |
 | --- | --- |
