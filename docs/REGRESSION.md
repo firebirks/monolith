@@ -237,3 +237,25 @@ cause was found and fixed in bc7ee0e before the run above.
   expected, 84 signatures reproduced from seed, 21 refusals or
   internal-interface cases counted. No disagreement. The vector files are
   those of `research/pq-lab/vectors/`, checked against its `SHA256SUMS`.
+
+## 7. After Stage 2.1
+
+Stage 2.1 (2026-12-14 to 2026-12-17, `STAGE2_1_HARDENING.md`) changed the
+`v1` modules, `snow` and the tests. Sections 1 to 6 above are as measured
+at the end of Stage 2. What differs now:
+
+- Tests listed: 1521. No test outside the `v1` modules was removed or
+  changed, so the classification of section 1 stands; one was added, in
+  `monolith-core` `tests/structure.rs` (S17). The `v1` modules now have
+  55 tests in `monolith-identity`, 52 in `monolith-session` and 21 in
+  `monolith-protocol`, without the documentation examples.
+- The workspace run on c18167d, Windows, two jobs and two test threads:
+  87 test binaries and documentation runs, 1518 passed, 0 failed,
+  3 ignored.
+- `snow` 0.10.0 became 0.10.3: class *unchanged* for the product's
+  behaviour, as far as the classical vectors and tests show, and
+  *improvement* for the advisories, where one exception is gone. No package
+  was added to `Cargo.lock` or taken out of it.
+- Sizes on the wire, structures and traffic: unchanged; the vectors are the
+  same bytes.
+- Time, memory and binary size: still *not yet measured* (section 3).

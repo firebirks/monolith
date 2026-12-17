@@ -6,6 +6,11 @@ part of the specification is implemented, how the evidence can be
 reproduced, and what is known to be open. It makes no claim about the
 security of the result; that is what the review is for.
 
+Stage 2 was audited on 2026-12-14, on commit 79cf344. Stage 2.1 acted on
+the findings, and this document follows the code as it is after that.
+`STAGE2_1_HARDENING.md` says what was done with each finding, how to check
+it, and what is left to Stage 3.
+
 ## 1. Scope
 
 In scope: the code of Monolith Protocol v1 that exists at the end of
@@ -73,6 +78,13 @@ Vectors, each written by code that shares nothing with the product:
 - `crates/monolith-identity/src/v1/rfc10073-e.txt`: the test case of RFC
   10073 for `id-MLDSA65-Ed25519-SHA512`.
 
+- `research/pq-lab/results/vectors/clatter-v1-exchanged.txt`: a second
+  handshake by `clatter`, with the parties in each other's role and three
+  different encapsulation inputs. Not normative.
+- `research/pq-lab/results/vectors/external-identity.txt` and
+  `external-session.txt`: a subset of the Wycheproof and CCTV cases for the
+  primitives, run on the library versions of the product.
+
 The SHA-256 of the two files of `docs/vectors/` is printed in
 `PROTOCOL.md` section 20, and tests check it.
 
@@ -82,7 +94,10 @@ the work was done):
     cargo test --workspace --locked --jobs 2 -- --test-threads=2
     cargo test --locked --jobs 2 -p monolith-identity -p monolith-protocol -p monolith-session v1 -- --test-threads=2
     cargo clippy --workspace --all-targets --locked -- -D warnings
-    cargo +1.87 check --workspace --locked
+    cargo +1.87 check --workspace --all-targets --locked
+    cargo test --release --locked --jobs 2 -p monolith-identity -p monolith-protocol -p monolith-session -- --test-threads=2
+    bash tests/fuzz-seeds.sh
+    bash tests/fuzzing-refused.sh
 
 The fuzz targets `v1_*` of `fuzz/` (see `fuzz/README.md`) cover every new
 decoder, the fetch and both sides of the handshake; their seeds come from
@@ -139,7 +154,8 @@ To write the vectors again (only to check that they reproduce):
   commitment is all zero, an identity abandoned from its first event;
   ADR 0020 amended rule 1 in Stage 2.1 (`docs/REGRESSION.md` section 4).
 - The fuzz targets ran 10 minutes each, the time the owner set for
-  Stage 2; longer campaigns are for later stages.
+  Stage 2. Stage 2.1 changed the `v1_*` targets and ran them for 20 to 30
+  seconds each; longer campaigns are for later stages.
 - No performance measurement of the product exists yet
   (`docs/REGRESSION.md` section 3).
 - Results of the internal review of Stage 2 are in `docs/REGRESSION.md`

@@ -1790,6 +1790,13 @@ tests: Stage 3".
   transport secret keys of the responder, and the initiator's keys are
   proven by message 3 (X25519) and by the first frame after message 4
   (ML-KEM), so the responder admits nothing before both (section 4.9).
+  The types of the engine hold that order: after message 4 the responder
+  has a `ResponderUnconfirmed`, which can neither send nor say who the
+  initiator claims to be; the first frame that opens gives a
+  `ResponderConfirmed`, which cannot send either; and only
+  `ResponderConfirmed::authenticate`, with the head of the initiator's
+  log, gives a `Transport`, together with the `AuthenticatedInitiator` it
+  belongs to.
 - Residual: the composite is unforgeable if either component is, and no
   more (RFC 10073); ML-DSA-65 is category 3 where ML-KEM-1024 is category
   5.
@@ -1807,7 +1814,13 @@ tests: Stage 3".
   ML-KEM broken the secrecy of the initiator's identity and both
   correspondences hold, and with both broken ProVerif finds the expected
   attack. The model leaves out signatures, the log and the fetch. Product
-  tests: Stage 3.
+  tests: `with_x25519_broken_an_impersonator_of_the_initiator_is_never_confirmed`,
+  `confirmed_keys_are_not_an_authenticated_identity` and
+  `only_the_initiator_s_first_frame_of_this_session_confirms` of
+  `monolith-session::v1`, with the `compile_fail` examples of the two
+  responder states; for signatures, `a_malformed_ml_dsa_half_in_a_composite_is_refused`
+  and `an_ed25519_r_of_small_order_or_not_canonical_is_refused` of
+  `monolith-identity::v1`. The paths that Stage 3 builds: Stage 3.
 
 ### S74. No identifier or digest covers signature bytes
 
@@ -1946,7 +1959,11 @@ tests: Stage 3".
   (`ml_kem_1024_matches_wycheproof_and_the_fips_203_input_checks`: the
   ML-KEM-1024 vectors of Wycheproof and the CCTV keys that are not
   reduced), `tests/clatter_vectors.rs`
-  (`the_hybrid_xk_gives_the_bytes_of_clatter`). Product tests: Stage 3.
+  (`the_hybrid_xk_gives_the_bytes_of_clatter`). Product tests:
+  `ml_kem_1024_keys_of_the_cctv_list_fail_the_modulus_check`,
+  `invalid_ephemeral_keys_are_refused` and
+  `invalid_static_keys_in_message_3_are_refused` of
+  `monolith-session::v1`.
 
 ### S79. Before the initiator is authenticated, nothing the responder sends depends on what it holds of the initiator, and every event the initiator sends is verified, held or not
 
@@ -1966,7 +1983,13 @@ tests: Stage 3".
   the connection as on any failure. It never dials the endpoint of message 3 (S8). A
   prober sees the same close after the same work whether the responder
   knows the identity or not. What a fetch answers depends only on the
-  request and the responder's own log (section 18.2).
+  request and the responder's own log (section 18.2). In the engine,
+  message 4 is written by the step that reads message 3, before the caller
+  learns anything about the initiator, and the states up to the
+  authentication have no method that sends. That every page is read and
+  verified whatever the responder holds is for the code of Stage 3: the
+  engine shows the claimed identity once the first frame has opened,
+  because the caller needs it to take the pages.
 - Residual: two exceptions, stated in PROTOCOL.md. First, section 4.8: a
   responder sends the events that follow the initiator's pages, then
   Close, to a peer that proved the transport keys of a credential of the
@@ -1995,7 +2018,10 @@ tests: Stage 3".
   lab (`research/pq-lab/results/bench-hybrid-windows.md`, median of 201
   runs): a page of 8 events costs 2820 microseconds verified from nothing
   and 2776 offered to a contact that holds it. The two exceptions have no
-  lab test. Product tests: Stage 3.
+  lab test. Product tests: the `compile_fail` examples of
+  `ResponderUnconfirmed` and `ResponderConfirmed`, and
+  `an_initiator_behind_its_own_log_gets_pages_and_no_session` for what the
+  engine does of the first exception; the rest Stage 3.
 
 ### S80. The device holds rotation keys only between the making of a kit and its confirmation or refusal, and no backup holds them
 
@@ -2033,7 +2059,9 @@ tests: Stage 3".
   only when it was verified in the chain from the inception, or when its
   digest is the held digest at its sequence number (section 17.2). A page
   that answers a request must be the whole page asked for (section 17.1),
-  so a sender cannot stall a side with pages that add nothing, and a page
+  so a sender cannot stall a side with pages that add nothing:
+  `LogPage::decode` takes the place the page was sent (`PagePlace`) and
+  refuses any other shape, and no page can be decoded without one. A page
   is taken whole, in one durable write, or not at all. The verifier
   needs a state of fixed size, 2088 bytes, and no event is taken without
   it; what a connection bounds is the work, 8 events a page, 64 before
@@ -2053,7 +2081,12 @@ tests: Stage 3".
   `the_pages_hold_the_logs`). Following 64 events in one connection costs
   19641 microseconds, 57 of them verified, median of 201 runs
   (`research/pq-lab/results/bench-hybrid-windows.md`). Product tests:
-  Stage 3.
+  `a_log_with_a_gap_or_an_event_of_another_identity_is_refused` of
+  `monolith-identity::v1`; `a_page_asked_for_holds_every_event_it_can`,
+  `the_pages_of_the_initiator_are_its_last_64_events_once_each` and the
+  other tests of page shapes of `monolith-protocol::v1`;
+  `an_answer_holds_the_page_its_request_asks_for` of
+  `monolith-session::v1`. What a contact takes and stores: Stage 3.
 
 ### S82. Authority keys and rotation keys are kept apart
 
@@ -2088,4 +2121,8 @@ tests: Stage 3".
   apart), `tests/protocol_vectors.rs`
   (`the_events_form_a_valid_log_that_the_kits_rotate_and_abandon`,
   `the_credentials_and_cards_verify_with_their_logs`). Product tests:
-  Stage 3.
+  `keys_that_share_one_component_are_refused`,
+  `a_rotation_that_breaks_a_rule_is_refused` and
+  `an_inception_that_commits_to_nothing_is_refused` of
+  `monolith-identity::v1`; the fuzz target `v1_key_event` signs events
+  that break these rules.
