@@ -596,6 +596,10 @@ fn card_text_is_parsed_as_specified() {
     // Too long, even if only whitespace makes it so.
     let padded = format!("{text}{}", " ".repeat(513 - text.len()));
     assert_eq!(Card::from_text(&padded).err(), Some(V1Error::TooLong));
+    // The letters of the prefix too are accepted in either case.
+    for prefix in ["monolith1:", "Monolith1:", "mONOLITH1 :"] {
+        assert!(Card::from_text(&text.replacen("MONOLITH1:", prefix, 1)).is_ok());
+    }
     // Another prefix, a missing prefix, the classical card's length.
     assert!(Card::from_text(&text.replacen("MONOLITH1:", "MONOLITH2:", 1)).is_err());
     assert!(Card::from_text(&text["MONOLITH1:".len()..]).is_err());
@@ -612,18 +616,41 @@ fn card_text_is_parsed_as_specified() {
         Card::from_text(&format!("{text}\u{e9}")).err(),
         Some(V1Error::Encoding)
     );
-    // Unused trailing bits: 145 bytes take 232 symbols with 0 spare bits,
-    // but 161 bytes take 257.6, so the capability text's last symbol has
-    // 3 unused bits.
+    // Unused trailing bits: 145 bytes are 1160 bits, 232 symbols with none
+    // to spare, but 161 bytes are 1288 bits, and the last of their 258
+    // symbols has 2 unused bits.
     let with = value("responder", "card_capability_text");
     let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-    let mut b = with.as_bytes().to_vec();
-    let last = b.len() - 1;
-    let index = alphabet.iter().position(|c| *c == b[last]).unwrap();
-    b[last] = alphabet[index ^ 1];
-    assert_eq!(
-        Card::from_text(core::str::from_utf8(&b).unwrap()).err(),
-        Some(V1Error::Encoding)
+    let last = with.len() - 1;
+    let index = alphabet
+        .iter()
+        .position(|c| *c == with.as_bytes()[last])
+        .unwrap();
+    for unused in 1..=3 {
+        let mut b = with.as_bytes().to_vec();
+        b[last] = alphabet[index ^ unused];
+        assert_eq!(
+            Card::from_text(core::str::from_utf8(&b).unwrap()).err(),
+            Some(V1Error::Encoding)
+        );
+    }
+}
+
+#[test]
+fn a_capability_of_zeros_is_a_capability() {
+    // The flag says whether a card has a capability, not its value: a card
+    // with 16 zero bytes is not a card without one (section 11.1). No
+    // device makes such a capability, except with probability 2^-128.
+    let credential = Credential::decode(&v("responder", "credential")).unwrap();
+    let zero = InvitationCapability::from_bytes([0; 16]);
+    let card = Card::for_credential(&credential, Some(zero.clone()));
+    let decoded = Card::decode(&card.encode()).unwrap();
+    assert_eq!(decoded.encode().len(), CARD_WITH_CAPABILITY_LEN);
+    assert!(decoded.capability() == Some(&zero));
+    assert!(
+        Card::for_credential(&credential, None)
+            .capability()
+            .is_none()
     );
 }
 

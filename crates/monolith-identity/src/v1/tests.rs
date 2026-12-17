@@ -804,6 +804,35 @@ fn an_event_changed_after_signing_is_refused() {
 /// the group order: the same point equation holds, and the signature must
 /// still be refused (section 10.1, strict verification), so that a
 /// signature has one encoding.
+/// Public keys that FIPS 203 and 204 accept and no key generation gives:
+/// the vector t or t1 is zero. They are valid here too, and weaken only
+/// the party that makes them (`docs/THREAT_MODEL.md`, adversary U).
+#[test]
+fn degenerate_post_quantum_keys_pass_the_checks_of_the_standards() {
+    let credential = v("responder", "credential");
+    let mut mlkem: [u8; MLKEM1024_PUBLIC_KEY_LEN] = credential[104..1672].try_into().unwrap();
+    MlKemPublicKey::from_bytes(&mlkem).unwrap();
+    mlkem[..1536].fill(0);
+    assert!(MlKemPublicKey::from_bytes(&mlkem).is_ok());
+
+    let mut composite = *secret("responder", "authority0_private")
+        .public_key()
+        .as_bytes();
+    composite[32..1952].fill(0);
+    let key = CompositePublicKey::from_bytes(&composite).unwrap();
+    // The other half still has to be right.
+    let signature = secret("responder", "authority0_private")
+        .sign(SignatureContext::KeyEvent, b"message")
+        .unwrap();
+    assert!(
+        key.verify(SignatureContext::KeyEvent, b"message", &signature)
+            .is_err()
+    );
+    let mut no_ed25519 = composite;
+    no_ed25519[1952..].fill(0);
+    assert!(CompositePublicKey::from_bytes(&no_ed25519).is_err());
+}
+
 #[test]
 fn a_non_canonical_ed25519_scalar_in_a_composite_is_refused() {
     const L: [u8; 32] = [

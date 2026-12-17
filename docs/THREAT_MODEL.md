@@ -914,6 +914,22 @@ composite and valid only if both components are.
   of 2026-12-02 and 2026-12-03 leave open whether 256-bit elliptic curves
   are weaker than assumed. They are not evidence that X25519 or Ed25519
   is broken (`POST_QUANTUM_RESEARCH.md` section 1).
+- Keys that are valid and weak. FIPS 203 and FIPS 204 accept public keys
+  that no key generation gives. With an ML-DSA-65 key whose vector t1 is
+  zero, anybody can make the ML-DSA half of a composite signature; what is
+  encapsulated to an ML-KEM-1024 key whose vector t is zero can be read by
+  anybody. Monolith accepts such keys: it makes the checks of the two
+  standards and no others (`PROTOCOL.md` sections 10.3 and 10.4), a list of
+  bad keys would never be complete, and the owner of a key can give up its
+  secret half in simpler ways. The effect stays with the party that made
+  the key: its own identity, or the sessions with it, then rest on the
+  X25519 or Ed25519 half alone, and its peers are not told. Nobody can give
+  such a key to somebody else. A device makes its keys from seeds
+  (S17), the keys of an identity are in its log under composite signatures,
+  the transport keys are in a credential under another, and the ephemeral
+  keys are authenticated by the handshake. A statement about the hybrid
+  security of an identity or a session therefore assumes that both its
+  parties made their keys as specified.
 - Not every property is protected. A quantum adversary that also breaks
   Tor's own curves links circuits and onion addresses (section 11).
   The identity log is signed by both families, so the log holds if either
@@ -1268,6 +1284,29 @@ so a holder of a card one change old learns the new transport keys and
 endpoint; a card older than that gets nothing. What an observer of the
 fetch inside Tor sees is the size of the answers (the number of events in
 the page).
+
+What the seal of an answer gives, and what it does not. The key of an
+answer is made from the identity and the transport commitment, which are
+in the card, and from the request and the salt, which are on the stream
+(`PROTOCOL.md` section 18.2). It follows that
+
+- an answer is confidential towards those who do not hold the card, and
+  towards nobody else;
+- it has no forward secrecy. Whoever records the bytes of a fetch, which
+  takes a position inside the onion circuit or a break of Tor's
+  encryption, opens every recorded answer made under a card once they get
+  that card, however long after. Retiring the transport keys does not
+  change it, and neither does anything either side erases;
+- it authenticates nobody. Any holder of the card can seal an answer. What
+  shows that a log and a credential are the identity's is their signatures
+  and the chain from the inception (S81), checked after the answer opens;
+- a recorded request can be sent again while its credential is accepted for
+  fetching. The answer is a new one, under a new salt, and says no more
+  than a holder of the card can ask for.
+
+This is accepted because an answer holds only what the identity gives to
+every holder of its card. Nothing else may be put in one: what needs
+forward secrecy or an authenticated reader belongs in a session.
 
 What a request costs the card holder's target is in C. The fetch answers
 at most 8 requests a stream, counted with the budget of unknown sessions
