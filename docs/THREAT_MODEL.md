@@ -1512,9 +1512,22 @@ learns nothing of what R holds.
   internal-interface cases). The composite is checked against the test
   vector of RFC 10073 Appendix E for `id-MLDSA65-Ed25519-SHA512`
   (`tests/composite.rs`): one vector, one key pair. The handshake bytes
-  agree with `clatter` 2.3.0 (`tests/clatter_vectors.rs`). Not covered:
-  constant time, fault injection, and the `ctutils` hardening of
-  RUSTSEC-2026-0385.
+  agree with `clatter` 2.3.0 (`tests/clatter_vectors.rs`). The product's
+  tests run a subset of the Wycheproof and CCTV cases on the library
+  versions of its own lock file (`v1/external.rs` in `monolith-identity`
+  and `monolith-session`), and all 2949 cases of those files passed on the
+  same versions on 2026-12-17. Not covered: constant time, fault
+  injection, and the `ctutils` hardening of RUSTSEC-2026-0385.
+- What independence the vectors have. Wycheproof, CCTV and the RFC
+  10073 case are independent in both senses: other people read the
+  standards and wrote the code. They cover primitives. `clatter` and
+  `snow` are independent implementations of Noise, but which pattern,
+  prologue and payloads they ran was this project's choice. The
+  vectors of `PROTOCOL.md` section 20 for events, logs, credentials,
+  cards, kits and the fetch come from the lab: other code than the
+  product's, written by the same people from the same reading of the
+  specification. If that reading is wrong, both agree on the error. Only a
+  reader from outside finds it (section 12.2).
 - One external test vector for the composite pair (RFC 10073 Appendix E).
 - ML-DSA-65 is category 3 where ML-KEM-1024 is category 5 (section 2).
 - Every post-quantum Rust implementation is unaudited (Fact, ADR 0015).

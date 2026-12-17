@@ -56,3 +56,12 @@ other's role. In `docs/vectors/handshake-v1.txt` both sides draw their
 first encapsulation randomness from the same stream; here the three
 encapsulations have three different inputs. The product's engine replays
 both. It is not a vector of the specification.
+
+`vectors/external-identity.txt` and `vectors/external-session.txt`
+(2026-12-17) are cases of Wycheproof and CCTV that `vectors/subset.py`
+chose from the pinned files and converted to one line each. The product's
+tests run them on the library versions of its own lock file, which are
+newer than the lab's (`crates/monolith-identity/src/v1/external.rs`,
+`crates/monolith-session/src/v1/external.rs`). Wycheproof is under the
+Apache License 2.0, whose text is in `vectors/LICENSE-wycheproof`; the
+CCTV list is under CC0 1.0.

@@ -101,6 +101,14 @@ impl TransportSecretKeys {
 
     /// X25519 with a peer's key, which must already be a valid key
     /// (section 10.2). An all-zero result ends the handshake.
+    ///
+    /// No input gives that result. The type of the key excludes the points
+    /// of small order, so the order of the point, on the curve or on its
+    /// twist, has the large prime factor of one of the two groups: about
+    /// 2^252 or 2^253. A clamped scalar is a multiple of 8 below 2^255, and
+    /// the least multiple of 8 and of either prime is above 2^255. So the
+    /// scalar never takes the point to zero, and the check is one that the
+    /// specification asks for and no test can reach.
     pub(crate) fn dh(
         &self,
         their: &TransportPublicKey,

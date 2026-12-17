@@ -26,6 +26,8 @@ mod reader;
 mod transport;
 
 #[cfg(test)]
+mod external;
+#[cfg(test)]
 mod tests;
 
 use sha2::{Digest, Sha256};

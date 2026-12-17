@@ -22,6 +22,8 @@ mod keys;
 mod symmetric;
 
 #[cfg(test)]
+mod external;
+#[cfg(test)]
 mod seeds;
 #[cfg(test)]
 mod snow_vectors;

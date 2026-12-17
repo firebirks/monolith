@@ -68,7 +68,8 @@ replaced by an oracle that gives out secrets.
   Protocol v1.
 - `vectors/`: `fetch.sh` downloads Wycheproof and CCTV vectors at pinned
   commits and the text of RFC 10073, and checks their SHA-256;
-  `tests/vectors.rs` and `tests/composite.rs` run them.
+  `tests/vectors.rs` and `tests/composite.rs` run them. `subset.py` takes
+  from them the cases that the product's tests run.
 - `xcheck/`: a project of its own that writes the `clatter` vectors of
   `results/vectors/` (it cannot share a dependency graph with `ml-kem` 0.3).
 - `xsnow/`: a project of its own that writes `results/vectors/snow-xk.txt`,
@@ -84,6 +85,7 @@ replaced by an oracle that gives out secrets.
 ## Running
 
     sh vectors/fetch.sh
+    python vectors/subset.py
     cargo test --release
     cargo run --release --bin matrix > results/matrix-hybrid.txt
     cargo run --release --bin bench > results/bench-windows.md
