@@ -252,3 +252,33 @@ fn a_restored_identity_learns_its_head_from_a_contact_and_rotates_with_the_last_
         assert_eq!(backup.identity.kit(), KitStanding::Waiting);
     });
 }
+
+#[test]
+fn a_contact_learns_an_abandonment_from_a_fetch() {
+    // Section 16.4: the terminal event reaches a contact on a session, on a
+    // dial, and from a fetch. An abandoned identity answers no handshake;
+    // its contact, whose dial was not answered, fetches the log again and
+    // ends the record.
+    run(async {
+        let network = MockNetwork::new();
+        let alice = node_signing(&network, 1, 1, 1).await;
+        let mut bob = node(&network, 2).await;
+        befriend(&alice, &mut bob).await;
+        alice.identity.abandon(&first_kit(1)).await.unwrap();
+        let mut alice = alice;
+        let (at_bob, at_alice) = connect(&bob, &mut alice).await;
+        assert!(at_bob.is_err());
+        assert!(at_alice.is_err());
+        let held = bob.identity.contact(&alice.id()).unwrap().held.unwrap();
+        assert_eq!(held.ended(), None);
+        let (at_bob, _) = connect(&bob, &mut alice).await;
+        assert!(
+            matches!(at_bob, Err(LinkError::Ended(Ended::Abandoned))),
+            "{:?}",
+            at_bob.err()
+        );
+        let held = bob.identity.contact(&alice.id()).unwrap().held.unwrap();
+        assert_eq!(held.ended(), Some(Ended::Abandoned));
+        assert_eq!(held.log(), Some(&alice.identity.log()));
+    });
+}

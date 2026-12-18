@@ -644,18 +644,15 @@ where
             Ok(established) => return Ok(established),
             Err(error) => {
                 failure = error;
-                let answered = answered.load(Ordering::Acquire);
-                if !answered
-                    && error
-                        == LinkError::Session(SessionError::Protocol(
-                            monolith_protocol::ProtocolError::IdentityMismatch,
-                        ))
-                {
-                    identity.contacts.mark_refetch(credential);
-                }
-                if !tries_next(answered, error) {
+                if !tries_next(answered.load(Ordering::Acquire), error) {
                     break;
                 }
+                // Check 2 failed: no message 2 proved the keys dialed, in
+                // time or at all. The keys may have changed, or the
+                // identity been abandoned, and its responder closes after
+                // message 1: the next dial fetches first (sections 4.4 and
+                // 16.4).
+                identity.contacts.mark_refetch(credential);
             }
         }
     }
@@ -780,7 +777,9 @@ async fn keep_progress(
 /// Whether the next credential of a dial plan is dialed after one failed
 /// with `error`: only when that one did not answer, that is, message 2
 /// did not authenticate its responder (`answered` is false) and the
-/// handshake ended on the stream, its deadline or message 2.
+/// handshake ended on the stream, its deadline or message 2. That is a
+/// failed check 2 of section 4.4, after which the active credential is
+/// fetched again.
 fn tries_next(answered: bool, error: LinkError) -> bool {
     !answered
         && matches!(

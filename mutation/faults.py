@@ -2532,6 +2532,10 @@ STAGE3 = [
            "use ed25519_dalek::{Signer, SigningKey as Ed25519SigningKey, Verifier, VerifyingKey as Ed25519VerifyingKey};"),
           (".verify_strict(&m, &ed25519_dalek::Signature::from_bytes(ed_sig))",
            ".verify(&m, &ed25519_dalek::Signature::from_bytes(ed_sig))")),
+    # The dial and the answer (`link.rs`).
+    fault("V24", CORE + "link.rs", "a dial that no message 2 answered does not fetch again (4.4, 16.4)",
+          ("                identity.contacts.mark_refetch(credential);\n            }\n",
+           "            }\n")),
 ]
 
 
