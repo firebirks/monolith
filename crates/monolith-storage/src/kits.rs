@@ -8,7 +8,10 @@
 //! holds, so the secret is kept here, in a file of its own beside it. A
 //! rotation writes this file before the vault that holds its event, so the
 //! event is never durable without its kit; a kit whose head never became
-//! durable matches no head, and is dropped when the file is next read. A
+//! durable matches no head, and is dropped when the file is next read. Until
+//! then an identity has two kits here: the kit of its head, if it still
+//! waits, and the kit of the rotation. Rotations are made one at a time, so
+//! the file holds at most one kit more than there are identities. A
 //! confirmed or declined kit is removed by writing the file again, and the
 //! file is removed once it holds none.
 //!
@@ -26,7 +29,7 @@
 //! 36      4     payload length, tag included
 //! 40      n     payload
 //!
-//! payload       u8 count, kit*, zero padding to 1024 bytes
+//! payload       u8 count (at most 9), kit*, zero padding to 1024 bytes
 //! kit           identity id [16], kit secret [32]
 //! ```
 
@@ -63,8 +66,16 @@ const KIT_LEN: usize = RECORD_ID_LEN + KIT_SECRET_LEN;
 /// The length of every kit file.
 pub const FILE_LEN: usize = HEADER_LEN + PLAINTEXT_LEN + TAG_LEN;
 
-// The count and a kit for every identity.
-const _: () = assert!(MAX_LOCAL_IDENTITIES * KIT_LEN < PLAINTEXT_LEN);
+/// The most kits a file holds: one for every identity and the kit of the
+/// one rotation being made.
+const MAX_KITS: usize = MAX_LOCAL_IDENTITIES + 1;
+
+/// The most kits a file holds for one identity: the kit of its head and the
+/// kit of its rotation.
+const MAX_KITS_PER_IDENTITY: usize = 2;
+
+// The count and every kit.
+const _: () = assert!(MAX_KITS * KIT_LEN < PLAINTEXT_LEN);
 
 /// The key of a kit file. Erased when dropped; prints nothing.
 pub struct KitFileKey(Zeroizing<[u8; KEY_LEN]>);
@@ -155,7 +166,7 @@ pub fn write<D: VaultDir>(
 }
 
 fn encode(key: &KitFileKey, kits: &[PendingKit]) -> Result<Vec<u8>, StorageError> {
-    if kits.len() > MAX_LOCAL_IDENTITIES {
+    if kits.len() > MAX_KITS {
         return Err(StorageError::TooLarge);
     }
     let mut payload = Zeroizing::new(Vec::with_capacity(PLAINTEXT_LEN + TAG_LEN));
@@ -208,7 +219,7 @@ fn decode(key: &KitFileKey, file: &[u8]) -> Result<Vec<PendingKit>, StorageError
     open_with(&key.0, &nonce, header, &mut payload)?;
     let (count, rest) = payload.split_first().ok_or(StorageError::BadFormat)?;
     let count = usize::from(*count);
-    if count > MAX_LOCAL_IDENTITIES {
+    if count > MAX_KITS {
         return Err(StorageError::BadFormat);
     }
     let (kits, padding) = rest.split_at(count * KIT_LEN);
@@ -219,7 +230,7 @@ fn decode(key: &KitFileKey, file: &[u8]) -> Result<Vec<PendingKit>, StorageError
     for kit in kits.chunks_exact(KIT_LEN) {
         let (id, secret) = kit.split_at(RECORD_ID_LEN);
         let identity = IdentityId::from_bytes(id.try_into().map_err(|_| StorageError::BadFormat)?)?;
-        if read.iter().any(|held| held.identity == identity) {
+        if read.iter().filter(|held| held.identity == identity).count() >= MAX_KITS_PER_IDENTITY {
             return Err(StorageError::BadFormat);
         }
         let secret: [u8; KIT_SECRET_LEN] =
@@ -267,6 +278,27 @@ mod tests {
         write(&dir, &key(), &[]).unwrap();
         assert_eq!(dir.read(KITS, u64::MAX).unwrap(), None);
         assert!(read(&dir, &key()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_identity_has_the_kit_of_its_head_and_the_kit_of_its_rotation_and_no_more() {
+        // A rotation from a kit that still waits writes both: the vault
+        // that names the new head comes after this file.
+        let dir = MemoryDir::new();
+        let both = [kit(1, 0x11), kit(2, 0x22), kit(1, 0x33)];
+        write(&dir, &key(), &both).unwrap();
+        assert_eq!(secrets(&read(&dir, &key()).unwrap()), secrets(&both));
+        // One kit for every identity and one more.
+        let mut full: Vec<PendingKit> = (1..=8).map(|id| kit(id, id)).collect();
+        full.push(kit(1, 0x44));
+        write(&dir, &key(), &full).unwrap();
+        assert_eq!(read(&dir, &key()).unwrap().len(), MAX_KITS);
+        full.push(kit(2, 0x55));
+        assert_eq!(write(&dir, &key(), &full), Err(StorageError::TooLarge));
+        // A third kit of one identity is not a file this code writes.
+        let three = [kit(1, 0x11), kit(1, 0x22), kit(1, 0x33)];
+        let file = encode(&key(), &three).unwrap();
+        assert_eq!(decode(&key(), &file).err(), Some(StorageError::BadFormat));
     }
 
     #[test]

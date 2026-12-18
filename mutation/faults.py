@@ -2539,6 +2539,9 @@ STAGE3 = [
     fault("V25", CORE + "link.rs", "what the pages proved is not durable when the handshake ends on them",
           ("            keep_recorded(identity, depends).await?;\n            return Err(error);\n",
            "            return Err(error);\n")),
+    # The kit file (`monolith-storage` `kits.rs`).
+    fault("V26", ST + "kits.rs", "a kit file with the kit of a rotation beside the waiting one is refused",
+          ("count() >= MAX_KITS_PER_IDENTITY {", "count() >= 1 {")),
 ]
 
 

@@ -16,9 +16,9 @@ mod common;
 use core::time::Duration;
 use std::sync::Arc;
 
-use common::{State, befriend, confirm_both, run, state, step};
+use common::{IdentityState, State, befriend, confirm_both, run, state, step};
 use monolith_core::contacts::{ContactView, ImportOutcome, StoreError};
-use monolith_core::identity::{ChangeState, Installation, LocalIdentity};
+use monolith_core::identity::{ChangeState, Installation, LocalIdentity, ReadKit};
 use monolith_identity::OnionServiceKey;
 use monolith_identity::v1::Identity;
 use monolith_protocol::contact::RequestMode;
@@ -565,6 +565,112 @@ fn an_announced_successor_is_atomic() {
             }
         }
     });
+}
+
+/// The sheet of the kit the first identity of `installation` shows.
+fn shown_kit(identity: &LocalIdentity) -> Option<ReadKit> {
+    identity.kit_sheet().map(ReadKit::Sheet)
+}
+
+/// A change of the local identity's own log, stopped at every step of its
+/// writes under every crash outcome (S31). A new process finds the log
+/// before it and nothing else changed, or the log with the one event the
+/// change signed; a kit it shows is the kit of the head it finds. `check`
+/// looks at what the event brings with it: the identity, then its state
+/// before and as found.
+fn an_own_event_is_atomic<O, C>(operation: O, check: C)
+where
+    O: Fn(Arc<LocalIdentity>) -> std::pin::Pin<Box<dyn core::future::Future<Output = bool>>>,
+    C: Fn(&LocalIdentity, &IdentityState, &IdentityState),
+{
+    run_exhaustive(async {
+        let base = MemoryDir::new();
+        let _ = rich(&base).await;
+        let before = state(&open(&base));
+        let probe = base.restart(CrashOutcome::ALL[0]);
+        let installation = open(&probe);
+        let start = probe.steps();
+        assert!(operation(first(&installation)).await);
+        let total = probe.steps() - start;
+        drop(installation);
+        assert!(total >= 6, "{total}");
+        let digests = |log: &monolith_identity::v1::KeyLog| {
+            log.events()
+                .iter()
+                .map(|event| event.digest())
+                .collect::<Vec<_>>()
+        };
+        for step in 1..=total {
+            for outcome in CrashOutcome::ALL {
+                let dir = base.restart(CrashOutcome::ALL[0]);
+                let installation = open(&dir);
+                dir.crash_at(dir.steps() + step);
+                let succeeded = operation(first(&installation)).await;
+                drop(installation);
+                let reopened = open(&dir.restart(outcome));
+                let found = state(&reopened);
+                let identity = first(&reopened);
+                let (was, now) = (&before.identities[0], &found.identities[0]);
+                if let Some(sheet) = identity.kit_sheet() {
+                    assert!(
+                        sheet.matches_head(now.log.head()),
+                        "step {step} {outcome:?}"
+                    );
+                }
+                if now.log == was.log {
+                    assert!(!succeeded, "step {step} {outcome:?}");
+                    assert_eq!(found, before, "step {step} {outcome:?}");
+                    continue;
+                }
+                // One event more, signed at the head that was held, and
+                // what came with it in the same write.
+                let (was_digests, now_digests) = (digests(&was.log), digests(&now.log));
+                assert_eq!(now_digests.len(), was_digests.len() + 1);
+                assert!(now_digests.starts_with(&was_digests));
+                check(&identity, was, now);
+                // The rest is as it was. The cards of the invitations name
+                // the head, and follow it.
+                let labels = |state: &IdentityState| {
+                    state
+                        .invitations
+                        .iter()
+                        .map(|(label, _)| label.clone())
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(labels(now), labels(was));
+                let mut rest = now.clone();
+                rest.log = was.log.clone();
+                rest.card = was.card.clone();
+                rest.kit = was.kit;
+                rest.invitations = was.invitations.clone();
+                assert_eq!(rest, *was, "step {step} {outcome:?}");
+            }
+        }
+    });
+}
+
+#[test]
+fn rotating_with_the_kit_is_atomic() {
+    // Section 16.4, step 2: the event, the authority keys, the credential
+    // and the new kit are durable together, the kit first (S80).
+    an_own_event_is_atomic(
+        |identity| {
+            Box::pin(async move {
+                let Some(kit) = shown_kit(&identity) else {
+                    return false;
+                };
+                identity.rotate(&kit).await.is_ok()
+            })
+        },
+        |identity, _, now| {
+            // The credential is issued again under the new head, and the
+            // kit of that head waits for the user.
+            assert_eq!(now.card.key_state(), now.log.head().head());
+            assert!(!identity.is_abandoned());
+            let sheet = identity.kit_sheet().expect("the kit of the new head");
+            assert!(sheet.matches_head(identity.log().head()));
+        },
+    );
 }
 
 #[test]
