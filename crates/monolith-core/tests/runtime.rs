@@ -2419,6 +2419,40 @@ fn a_contact_above_a_rate_is_slowed_and_no_other_contact_is() {
 }
 
 #[test]
+fn two_sessions_at_once_bring_each_message_to_its_own_conversation() {
+    // A holds a session with B and one with C at the same time; their
+    // messages come in turn. Each is stored in the conversation of the
+    // peer whose session brought it, and only there.
+    run_paused(async {
+        let network = MockNetwork::new();
+        let (mut a, b, c, mut b_link, mut c_link) = two_by_hand(&network).await;
+        let b_at_a = a.identity.contact_id(b.identity.identity()).unwrap();
+        let c_at_a = a.identity.contact_id(c.identity.identity()).unwrap();
+        let said = |byte: u8, text: &str| Message::ChatMessage {
+            id: MessageId::from_bytes([byte; 16]),
+            text: ChatText::new(text).unwrap(),
+        };
+        for round in 0..3_u8 {
+            b_link.send(&said(10 + round, "from b")).await.unwrap();
+            c_link.send(&said(20 + round, "from c")).await.unwrap();
+        }
+        let texts = |contact: &ContactId| -> Vec<String> {
+            a.runtime()
+                .messages(&a.id(), contact, None, 1000)
+                .unwrap()
+                .into_iter()
+                .map(|message| message.text)
+                .filter(|text| text != "before")
+                .collect()
+        };
+        until(|| texts(&b_at_a).len() == 3 && texts(&c_at_a).len() == 3).await;
+        assert_eq!(texts(&b_at_a), vec!["from b"; 3]);
+        assert_eq!(texts(&c_at_a), vec!["from c"; 3]);
+        a.stop().await;
+    });
+}
+
+#[test]
 fn the_rate_of_a_contact_holds_across_its_sessions() {
     run_paused(async {
         let network = MockNetwork::new();

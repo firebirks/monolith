@@ -476,6 +476,27 @@ mod tests {
     }
 
     #[test]
+    fn a_device_on_another_branch_gets_no_answer_behind_the_log() {
+        // The contact holds one history of twelve events; the device shows
+        // the inception the two share and names the first event of the
+        // other history, which the contact does not hold.
+        let mut held = contact(ALICE, 12);
+        let (log, findings) = read(view(&mut held), &ALICE_FORKED.log(1));
+        assert!(findings.is_empty());
+        assert!(matches!(
+            log.verdict(&state(&ALICE_FORKED.log(2), 1)),
+            Verdict::Refused
+        ));
+        // Shown, that event is a second history, and no answer either.
+        let (log, findings) = read(view(&mut held), &ALICE_FORKED.log(2));
+        assert!(matches!(findings.as_slice(), [Finding::Conflict(_)]));
+        assert!(matches!(
+            log.verdict(&state(&ALICE_FORKED.log(2), 1)),
+            Verdict::Refused
+        ));
+    }
+
+    #[test]
     fn at_most_64_missing_events_are_sent() {
         let mut held = contact(ALICE, 70);
         let (log, _) = read(view(&mut held), &ALICE.log(1));
