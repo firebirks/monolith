@@ -15,6 +15,20 @@ repository); the duties 1 to 19 are those of `STAGE2_1_HARDENING.md`
 section 11; the ten groups of integration tests are those of section 12.5
 of the independent audit of Stage 2.
 
+Since this report was written (2026-12-18, at 9520cef): the owner
+authorized the push of the 33 commits of Stage 3, which went to
+`origin/implementation/protocol-v1` without force (abcb157..9520cef). The
+remote CI ran on 9520cef as run 50349556066: 15 of 15 jobs passed at the
+second attempt. The first attempt failed in one job only, shard 2 of 3 of
+`p9s-windows-toolkit`, on its test M03, the intermittent failure of the
+Phase 9 toolkit seen before in runs 46039151505 and 46077103912; Stage 3
+changes no file of `tools/` or `.github/`, and the second attempt ran that
+job alone, green. No commit was needed. The same day the owner authorized
+Stage 4, the front ends. The rest of this report is as written before the
+push: where it says that the remote CI has not run, read this paragraph.
+The independent verification of Stage 2.1 stayed partial, and the
+independent review of PQ-2 has still not been done.
+
 ## 1. Summary
 
 - The product speaks Monolith Protocol v1 and nothing else. The

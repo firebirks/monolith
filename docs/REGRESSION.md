@@ -391,4 +391,8 @@ in documentation comments (0e3d63e) and tests.
 - `cargo deny check`: passes. `cargo audit`: nothing reported, on
   `Cargo.lock` and on `fuzz/Cargo.lock`.
 
-The remote CI has not run on any commit of Stage 3.
+The remote CI had not run on any commit of Stage 3 when this was
+written. It ran on 9520cef, after the owner authorized the push, as run
+50349556066: 15 of 15 jobs passed at the second attempt, the first having
+failed only on the intermittent test M03 of the Phase 9 toolkit
+(`STAGE3_INTEGRATION.md`, the paragraph after the introduction).

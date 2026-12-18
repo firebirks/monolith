@@ -1,25 +1,27 @@
 # Monolith Protocol v1: implementation plan (hybrid design)
 
-Status: Stage 0 closed on 2026-12-05 (`DESIGN_QUESTIONS.md` section
-17.4, ADR 0017). Stage 1 accepted on 2026-12-07: the specification of
-Monolith Protocol v1 is frozen (ADRs 0018 and 0019,
-`DESIGN_QUESTIONS.md` section 17.8), and the owner authorized Stage 2
-the same day. On 2026-12-13 the owner moved the removal of `snow` from
-Stage 2 to Stage 3 (`DESIGN_QUESTIONS.md` section 17.9). Stage 2 ended on
-2026-12-14 and was audited; the owner authorized Stage 2.1, which acts on
-the findings of that audit (`STAGE2_1_HARDENING.md`), the same day. It
-ended on 2026-12-17 at abcb157 with a green CI run; its independent
-verification stayed partial, which the owner accepted. The owner authorized
-Stage 3 on 2026-12-17. It ended locally on 2026-12-18: the product speaks
-Protocol v1 alone, and the classical session and `snow` are gone
-(`STAGE3_INTEGRATION.md`). The remote CI has not run on it, and nothing of
-it has been pushed. The independent review of PQ-2 stays required
-before Monolith is called fit for sensitive communication (section 5).
-Stages 4 to 6 are not authorized. Each stage starts only on the
-owner's brief, as every phase of the product has (release convergence
-rules: finite gates, no open-ended verification). The plan replaces the
-migration plan written on 2026-12-05 for a "version 2" beside
-version 1 (ADR 0016).
+Status: Stage 0 closed on 2026-12-05 (`DESIGN_QUESTIONS.md` section 17.4,
+ADR 0017). Stage 1 accepted on 2026-12-07: the specification of Monolith
+Protocol v1 is frozen (ADRs 0018 and 0019, `DESIGN_QUESTIONS.md` section
+17.8), and the owner authorized Stage 2 the same day. On 2026-12-13 the
+owner moved the removal of `snow` from Stage 2 to Stage 3
+(`DESIGN_QUESTIONS.md` section 17.9). Stage 2 ended on 2026-12-14 and was
+audited; the owner authorized Stage 2.1, which acts on the findings of
+that audit (`STAGE2_1_HARDENING.md`), the same day. It ended on 2026-12-17
+at abcb157 with a green CI run; its independent verification stayed
+partial, which the owner accepted. The owner authorized Stage 3 on
+2026-12-17. It ended locally on 2026-12-18: the product speaks Protocol v1
+alone, and the classical session and `snow` are gone
+(`STAGE3_INTEGRATION.md`). The owner authorized its push the same day: the
+remote CI (run 50349556066) passed on 9520cef, at the second attempt, the
+first having failed only on the intermittent test M03 of the Phase 9
+toolkit. The owner authorized Stage 4 on 2026-12-18. The independent
+review of PQ-2 stays required before Monolith is called fit for sensitive
+communication (section 5). Stages 5 and 6 are not authorized. Each stage
+starts only on the owner's brief, as every phase of the product has
+(release convergence rules: finite gates, no open-ended verification). The
+plan replaces the migration plan written on 2026-12-05 for a "version 2"
+beside version 1 (ADR 0016).
 
 ## 1. Principle
 
