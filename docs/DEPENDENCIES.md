@@ -115,7 +115,7 @@ the core or of the `monolith` binary.
 
 | Crate | Version | Licence | MSRV | Used for | Features |
 | --- | --- | --- | --- | --- | --- |
-| `ed25519-dalek` | 3.0.0, pinned exactly | BSD-3-Clause | 1.85 | the Ed25519 half of the composite signature of Protocol v1; key validation of Onion Service keys | `fast`, `zeroize`; no default features |
+| `ed25519-dalek` | 3.0.0, pinned exactly | BSD-3-Clause | 1.85 | the Ed25519 half of the composite signature of Protocol v1; key validation of Onion Service keys; since Stage 3, in `monolith-tor`, the keys of the Onion Services that the in-memory backend publishes, which Tor makes in every other case | `fast`, `zeroize`; no default features |
 | `sha2` | 0.11.0 | MIT OR Apache-2.0 | 1.85 | the labelled hashes of Protocol v1 (identity, key states, commitments, card check bytes); the hash of the hybrid handshake, of its HKDF and of HMAC; the hash of HKDF for the vault payload key | `zeroize`; no default features |
 | `subtle` | 2.6.1 | BSD-3-Clause | not declared | constant-time comparison of invitation capabilities | no default features |
 | `x25519-dalek` | 3.0.0, pinned exactly | BSD-3-Clause | 1.85 | X25519, the classical half of the hybrid handshake | `static_secrets`, `zeroize`; no default features |
@@ -825,8 +825,8 @@ Run on the dependency set above; the date is in each row.
 
 | Check | Result |
 | --- | --- |
-| `cargo audit` | no vulnerability applies; RUSTSEC-2026-0194, RUSTSEC-2026-0195, RUSTSEC-2026-0192, RUSTSEC-2026-0370, RUSTSEC-2026-0371 and RUSTSEC-2026-0372 are ignored with their reasons (section 3, "Exceptions in deny.toml"); 445 crates in `Cargo.lock` (2026-10-14, Phase 6; the last three since 2026-10-19; again on 2026-11-11 with `rustix` 1.1.6, nothing reported) |
-| `cargo deny check` (advisories, bans, licences, sources) | passes with the repository policy, no warning (2026-10-14; again on 2026-10-19 with the three exceptions of that day; again on 2026-11-11 with `rustix` 1.1.6, which 1.1.5 failed) |
+| `cargo audit` | no vulnerability applies; RUSTSEC-2026-0194, RUSTSEC-2026-0195, RUSTSEC-2026-0192, RUSTSEC-2026-0370, RUSTSEC-2026-0371 and RUSTSEC-2026-0372 are ignored with their reasons (section 3, "Exceptions in deny.toml"); 445 crates in `Cargo.lock` (2026-10-14, Phase 6; the last three since 2026-10-19; again on 2026-11-11 with `rustix` 1.1.6, nothing reported); at the end of Stage 3 of Protocol v1, 454 crates in `Cargo.lock` and 90 in `fuzz/Cargo.lock`, nothing reported (2026-12-18, cargo-audit 0.22.1) |
+| `cargo deny check` (advisories, bans, licences, sources) | passes with the repository policy, no warning (2026-10-14; again on 2026-10-19 with the three exceptions of that day; again on 2026-11-11 with `rustix` 1.1.6, which 1.1.5 failed; again at the end of Stage 3, without `snow`, 2026-12-18) |
 | `cargo tree -d` | in the core, one pair: `rand_core` 0.9.5 and 0.10.1; in the desktop, the second versions of its window stack; see below (2026-10-14) |
 | Build and tests with Rust 1.85.1 | pass; after the Phase 6 changes to `Cargo.lock` the workspace was built with 1.85.1 on Windows (2026-10-14); after P9-B0 built and tested with 1.85.1 on Linux (2026-11-11) |
 | Highest declared MSRV in the tree | 1.87 (`ctutils`, `ml-kem`, `ml-dsa`, `module-lattice`; `snow` until Stage 3), then 1.85 (the dalek crates, the other RustCrypto crates, `zeroize`, `proptest`; for the desktop `egui`, `eframe`, `zbus`, `zbus_xml`, `webbrowser`, `image`, `unicode-segmentation` and others) (2026-12-17) |
