@@ -144,7 +144,7 @@ contact store in `monolith-core` (`tests/lifecycle.rs`, `tests/link.rs`,
 `tests/runtime.rs`, `tests/identities.rs`); the crash sweeps of a
 rotation, an abandonment and the logs a dial or a fetch takes
 (`tests/store.rs`); the v1 records and the kit file in
-`monolith-storage`; and 26 mutation faults on the new rules (V1 to V26,
+`monolith-storage`; and 28 mutation faults on the new rules (V1 to V28,
 `mutation/faults.py`). `STAGE3_INTEGRATION.md` maps the reviews' groups
 of tests to them.
 

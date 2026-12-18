@@ -2545,6 +2545,13 @@ STAGE3 = [
     # The kit file (`monolith-storage` `kits.rs`).
     fault("V26", ST + "kits.rs", "a kit file with the kit of a rotation beside the waiting one is refused",
           ("count() >= MAX_KITS_PER_IDENTITY {", "count() >= 1 {")),
+    # Added with the tests of P14 that V5 showed were missing.
+    fault("V27", CORE + "contacts.rs", "a contact keeps one event past the quota of its log (P14)",
+          ("log.count() <= MAX_STORED_EVENTS_PER_CONTACT);",
+           "log.count() <= MAX_STORED_EVENTS_PER_CONTACT + 1);")),
+    fault("V28", CORE + "contacts.rs", "a credential that did not fit still opens a session as initiator",
+          ("                        Kept::Marked | Kept::Refused => {\n                            admitted.map(|_| OutboundAdmission::Ended(Ended::NotKept))\n                        }\n",
+           "                        Kept::Marked | Kept::Refused => admitted,\n")),
 ]
 
 

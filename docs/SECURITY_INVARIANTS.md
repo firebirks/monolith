@@ -32,7 +32,7 @@ adapted, replaced or removed (`REGRESSION.md` section 8). A mutation fault
 of the baseline that no longer applies is retired in
 `mutation/faults.py`, with its reason. The "Product tests" lines name the
 tests of Protocol v1 in the product, with the faults of the list `STAGE3`
-(V1 to V26, `mutation/README.md`). A test of the lab model in
+(V1 to V28, `mutation/README.md`). A test of the lab model in
 `research/pq-lab` that an entry names is evidence of the design, not of
 the product.
 
@@ -387,9 +387,13 @@ Test area names refer to `docs/TEST_PLAN.md`.
   `monolith-protocol::v1::contact`
   (`a_log_that_was_not_kept_closes_the_record_until_it_is_held`);
   `monolith-core` `dialplan::tests::a_record_that_opens_no_session_plans_nothing`,
+  `identity::tests` (`a_contact_whose_log_finds_no_room_opens_no_session_and_stays`,
+  `a_dial_whose_newer_credential_finds_no_room_opens_no_session`,
+  `a_fetched_log_that_finds_no_room_is_not_kept_and_nothing_is_dialed`),
+  `contacts::tests::a_log_past_the_quota_of_a_contact_is_not_kept_and_the_log_held_stays_whole`,
   `tests/lifecycle.rs`
   (`a_second_history_marks_the_contact_in_conflict_for_good_and_ends_its_sessions`);
-  mutation fault V5.
+  mutation faults V5, V27 and V28.
 
 ### S47. A local party belongs to one local identity
 

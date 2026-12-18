@@ -3701,12 +3701,15 @@ mod tests {
     use std::sync::LazyLock;
 
     use monolith_identity::v1::{COMPOSITE_SECRET_KEY_LEN, KIT_SECRET_LEN};
+    use monolith_protocol::v1::{CredentialChange, Ended};
     use monolith_session::v1::{
-        FETCH_LENGTH_LEN, FetchOutcome, HandshakeInitiator, InboundStream, OutboundFetch, Received,
-        StreamStart,
+        Authentication, Confirmation, FETCH_LENGTH_LEN, FetchOutcome, HandshakeInitiator,
+        InboundStream, OutboundFetch, Received, StreamStart,
     };
+    use monolith_storage::v1::MAX_PEER_PAYLOAD_LEN;
 
     use super::*;
+    use crate::contacts::FetchResult;
 
     /// A step placed at a point of an operation (`LocalIdentity::hooks`).
     type Hook = Box<dyn FnOnce() + Send>;
@@ -3843,6 +3846,12 @@ mod tests {
     /// card, as a dial does first, over no stream: a requested contact that
     /// holds them.
     fn fetch(identity: &LocalIdentity, peer: &LocalParty) {
+        assert!(matches!(fetched(identity, peer), FetchResult::Fetched(..)));
+    }
+
+    /// `identity` fetches the log and the credential of `peer` with its
+    /// card, over no stream, and the store judges what the fetch verified.
+    fn fetched(identity: &LocalIdentity, peer: &LocalParty) -> FetchResult {
         let now = std::time::Instant::now();
         let fetch = OutboundFetch::start(&peer.card(), None, now).unwrap();
         let StreamStart::Answer(answer) = InboundStream::new(peer, now)
@@ -3859,7 +3868,68 @@ mod tests {
         let FetchOutcome::Fetched(fetched) = fetch.read_answer(rest, now).unwrap() else {
             panic!("the answer was not the whole log");
         };
-        identity.contacts.fetched(&fetched).unwrap();
+        identity.contacts.fetched(&fetched).unwrap().0
+    }
+
+    /// `alice`, which holds the log and the credential of `bob_party`,
+    /// dials it with `alice_party` over no stream, and `bob` reads the
+    /// pages of her log: the initiator authenticated, before its admission.
+    fn inbound(
+        alice: &LocalIdentity,
+        alice_party: &LocalParty,
+        bob: &LocalIdentity,
+        bob_party: &LocalParty,
+    ) -> InboundPeer {
+        let now = std::time::Instant::now();
+        let (initiator, message_1) =
+            HandshakeInitiator::start(alice_party, bob_party.credential(), now).unwrap();
+        let StreamStart::Handshake(responder) = InboundStream::new(bob_party, now)
+            .read_start(message_1.first_chunk().unwrap(), now)
+            .unwrap()
+        else {
+            panic!("message 1 was taken for a request");
+        };
+        let (waiting, message_2) = responder
+            .read_message_1(message_1.last_chunk().unwrap(), now)
+            .unwrap();
+        let outbound = initiator.read_message_2(&message_2, now).unwrap();
+        let (
+            OutboundAdmission::Granted {
+                handshake,
+                message_3,
+                ..
+            },
+            _,
+        ) = alice.admit_outbound(outbound, &Withdrawal::new()).unwrap()
+        else {
+            panic!("the dial was refused");
+        };
+        let (mut unconfirmed, message_4) =
+            waiting.read_message_3(message_3.as_bytes(), now).unwrap();
+        let mut sent = handshake.read_message_4(&message_4, now).unwrap();
+        let mut pages = Vec::new();
+        while let Some(frame) = sent.next_frame().unwrap() {
+            pages.extend_from_slice(&frame);
+        }
+        let mut used = 0;
+        let claimed = loop {
+            let (taken, confirmation) = unconfirmed.receive(&pages[used..], now).unwrap();
+            used = used.checked_add(taken).unwrap();
+            match confirmation {
+                Confirmation::Confirmed(claimed) => break claimed,
+                Confirmation::Waiting(next) => unconfirmed = next,
+            }
+        };
+        let view = bob.contacts.record_view(claimed.identity());
+        let mut log = claimed.follow(view).unwrap();
+        while !log.is_complete() {
+            let (taken, _) = log.receive(&pages[used..], now).unwrap();
+            used = used.checked_add(taken).unwrap();
+        }
+        let Authentication::Peer(inbound) = log.authenticate().unwrap() else {
+            panic!("the initiator is behind its log");
+        };
+        inbound
     }
 
     /// `identity` dials `peer` with `local` and is admitted, over no
@@ -4373,6 +4443,142 @@ mod tests {
             Some(StoreError::NotFound)
         );
         assert!(identity.invitations().is_empty());
+    }
+
+    #[test]
+    fn a_contact_whose_log_finds_no_room_opens_no_session_and_stays() {
+        // P14 (`docs/RESOURCE_LIMITS.md` section 14.4). Bob holds Alice's
+        // card, and the room peers may use is gone: the log her pages show
+        // is verified and not kept, and she gets no session. The record
+        // stays, holds no part of the log, and is not dialed. Once there is
+        // room, her next connection is taken as any other.
+        let bobs = Installation::ephemeral();
+        let bob = run(bobs.restore_identity(keys(2), None)).unwrap();
+        let alices = Installation::ephemeral();
+        let alice = run(alices.restore_identity(keys(1), None)).unwrap();
+        let (alice_party, bob_party) = (party(1), party(2));
+        run(alice.import(&stranger(2))).unwrap();
+        fetch(&alice, &bob_party);
+        run(bob.import(&stranger(1))).unwrap();
+        let identity = *alice_party.credential().identity();
+        assert!(bobs.shared.quota.change(0, MAX_PEER_PAYLOAD_LEN, By::User));
+
+        let peer = inbound(&alice, &alice_party, &bob, &bob_party);
+        let (admission, _) = bob.admit_inbound(peer, &Withdrawal::new()).unwrap();
+        assert!(matches!(admission, InboundAdmission::Ended(Ended::NotKept)));
+        assert!(bob.contact_id(&identity).is_some());
+        assert!(bob.contacts.held_log(&identity).is_none());
+        assert_eq!(
+            bob.contacts.plan(&identity).unwrap().ended,
+            Some(Ended::NotKept)
+        );
+
+        assert!(bobs.shared.quota.change(MAX_PEER_PAYLOAD_LEN, 0, By::User));
+        let peer = inbound(&alice, &alice_party, &bob, &bob_party);
+        let (admission, _) = bob.admit_inbound(peer, &Withdrawal::new()).unwrap();
+        assert!(matches!(admission, InboundAdmission::Admitted { .. }));
+        assert_eq!(
+            bob.contacts.held_log(&identity).unwrap().head().head(),
+            log(1).head().head()
+        );
+        assert_eq!(bob.contacts.plan(&identity).unwrap().ended, None);
+    }
+
+    #[test]
+    fn a_dial_whose_newer_credential_finds_no_room_opens_no_session() {
+        // The same for the initiator: Bob dials Alice with a newer
+        // credential of other transport keys than the one he holds, and the
+        // room peers may use is gone. The credential is dropped whole, the
+        // dial opens no session, and the record dials what it held. Once
+        // there is room, the credential is taken as any other.
+        let installation = Installation::ephemeral();
+        let bob = run(installation.restore_identity(keys(2), None)).unwrap();
+        run(bob.import(&stranger(1))).unwrap();
+        fetch(&bob, &party(1));
+        let alice = LocalParty::new(
+            TransportSecretKeys::from_seed(&transport(3)).unwrap(),
+            credential(1, 3, 2),
+            log(1),
+        )
+        .unwrap();
+        let bob_party = party(2);
+        let dial = || {
+            let now = std::time::Instant::now();
+            let (initiator, message_1) =
+                HandshakeInitiator::start(&bob_party, alice.credential(), now).unwrap();
+            let StreamStart::Handshake(responder) = InboundStream::new(&alice, now)
+                .read_start(message_1.first_chunk().unwrap(), now)
+                .unwrap()
+            else {
+                panic!("message 1 was taken for a request");
+            };
+            let (_, message_2) = responder
+                .read_message_1(message_1.last_chunk().unwrap(), now)
+                .unwrap();
+            let outbound = initiator.read_message_2(&message_2, now).unwrap();
+            let (admission, _) = bob.admit_outbound(outbound, &Withdrawal::new()).unwrap();
+            admission
+        };
+        assert!(
+            installation
+                .shared
+                .quota
+                .change(0, MAX_PEER_PAYLOAD_LEN, By::User)
+        );
+
+        assert!(matches!(dial(), OutboundAdmission::Ended(Ended::NotKept)));
+        assert_eq!(
+            bob.contacts
+                .plan(alice.credential().identity())
+                .unwrap()
+                .dial,
+            vec![credential(1, 1, 1)]
+        );
+
+        assert!(
+            installation
+                .shared
+                .quota
+                .change(MAX_PEER_PAYLOAD_LEN, 0, By::User)
+        );
+        // Other keys wait as a pending successor, for the user.
+        let OutboundAdmission::Refused(admission) = dial() else {
+            panic!("the credential was not taken");
+        };
+        assert_eq!(admission.change, Some(CredentialChange::Pending));
+    }
+
+    #[test]
+    fn a_fetched_log_that_finds_no_room_is_not_kept_and_nothing_is_dialed() {
+        // The same for a fetch: the record keeps the mark, no part of the
+        // log, and plans nothing, until a log that fits reaches the head.
+        let installation = Installation::ephemeral();
+        let bob = run(installation.restore_identity(keys(2), None)).unwrap();
+        let alice_party = party(1);
+        run(bob.import(&stranger(1))).unwrap();
+        let identity = *alice_party.credential().identity();
+        assert!(
+            installation
+                .shared
+                .quota
+                .change(0, MAX_PEER_PAYLOAD_LEN, By::User)
+        );
+
+        assert!(matches!(fetched(&bob, &alice_party), FetchResult::NotKept));
+        assert!(bob.contact_id(&identity).is_some());
+        assert!(bob.contacts.held_log(&identity).is_none());
+        let plan = bob.contacts.plan(&identity).unwrap();
+        assert_eq!(plan.ended, Some(Ended::NotKept));
+        assert!(plan.is_empty());
+
+        assert!(
+            installation
+                .shared
+                .quota
+                .change(MAX_PEER_PAYLOAD_LEN, 0, By::User)
+        );
+        fetch(&bob, &alice_party);
+        assert_eq!(bob.contacts.plan(&identity).unwrap().ended, None);
     }
 
     #[test]

@@ -1922,6 +1922,71 @@ mod tests {
             .clone()
     }
 
+    /// The logs of the identity of `seed` of `count` events and of one
+    /// event more: the inception of [`signed`], then rotations, each to
+    /// authority keys of its own. Slow without optimization.
+    fn rotated(seed: u8, count: u64) -> (KeyLog, KeyLog) {
+        let authority = |n: u64| {
+            let mut secret = [seed; COMPOSITE_SECRET_KEY_LEN];
+            for half in secret.chunks_mut(32) {
+                half[..8].copy_from_slice(&n.to_be_bytes());
+            }
+            CompositeSecretKey::from_seed(&secret).unwrap()
+        };
+        let kit = |n: u64| {
+            let mut secret = [seed ^ 0x33; KIT_SECRET_LEN];
+            secret[..8].copy_from_slice(&n.to_be_bytes());
+            RecoveryKit::from_secret(&secret).unwrap()
+        };
+        let (mut log, _) = signed(seed);
+        let mut before = log.clone();
+        let mut used = RecoveryKit::from_secret(&[seed; KIT_SECRET_LEN]).unwrap();
+        for n in 1..=count {
+            let next = kit(n);
+            let event =
+                KeyEvent::rotation(log.head(), &used, authority(n).public_key(), &next).unwrap();
+            before = log;
+            log = before.followed_by(event).unwrap();
+            used = next;
+        }
+        (before, log)
+    }
+
+    #[test]
+    fn a_log_past_the_quota_of_a_contact_is_not_kept_and_the_log_held_stays_whole() {
+        // P14 (`docs/RESOURCE_LIMITS.md` section 14.4): the vault keeps 256
+        // events of a contact's log, a local quota of storage, whatever
+        // room is left. A verified log of 256 events is taken; one event
+        // more is not kept: the log held stays whole, the record keeps the
+        // head of the longer log as not kept, and the contact opens no
+        // session and is not dialed.
+        let store = store();
+        let (log, credential) = signed(9);
+        let identity = *credential.identity();
+        store.accept_request(&credential, &log).unwrap();
+        let (quota, longer) = rotated(9, MAX_STORED_EVENTS_PER_CONTACT);
+        let take = |log: &KeyLog| {
+            store.with_entry(&identity, false, |entry| {
+                let Record::Contact(contact) = &mut entry.unwrap().record else {
+                    panic!("not a contact");
+                };
+                let (taken, kept) = store.peer_change(contact, |held| held.take_log(log));
+                taken.unwrap();
+                kept
+            })
+        };
+
+        assert!(matches!(take(&quota), Kept::Yes));
+        assert_eq!(store.held_log(&identity).unwrap(), quota);
+        assert_eq!(store.plan(&identity).unwrap().ended, None);
+
+        assert!(matches!(take(&longer), Kept::Marked));
+        assert_eq!(store.held_log(&identity).unwrap(), quota);
+        let plan = store.plan(&identity).unwrap();
+        assert_eq!(plan.ended, Some(Ended::NotKept));
+        assert!(plan.is_empty());
+    }
+
     #[test]
     fn no_operation_runs_between_the_reads_of_a_snapshot() {
         // A snapshot is one cut through the store because it holds the
