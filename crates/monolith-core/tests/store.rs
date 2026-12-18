@@ -25,7 +25,7 @@ use monolith_identity::v1::{Identity, RecoveryKit};
 use monolith_protocol::contact::RequestMode;
 use monolith_protocol::text::DisplayName;
 use monolith_protocol::v1::{Card, Ended, RecordKind, VerifiedCredential};
-use monolith_storage::dir::{CrashOutcome, MemoryDir};
+use monolith_storage::dir::{CrashOutcome, MemoryDir, VAULT, VaultDir};
 use monolith_storage::vault::{KdfParams, Passphrase};
 use monolith_tor::MockNetwork;
 
@@ -677,6 +677,30 @@ fn rotating_with_the_kit_is_atomic() {
             assert!(sheet.matches_head(identity.log().head()));
         },
     );
+}
+
+#[test]
+fn a_copy_of_the_vault_holds_no_rotation_keys() {
+    // S80: a backup is a copy of the vault file. The kit that waits for the
+    // user is in a file of its own, so the identity restored from the copy
+    // has no kit and rotates only with the one the user kept.
+    run(async {
+        let base = MemoryDir::new();
+        let (_installation, local) = rich(&base).await;
+        let kit = shown_kit(&local).expect("a kit waits for the user");
+        let backup = MemoryDir::new();
+        backup
+            .write_new(VAULT, &base.content(VAULT).unwrap())
+            .unwrap();
+        assert_eq!(backup.names(), [VAULT]);
+        let restored = open(&backup);
+        let identity = first(&restored);
+        assert_eq!(identity.identity(), local.identity());
+        assert_eq!(identity.log().head().head(), local.log().head().head());
+        assert!(identity.kit_sheet().is_none());
+        identity.rotate(&kit).await.unwrap();
+        assert_eq!(identity.log().head().sequence(), 1);
+    });
 }
 
 #[test]
