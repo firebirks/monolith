@@ -91,6 +91,9 @@ unicode-normalization = { version = "=0.1.25", default-features = false }
 
 # Development only.
 proptest = { version = "1.11", default-features = false, features = ["std"] }
+# A QR decoder written apart from the encoder, for the tests that read back
+# the codes Monolith draws and prints (docs/STAGE4_FRONTENDS.md, QR codes).
+rqrr = { version = "=0.11.0", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

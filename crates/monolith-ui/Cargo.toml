@@ -19,6 +19,7 @@ fixtures = []
 
 [dev-dependencies]
 monolith-ui-snapshot = { path = "../monolith-ui-snapshot" }
+rqrr.workspace = true
 
 [[example]]
 name = "screens"
