@@ -2674,6 +2674,39 @@ fn a_rotation_is_sent_on_the_session_that_runs() {
 }
 
 #[test]
+fn an_abandoned_identity_closes_its_sessions_whatever_the_contact_does() {
+    // Section 16.4, propagating an abandonment, step 2: the terminal event
+    // goes out and the identity closes the session itself. B drives its
+    // end by hand and takes nothing of what arrives.
+    run_paused(async {
+        let network = MockNetwork::new();
+        let (mut a, mut b, at_a, _) = running_session(&network).await;
+        until(|| a.runtime().sessions(&a.id(), &at_a).unwrap() == 0).await;
+        b.stop().await;
+        let mut link = hand_link(&network, &a, &b).await;
+        until(|| a.runtime().sessions(&a.id(), &at_a).unwrap() == 1).await;
+        let sheet = a.identity.kit_sheet().unwrap();
+        a.identity.abandon(&ReadKit::Sheet(sheet)).await.unwrap();
+        // A closes at once, not when an idle session would have lingered
+        // long enough (`SESSION_LINGER`).
+        let abandoned = tokio::time::Instant::now();
+        let mut updates = 0;
+        while let Ok(arrived) = link.receive().await {
+            if let Message::EndpointUpdate(update) = &arrived.received().message {
+                // The last event commits to nothing: the terminal one.
+                let last = update.page().events().last().unwrap();
+                assert_eq!(last.next_commitment(), &[0; 32]);
+                updates += 1;
+            }
+        }
+        assert_eq!(updates, 1);
+        assert!(abandoned.elapsed() < SESSION_LINGER / 2);
+        until(|| a.runtime().sessions(&a.id(), &at_a).unwrap() == 0).await;
+        a.stop().await;
+    });
+}
+
+#[test]
 fn an_abandonment_is_sent_on_the_session_that_runs_and_ends_it() {
     // Section 16.4, propagating an abandonment, step 2.
     run_paused(async {
