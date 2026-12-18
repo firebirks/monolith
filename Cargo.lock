@@ -2110,6 +2110,7 @@ dependencies = [
  "egui",
  "monolith-ui-snapshot",
  "qrcodegen",
+ "zeroize",
 ]
 
 [[package]]

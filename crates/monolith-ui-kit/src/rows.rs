@@ -176,6 +176,12 @@ pub enum RowStatus {
     Ended,
     /// A message waits for the network.
     Queued,
+    /// Two versions of the history of the contact's identity were seen:
+    /// nothing can be sent to it.
+    Conflict,
+    /// The contact's identity ended, or its history cannot be followed:
+    /// nothing can be sent to it.
+    Closed,
 }
 
 impl RowStatus {
@@ -186,6 +192,8 @@ impl RowStatus {
             }
             Self::Ended => icons::CIRCLE_DASHED,
             Self::Queued => icons::CLOCK,
+            Self::Conflict => icons::TRIANGLE_ALERT,
+            Self::Closed => icons::BAN,
         }
     }
 
@@ -197,6 +205,8 @@ impl RowStatus {
             Self::RequestNotSent => "request not sent yet",
             Self::Ended => "no longer a contact",
             Self::Queued => "messages queued",
+            Self::Conflict => "two versions of their identity",
+            Self::Closed => "nothing can be sent",
         }
     }
 

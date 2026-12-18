@@ -1,16 +1,18 @@
 //! QR codes, generated locally.
 //!
 //! The data of a QR code may be an invitation card, which carries a
-//! capability and is secret. Nothing here keeps it: the caller owns the
-//! [`QrMatrix`] in its own state and drops it when the dialog closes, and
-//! the widget reads the matrix it is given and stores nothing in egui's
-//! memory.
+//! capability, or a recovery sheet: both are secret. Nothing here keeps
+//! them: the caller owns the [`QrMatrix`] in its own state and drops it
+//! when the dialog closes, which wipes its modules, and the widget reads
+//! the matrix it is given and stores nothing in egui's memory. The encoder
+//! makes copies of its own while it works, which it does not wipe.
 
 use egui::{
     Color32, CornerRadius, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, Widget,
     WidgetType,
 };
 use qrcodegen::{QrCode as Encoder, QrCodeEcc};
+use zeroize::Zeroize;
 
 use crate::interact;
 use crate::theme;
@@ -53,11 +55,18 @@ impl std::error::Error for QrError {}
 /// The modules of a QR code: a square of `size` by `size`, true for dark.
 ///
 /// It holds the data in another form, so it is as secret as the data. Its
-/// `Debug` shows only the size.
+/// `Debug` shows only the size, and its modules are wiped when it is
+/// dropped.
 #[derive(Clone, PartialEq, Eq)]
 pub struct QrMatrix {
     size: usize,
     modules: Vec<bool>,
+}
+
+impl Drop for QrMatrix {
+    fn drop(&mut self) {
+        self.modules.zeroize();
+    }
 }
 
 impl core::fmt::Debug for QrMatrix {
@@ -67,13 +76,29 @@ impl core::fmt::Debug for QrMatrix {
 }
 
 impl QrMatrix {
-    /// Encodes `data` at medium error correction.
+    /// Encodes `data` at medium error correction, in the mode its
+    /// characters allow.
     pub fn encode(data: &str) -> Result<Self, QrError> {
         if data.len() > MAX_BYTES {
             return Err(QrError::TooLong);
         }
         let code =
             Encoder::encode_text(data, QrCodeEcc::Medium).map_err(|_| QrError::DoesNotFit)?;
+        Self::from_code(&code)
+    }
+
+    /// Encodes `data` in byte mode at medium error correction: the QR form
+    /// of a recovery sheet (`docs/PROTOCOL.md` section 19.1).
+    pub fn encode_bytes(data: &[u8]) -> Result<Self, QrError> {
+        if data.len() > MAX_BYTES {
+            return Err(QrError::TooLong);
+        }
+        let code =
+            Encoder::encode_binary(data, QrCodeEcc::Medium).map_err(|_| QrError::DoesNotFit)?;
+        Self::from_code(&code)
+    }
+
+    fn from_code(code: &Encoder) -> Result<Self, QrError> {
         let size = usize::try_from(code.size()).map_err(|_| QrError::DoesNotFit)?;
         let side = i32::try_from(size).map_err(|_| QrError::DoesNotFit)?;
         let mut modules = Vec::with_capacity(size.saturating_mul(size));
@@ -83,6 +108,11 @@ impl QrMatrix {
             }
         }
         Ok(Self { size, modules })
+    }
+
+    /// The version of the code: 1 to 40, from its size.
+    pub fn version(&self) -> usize {
+        self.size.saturating_sub(17) / 4
     }
 
     /// Modules per side, without the quiet zone.
