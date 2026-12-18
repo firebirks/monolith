@@ -119,6 +119,12 @@ pub const END_COPIES: &str = "What your contacts already received stays with the
 pub const END_DELETE: &str = "To remove it from this device only, delete it instead: your \
                               contacts are not told.";
 
+/// What deleting an identity does, after its name.
+pub const DELETE_IDENTITY: &str = ", its contacts and its messages are deleted from this device, \
+                                   and its address stops working. Your contacts are not told; \
+                                   what they send to it will never arrive. Deleted data may stay \
+                                   on the disk until it is overwritten. This cannot be undone.";
+
 /// Told apart from removing a contact.
 pub const END_REMOVE: &str = "To stop talking to one person, remove that contact.";
 

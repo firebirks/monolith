@@ -326,9 +326,7 @@ pub(crate) fn show(ctx: &Context, app: &mut App) {
                 &Danger {
                     salt: ("delete-identity", identity),
                     title: "Delete identity?",
-                    message: name.and(
-                        ", its contacts and its messages are deleted from this device, and its address stops working. Your contacts are not told; what they send to it will never arrive. Deleted data may stay on the disk until it is overwritten. This cannot be undone."
-                    ),
+                    message: name.and(monolith_ui_model::words::DELETE_IDENTITY),
                     action: "Delete identity",
                     checkbox: false,
                 },

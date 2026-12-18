@@ -98,9 +98,10 @@ pub(crate) enum Order {
     Sheet(usize),
     Move(usize),
     End(usize),
+    Delete(usize),
     Recover { identity: usize, wait: u64 },
     Contacts(usize),
-    AddContact(usize, String),
+    AddContact(usize),
     ShowContact(usize, usize),
     Verify(usize, usize, bool),
     Remove(usize, usize),
@@ -122,11 +123,12 @@ Identities, named by their number in identity list:
   identity sheet <n>             Check its recovery sheet, or decline it
   identity move <n>              Move it to new keys with its newest sheet
   identity end <n>               End it for good with its newest sheet
+  identity delete <n>            Delete it from this device only
   identity recover <n> [--wait <seconds>]
                                  Finish the recovery of a restored identity
 Contacts of identity n, named by their number in contact list:
   contact list <n>               The contacts and their states
-  contact add <n> <card>         Add a contact from their card
+  contact add <n>                Add a contact from their card, pasted when asked
   contact show <n> <c>           Fingerprints, state, and the two versions of
                                  a contact in conflict
   contact verify <n> <c>         Mark as verified after comparing fingerprints
@@ -156,6 +158,7 @@ pub(crate) fn parse(words: &[&str]) -> Option<Order> {
         ["identity", "sheet", n] => Order::Sheet(number(n)?),
         ["identity", "move", n] => Order::Move(number(n)?),
         ["identity", "end", n] => Order::End(number(n)?),
+        ["identity", "delete", n] => Order::Delete(number(n)?),
         ["identity", "recover", n] => Order::Recover {
             identity: number(n)?,
             wait: RECOVER_WAIT,
@@ -168,7 +171,7 @@ pub(crate) fn parse(words: &[&str]) -> Option<Order> {
                 .filter(|wait| *wait <= RECOVER_WAIT_MAX)?,
         },
         ["contact", "list", n] => Order::Contacts(number(n)?),
-        ["contact", "add", n, card] => Order::AddContact(number(n)?, (*card).to_owned()),
+        ["contact", "add", n] => Order::AddContact(number(n)?),
         ["contact", "show", n, c] => Order::ShowContact(number(n)?, number(c)?),
         ["contact", "verify", n, c] => Order::Verify(number(n)?, number(c)?, true),
         ["contact", "unverify", n, c] => Order::Verify(number(n)?, number(c)?, false),
@@ -335,9 +338,18 @@ async fn act<B: TorBackend + 'static>(
         }
         Order::Move(n) => cli.move_keys(console, n).await,
         Order::End(n) => cli.end(console, n).await,
+        Order::Delete(n) => cli.delete_identity(console, n).await,
         Order::Recover { identity, wait } => cli.recover(console, identity, wait).await,
         Order::Contacts(n) => cli.contacts(console, n),
-        Order::AddContact(n, card) => cli.add_contact(console, n, &card).await,
+        Order::AddContact(n) => {
+            // Pasted, never an argument: the card of an invitation carries
+            // its capability, which stays out of the shell's history.
+            let Some(card) = console.ask("Paste their card, then press Enter: ") else {
+                return Err(Said);
+            };
+            let card = Zeroizing::new(card);
+            cli.add_contact(console, n, card.trim()).await
+        }
         Order::ShowContact(n, c) => cli.show_contact(console, n, c),
         Order::Verify(n, c, verified) => cli.verify(console, n, c, verified).await,
         Order::Remove(n, c) => cli.remove(console, n, c, false).await,
@@ -931,7 +943,7 @@ impl<B: TorBackend + 'static> Cli<'_, B> {
             self.next(
                 console,
                 "No contact yet. Add one from their card with:",
-                &format!("contact add {n} <card>"),
+                &format!("contact add {n}"),
             );
         }
         for (contact, c) in contacts.iter().zip(1_usize..) {
@@ -1037,6 +1049,37 @@ impl<B: TorBackend + 'static> Cli<'_, B> {
         } else {
             "Marked as not verified."
         });
+        Ok(())
+    }
+
+    /// Deletes identity `n` from this device, told apart from ending it.
+    async fn delete_identity(&self, console: &mut dyn Console, n: usize) -> Done {
+        let identity = self.identity(console, n)?;
+        console.say(&format!(
+            "{}{}",
+            identity_name(&identity),
+            words::DELETE_IDENTITY
+        ));
+        if identity.standing == IdentityStanding::Active && identity.recovery != Recovery::Declined
+        {
+            self.next(
+                console,
+                "To tell your contacts that it is over, end it instead:",
+                &format!("identity end {n}"),
+            );
+        }
+        if console
+            .ask("Type delete to go on, or anything else to stop: ")
+            .as_deref()
+            != Some("delete")
+        {
+            return Ok(());
+        }
+        self.messenger
+            .delete_identity(&identity.identity)
+            .await
+            .map_err(|error| fail(console, command_error(error)))?;
+        console.say("Deleted from this device.");
         Ok(())
     }
 
@@ -1608,6 +1651,29 @@ mod tests {
     }
 
     #[test]
+    fn deleting_an_identity_is_typed_and_offers_to_end_it_instead() {
+        let network = MockNetwork::new();
+        let dir = scratch("delete");
+        let _ = profile_with_checked_sheet(&network, &dir);
+        // Anything but "delete" keeps it.
+        let mut script = Script::new(&["yes"], &[PASSPHRASE]);
+        run_on(&network, &dir, &["identity", "delete", "1"], &mut script).unwrap();
+        assert!(
+            script.says(&format!("Personal{}", words::DELETE_IDENTITY)),
+            "{}",
+            script.all()
+        );
+        assert!(script.says("To tell your contacts that it is over, end it instead:"));
+        assert!(!script.says("Deleted from this device."));
+        let mut script = Script::new(&["delete"], &[PASSPHRASE]);
+        run_on(&network, &dir, &["identity", "delete", "1"], &mut script).unwrap();
+        assert!(script.says("Deleted from this device."), "{}", script.all());
+        let mut script = Script::new(&[], &[PASSPHRASE]);
+        assert!(run_on(&network, &dir, &["identity", "show", "1"], &mut script).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_backup_restores_a_profile_whose_identities_wait_for_their_recovery() {
         let network = MockNetwork::new();
         let dir = scratch("backup");
@@ -1701,14 +1767,10 @@ mod tests {
         .clone();
         assert_eq!(card.len(), 242, "{card}");
 
-        let mut script = Script::new(&[], &[PASSPHRASE]);
-        run_on(
-            &network,
-            &ours,
-            &["contact", "add", "1", &card],
-            &mut script,
-        )
-        .unwrap();
+        let card: &'static str = Box::leak(card.into_boxed_str());
+        let mut script = Script::new(&[card], &[PASSPHRASE]);
+        run_on(&network, &ours, &["contact", "add", "1"], &mut script).unwrap();
+        assert!(script.says("Paste their card, then press Enter: "));
         assert!(script.says("Added contact 1, Contact "), "{}", script.all());
         assert!(script.says("A card does not prove who gave it."));
         let mut script = Script::new(&[], &[PASSPHRASE]);
