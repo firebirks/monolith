@@ -340,7 +340,7 @@ Stage 3:
 
 | Metric | End of Stage 2.1 (abcb157) | Stage 3 | Class |
 | --- | --- | --- | --- |
-| Tests listed | 1521 (without the `fixtures` feature) | 1666 with `fixtures` (1492 at the tag) | improvement in count |
+| Tests listed | 1521 (without the `fixtures` feature) | 1667 with `fixtures` (1492 at the tag) | improvement in count |
 | Packages in `Cargo.lock` | 455 | 454: `snow` 0.10.3 removed | improvement |
 | Packages in `fuzz/Cargo.lock` | 91 | 90 | improvement |
 | Compiled dependencies of the workspace (normal, all targets) | 375 | 374 | improvement |
@@ -355,32 +355,33 @@ vectors are the same bytes.
 ### 8.3 Test results
 
 On Windows x86_64, two jobs and two test threads, on a machine shared
-with other work, on 2026-12-18. c797a5b is the last commit that changes
-code: it adds four tests to `monolith-core` and two faults to
-`mutation/faults.py`, and the checks of the whole workspace ran again on
-it. The other checks ran on be9fe21; what they cover changed after it
-only in documentation comments (0e3d63e).
+with other work, on 2026-12-18. 616048d is the last commit that changes
+code: c797a5b and 616048d add five tests, to `monolith-core` and
+`monolith-protocol`, for the gaps the mutation runs found, and the
+checks of the workspace and of the release build ran again on 616048d.
+The other checks ran on be9fe21; what they cover changed after it only
+in documentation comments (0e3d63e) and tests.
 
 - `cargo test --workspace --locked --features monolith-ui/fixtures` on
-  c797a5b, Rust 1.95.0: 87 test binaries and documentation runs, 1663
-  passed, 0 failed, 3 ignored, in 33 minutes (on 4cb9792, before the four
-  tests, 1659 passed). The three ignored tests are ignored at the
+  616048d, Rust 1.95.0: 87 test binaries and documentation runs, 1664
+  passed, 0 failed, 3 ignored, in 32 minutes (on 4cb9792, before the
+  five tests, 1659 passed). The three ignored tests are ignored at the
   baseline too: two need the private Tor network of `tests/tor-network`,
   one is a measurement of the vault's key derivation.
-- `cargo +1.87 test --workspace --locked` on c797a5b, in a target
-  directory of its own: 87 binaries and documentation runs, 1553 passed,
+- `cargo +1.87 test --workspace --locked` on 616048d, in a target
+  directory of its own: 87 binaries and documentation runs, 1554 passed,
   0 failed, 3 ignored (without the feature `fixtures`, as the `msrv` job
   runs it). `cargo +1.87 check --workspace --all-targets --locked`:
   passes.
 - `cargo test --release --locked -p monolith-identity -p
-  monolith-protocol -p monolith-session` on be9fe21: 9 binaries, 574
+  monolith-protocol -p monolith-session` on 616048d: 9 binaries, 575
   passed, 0 failed.
 - `cargo clippy --workspace --all-targets --locked -- -D warnings` on
-  c797a5b: no warning. `cargo fmt --all --check`: passes.
+  616048d: no warning. `cargo fmt --all --check`: passes.
 - `cargo doc --workspace --no-deps --locked` with `RUSTDOCFLAGS="-D
   warnings"`: failed on be9fe21, on links from public documentation to
   items that are private or were removed with the classical session;
-  passes on 0e3d63e, which fixes them, and on c797a5b.
+  passes on 0e3d63e, which fixes them, and on 616048d.
 - `cargo build --locked -p monolith-desktop -p monolith-cli`: builds.
 - `bash tests/fuzz-seeds.sh`: the fuzz project builds on nightly with
   `--locked`, and the 212 committed seeds of its 26 targets run once
