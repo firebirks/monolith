@@ -14,10 +14,11 @@ use std::path::Path;
 
 pub use monolith_core::api;
 use monolith_core::api::{
-    AddedContact, BlockedRef, BlockedSummary, CommandError, ContactId, ContactSummary,
-    ConversationSummary, Event, IdentityId, IdentitySummary, InvitationRef, InvitationSummary,
-    MessageRef, MessageView, RequestMode, RequestRef, RequestSummary, SaveError, SaveOutcome,
-    SendError, ServiceState, TorCheck, TransferError, TransferRef, TransferView,
+    AddedContact, BackupError, BlockedRef, BlockedSummary, CommandError, ConflictEvidence,
+    ContactId, ContactSummary, ConversationSummary, Event, IdentityId, IdentitySummary,
+    InvitationRef, InvitationSummary, MessageRef, MessageView, RecoverySheet, RequestMode,
+    RequestRef, RequestSummary, RestoreProgress, SaveError, SaveOutcome, SendError, ServiceState,
+    SheetError, TorCheck, TransferError, TransferRef, TransferView,
 };
 use monolith_core::budget::Budgets;
 use monolith_core::identity::{Installation, InstallationError};
@@ -200,6 +201,28 @@ impl<B: TorBackend + 'static> Messenger<B> {
         let dir = DiskDir::open(path, false).map_err(storage)?;
         let (installation, _) =
             Installation::open(Box::new(dir), &passphrase).map_err(installation)?;
+        Ok(Self::start(installation, backend))
+    }
+
+    /// Makes a new profile in the data directory at `path` from `backup`,
+    /// the bytes of a backup file, read with `passphrase`, the passphrase
+    /// the profile had when the backup was made, and opens it. Every
+    /// identity of the backup that is not ended restores: it signs nothing
+    /// until a recovery with its newest sheet ends the restore
+    /// ([`Self::finish_restoring`]). The messages and files are not in a
+    /// backup ([`Self::message_store_missing`]). Nothing is written if the
+    /// backup does not read, or where a profile exists already. Runs on the
+    /// current tokio runtime.
+    pub fn restore(
+        path: &Path,
+        backup: &[u8],
+        passphrase: &str,
+        backend: B,
+    ) -> Result<Self, OpenError> {
+        let passphrase = Passphrase::new(passphrase).map_err(storage)?;
+        let dir = DiskDir::open(path, true).map_err(storage)?;
+        let (installation, _) = Installation::restore_backup(Box::new(dir), backup, &passphrase)
+            .map_err(installation)?;
         Ok(Self::start(installation, backend))
     }
 
@@ -527,6 +550,85 @@ impl<B: TorBackend + 'static> Messenger<B> {
         identity: &IdentityId,
     ) -> Result<Vec<TransferRef>, TransferError> {
         self.runtime.interrupted_saves(identity)
+    }
+
+    /// The recovery sheet that waits for the user of `identity`, to show
+    /// it. Both forms are wiped when it is dropped.
+    pub fn kit_sheet(&self, identity: &IdentityId) -> Result<RecoverySheet, SheetError> {
+        self.runtime.kit_sheet(identity)
+    }
+
+    /// Checks the sheet that waits with the code the user typed back; the
+    /// device then erases its copy.
+    pub async fn confirm_kit(&self, identity: &IdentityId, code: &str) -> Result<(), SheetError> {
+        self.runtime.confirm_kit(identity, code).await
+    }
+
+    /// Declines the sheet that waits: it is erased, and the identity can
+    /// never move to new keys, be recovered or be ended.
+    pub async fn decline_kit(&self, identity: &IdentityId) -> Result<(), SheetError> {
+        self.runtime.decline_kit(identity).await
+    }
+
+    /// Moves `identity` to new keys with the sheet the user typed; a new
+    /// sheet waits.
+    pub async fn rotate(&self, identity: &IdentityId, code: &str) -> Result<(), SheetError> {
+        self.runtime.rotate(identity, code).await
+    }
+
+    /// Ends `identity` with the sheet the user typed.
+    pub async fn abandon(&self, identity: &IdentityId, code: &str) -> Result<(), SheetError> {
+        self.runtime.abandon(identity, code).await
+    }
+
+    /// What the contacts reached showed a restoring identity of its log.
+    pub fn restore_progress(&self, identity: &IdentityId) -> Result<RestoreProgress, CommandError> {
+        self.runtime.restore_progress(identity)
+    }
+
+    /// Asks every contact of `identity` whose record opens sessions for a
+    /// session now. Returns how many were asked.
+    pub fn ask_contacts(&self, identity: &IdentityId) -> Result<usize, CommandError> {
+        self.runtime.ask_contacts(identity)
+    }
+
+    /// Ends the restore of `identity` with the sheet the user typed, once
+    /// the contacts were asked and the user confirmed it is the newest
+    /// sheet made.
+    pub async fn finish_restoring(
+        &self,
+        identity: &IdentityId,
+        code: &str,
+    ) -> Result<(), SheetError> {
+        self.runtime.finish_restoring(identity, code).await
+    }
+
+    /// Ends the change of connection keys of `identity` now, because the
+    /// user says so.
+    pub async fn finish_key_change(&self, identity: &IdentityId) -> Result<(), CommandError> {
+        self.runtime.finish_key_change(identity).await
+    }
+
+    /// The two events that put a contact in conflict.
+    pub fn conflict(
+        &self,
+        identity: &IdentityId,
+        contact: &ContactId,
+    ) -> Result<Option<ConflictEvidence>, CommandError> {
+        self.runtime.conflict(identity, contact)
+    }
+
+    /// The two events a contact showed a restoring identity of itself.
+    pub fn own_conflict(
+        &self,
+        identity: &IdentityId,
+    ) -> Result<Option<ConflictEvidence>, CommandError> {
+        self.runtime.own_conflict(identity)
+    }
+
+    /// Saves a backup of the profile as a new file at `destination`.
+    pub async fn save_backup(&self, destination: &Path) -> Result<SaveOutcome, BackupError> {
+        self.runtime.save_backup(destination).await
     }
 
     /// Stops: sessions close and services are removed within `deadline`.
