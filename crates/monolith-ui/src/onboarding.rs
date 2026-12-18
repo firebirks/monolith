@@ -12,7 +12,7 @@ use monolith_ui_kit::text_field::{self, TextField};
 use monolith_ui_kit::theme::{self, TextToken, Theme};
 use monolith_ui_kit::{Button, icons};
 use monolith_ui_model::present::MAX_PASSPHRASE_CHARS;
-use monolith_ui_model::{Failure, Phase};
+use monolith_ui_model::{Failure, Phase, words};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::app::{App, SECRET_CAPACITY};
@@ -21,10 +21,24 @@ use crate::app::{App, SECRET_CAPACITY};
 const WELCOME_PASSPHRASE: &str = "welcome-passphrase";
 const WELCOME_AGAIN: &str = "welcome-passphrase-again";
 const UNLOCK_PASSPHRASE: &str = "unlock-passphrase";
+const RESTORE_PASSPHRASE: &str = "restore-passphrase";
+const RESTORE_PATH: &str = "restore-path";
+
+/// Failures of a restore that belong to the field of the backup.
+const BACKUP_ERRORS: &[Failure] = &[
+    Failure::File,
+    Failure::FileTooLarge,
+    Failure::EarlierBackup,
+    Failure::ProfileExists,
+];
 
 /// Failures that belong to the passphrase field; the others are of the
 /// profile folder, and are said under the form.
-const PASSPHRASE_ERRORS: &[Failure] = &[Failure::WrongPassphrase, Failure::UnusablePassphrase];
+const PASSPHRASE_ERRORS: &[Failure] = &[
+    Failure::WrongPassphrase,
+    Failure::UnusablePassphrase,
+    Failure::BackupDoesNotOpen,
+];
 
 /// The failure of the last attempt, split: the sentence of one that
 /// belongs to the passphrase field, and any other.
@@ -245,7 +259,12 @@ fn take_passphrase(secret: &mut Zeroizing<String>) -> Zeroizing<String> {
 fn forget_all(ctx: &Context, app: &mut App) {
     wipe(&mut app.passphrase);
     wipe(&mut app.passphrase_again);
-    for salt in [WELCOME_PASSPHRASE, WELCOME_AGAIN, UNLOCK_PASSPHRASE] {
+    for salt in [
+        WELCOME_PASSPHRASE,
+        WELCOME_AGAIN,
+        UNLOCK_PASSPHRASE,
+        RESTORE_PASSPHRASE,
+    ] {
         text_field::forget(ctx, edit_id(salt));
     }
 }
@@ -348,6 +367,10 @@ fn welcome(ui: &mut Ui, app: &mut App) {
         no_place(ui, app);
         return;
     }
+    if app.show_restore {
+        restore(ui, app);
+        return;
+    }
     let ctx = ui.ctx().clone();
     let theme = theme::current(&ctx);
     let key = Id::new("monolith-welcome-differ");
@@ -390,8 +413,7 @@ fn welcome(ui: &mut Ui, app: &mut App) {
         text(
             ui,
             "Your identities, contacts and messages are kept encrypted on this device under \
-             this passphrase, and nowhere else: if this profile or the passphrase is lost, \
-             nothing can be recovered.",
+             this passphrase. Without it nothing can be recovered, not even from a backup.",
             &theme.text.caption,
             theme.color.text_tertiary,
         );
@@ -422,13 +444,105 @@ fn welcome(ui: &mut Ui, app: &mut App) {
     ui.add_space(theme.space.lg);
     let without_saving = use_without_saving(ui, &theme, "Use without saving");
     location(ui, app, &theme);
-    if create {
+    // Below everything else: few start from a backup.
+    let restore = ui
+        .vertical_centered(|ui| {
+            ui.add(
+                Button::ghost("Restore from a backup")
+                    .icon(icons::UNDO_2)
+                    .size(Size::Small),
+            )
+            .clicked()
+        })
+        .inner;
+    if restore {
+        forget_all(&ctx, app);
+        app.show_restore = true;
+    } else if create {
         let passphrase = take_passphrase(&mut app.passphrase);
         app.model.create_profile(passphrase);
         forget_all(&ctx, app);
     } else if without_saving {
         forget_all(&ctx, app);
         app.model.start_without_saving();
+    }
+}
+
+/// The first start, restoring a profile from a backup file.
+fn restore(ui: &mut Ui, app: &mut App) {
+    let ctx = ui.ctx().clone();
+    let theme = theme::current(&ctx);
+    wordmark(ui, &theme);
+    let mut go = false;
+    let (passphrase_error, error) = split_error(app.model.profile_error());
+    let (path_error, error) = match error {
+        Some(failure) if BACKUP_ERRORS.contains(&failure) => (Some(failure.message()), None),
+        other => (None, other),
+    };
+    card(ui, &theme, |ui| {
+        text(
+            ui,
+            "Restore from a backup",
+            &theme.text.title,
+            theme.color.text,
+        );
+        text(
+            ui,
+            words::RESTORE,
+            &theme.text.body,
+            theme.color.text_secondary,
+        );
+        ui.add_space(theme.space.sm);
+        let focus = wants_focus(&ctx);
+        let path = TextField::new(RESTORE_PATH, &mut app.backup_path)
+            .label("Backup file")
+            .help(Some("The full path of the file."))
+            .error(path_error)
+            .char_limit(1024)
+            .request_focus(focus)
+            .show(ui);
+        ui.add_space(theme.space.xs);
+        let field = TextField::new(RESTORE_PASSPHRASE, &mut *app.passphrase)
+            .label("Passphrase of the backup")
+            .help(Some(
+                "The passphrase the profile had when the backup was made.",
+            ))
+            .error(passphrase_error)
+            .secret(true)
+            .char_limit(MAX_PASSPHRASE_CHARS)
+            .show(ui);
+        if let Some(failure) = error {
+            ui.add(InlineError::new(failure.message()));
+        }
+        ui.add_space(theme.space.sm);
+        let filled = !app.passphrase.is_empty() && !app.backup_path.trim().is_empty();
+        let clicked = ui
+            .add(
+                Button::primary("Restore profile")
+                    .size(Size::Large)
+                    .full_width(true)
+                    .enabled(filled),
+            )
+            .clicked();
+        go = (clicked || field.submitted || path.submitted) && filled;
+    });
+    ui.add_space(theme.space.lg);
+    let back = ui
+        .vertical_centered(|ui| {
+            ui.add(Button::ghost("Create a new profile instead").size(Size::Medium))
+                .clicked()
+        })
+        .inner;
+    location(ui, app, &theme);
+    if go {
+        let passphrase = take_passphrase(&mut app.passphrase);
+        // The path stays, to be corrected if the restore fails.
+        app.model.restore_profile(&app.backup_path, passphrase);
+        forget_all(&ctx, app);
+    } else if back {
+        forget_all(&ctx, app);
+        app.backup_path.clear();
+        app.show_restore = false;
     }
 }
 

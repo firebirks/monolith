@@ -38,6 +38,11 @@ fn identity_view(n: u8, name: &str) -> IdentityView {
         name: Some(name.to_owned()),
         fingerprint: format!("ID{n:02} AAAA BBBB"),
         full_fingerprint: String::new(),
+        recovery: monolith_ui_model::Recovery::Confirmed,
+        standing: monolith_ui_model::IdentityStanding::Active,
+        conflict: false,
+        key_changes: 0,
+        key_change: monolith_ui_model::KeyChange::None,
     }
 }
 
@@ -50,6 +55,9 @@ fn contact_view(id: UiContactId, name: &str, fingerprint: &str) -> ContactView {
         accepted: true,
         verified: false,
         invitation: false,
+        standing: monolith_ui_model::ContactStanding::Active,
+        key_changes: None,
+        card_waiting: false,
     }
 }
 

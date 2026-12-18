@@ -21,14 +21,16 @@ use egui::{
     Color32, Context, Event, FullOutput, Id, Key, Modifiers, OutputCommand, PointerButton, Pos2,
     RawInput, Rect, Vec2, ViewportCommand, ViewportId, pos2,
 };
-use monolith_ui::fixtures::{NOW, conversation_window, fixture, long_text, many_contacts};
+use monolith_ui::fixtures::{
+    NOW, SYNTHETIC_CODE, conversation_window, fixture, long_text, many_contacts,
+};
 use monolith_ui::{App, Effect, EffectResult, FixedTor};
 use monolith_ui_kit::avatar::color_index;
 use monolith_ui_kit::{TextField, Theme, fonts, icons, theme};
 use monolith_ui_model::{
     Command, Deferral, Dialog, Failure, MessageView, Outcome, RuntimeEvent, Status, TorCheck,
     UiBlockedId, UiContactId, UiIdentityId, UiInvitationId, UiMessageId, UiRequestId, Update,
-    present,
+    present, words,
 };
 use zeroize::Zeroizing;
 
@@ -1839,17 +1841,20 @@ fn the_tor_details_say_where_tor_comes_from_and_what_it_does_not_hide() {
 }
 
 #[test]
-fn the_profile_is_said_to_be_the_only_copy_at_creation_and_in_the_settings() {
+fn the_profile_is_said_to_be_kept_here_and_in_backups_at_creation_and_in_the_settings() {
     let window = Window::new("welcome", WIDE);
     assert!(
-        window.shows_part("and nowhere else: if this profile or the passphrase is lost"),
+        window.shows_part("Without it nothing can be recovered, not even from a backup."),
         "{:#?}",
         window.shown()
     );
+    assert!(window.shows("Restore from a backup"));
     let window = Window::new("settings-data", WIDE);
-    assert!(window.shows("The only copy"), "{:#?}", window.shown());
-    assert!(window.shows_part("Monolith keeps no backup."));
+    assert!(window.shows("Where it exists"), "{:#?}", window.shown());
+    assert!(window.shows_part("only in this folder and in the backups you make"));
     assert!(window.shows_part("deleting the folder deletes your identities for good"));
+    assert!(window.shows("Back up your profile"));
+    assert!(window.shows_part("Messages and files are not in a backup."));
 }
 
 #[test]
@@ -2494,4 +2499,227 @@ fn the_name_a_sender_chose_is_in_no_sentence_of_the_screen_or_its_dialog() {
         window.shown()
     );
     assert!(!in_a_sentence(&window), "{:#?}", window.shown());
+}
+
+/// The first group of the synthetic recovery code, as the sheet shows it.
+fn code_shown(window: &Window) -> bool {
+    window.shows_part(&SYNTHETIC_CODE[..4])
+}
+
+#[test]
+fn the_recovery_sheet_is_explained_before_its_code_is_shown_and_told_apart_from_the_card() {
+    let window = Window::new("sheet-explain", WIDE);
+    for line in [
+        words::SHEET_SECRET,
+        words::SHEET_KEEP_APART,
+        words::SHEET_NO_PHOTO,
+        words::SHEET_NEEDS_BACKUP,
+        words::SHEET_LATER,
+    ] {
+        assert!(window.shows(line), "{line}: {:#?}", window.shown());
+    }
+    for button in ["Show my recovery sheet", "Later", "I do not want one"] {
+        assert!(window.shows(button), "{button}: {:#?}", window.shown());
+    }
+    assert!(!code_shown(&window), "{:#?}", window.shown());
+
+    let window = Window::new("sheet-show", WIDE);
+    assert!(code_shown(&window), "{:#?}", window.shown());
+    assert!(
+        window.shows_part(words::SHEET_NOT_A_CARD),
+        "{:#?}",
+        window.shown()
+    );
+    assert!(window.shows(words::SHEET_NO_PHOTO));
+    assert!(window.shows(words::SHEET_WRITE));
+    assert!(window.shows("Number 1"));
+    // The sheet is not the card, and says nothing of one.
+    assert!(!window.shows_part("MONOLITH1:"));
+    assert!(!window.shows("Share my card"));
+}
+
+#[test]
+fn declining_the_sheet_says_what_is_lost_and_asks_nothing_until_it_is_ticked() {
+    let mut window = Window::new("sheet-decline", WIDE);
+    assert!(window.shows(words::SHEET_DECLINE), "{:#?}", window.shown());
+    window.click_last("Decline the sheet");
+    assert!(window.answer(|_| None).is_empty());
+    // Enter acts on Back, which has the focus.
+    window.press(Key::Enter);
+    assert!(window.answer(|_| None).is_empty());
+    let mut window = Window::new("sheet-decline", WIDE);
+    window.click(words::SHEET_DECLINE_UNDERSTOOD);
+    window.click_last("Decline the sheet");
+    let asked = window.answer(|command| match command {
+        Command::DeclineSheet(_) => Some(Outcome::Done),
+        _ => None,
+    });
+    assert!(
+        matches!(&asked[..], [Command::DeclineSheet(_), ..]),
+        "{asked:?}"
+    );
+}
+
+#[test]
+fn a_sheet_waiting_is_said_on_its_identity_and_in_the_settings_in_words() {
+    let window = Window::new("sheet-waiting", WIDE);
+    assert!(
+        window.shows("Recovery sheet not checked"),
+        "{:#?}",
+        window.shown()
+    );
+    let window = Window::new("settings-recovery", WIDE);
+    assert!(
+        window.shows_part(words::recovery(
+            monolith_ui_model::IdentityStanding::Active,
+            monolith_ui_model::Recovery::Waiting
+        )),
+        "{:#?}",
+        window.shown()
+    );
+    let window = Window::new("settings-recovery-declined", WIDE);
+    assert!(
+        window.shows_part(words::recovery(
+            monolith_ui_model::IdentityStanding::Active,
+            monolith_ui_model::Recovery::Declined
+        )),
+        "{:#?}",
+        window.shown()
+    );
+}
+
+#[test]
+fn ending_an_identity_is_told_apart_from_deleting_it_and_from_removing_a_contact() {
+    let window = Window::new("end-explain", WIDE);
+    for line in [
+        words::END,
+        words::END_COPIES,
+        words::END_DELETE,
+        words::END_REMOVE,
+    ] {
+        assert!(window.shows_part(line), "{line}: {:#?}", window.shown());
+    }
+    let mut window = Window::new("end-enter", WIDE);
+    assert!(window.shows(words::END_ENTER), "{:#?}", window.shown());
+    // The code is typed, but the box is not ticked.
+    window.click_last("End this identity");
+    assert!(window.answer(|_| None).is_empty());
+}
+
+#[test]
+fn a_contact_in_conflict_is_said_in_words_and_offers_no_way_to_ignore_it() {
+    let window = Window::new("contact-conflict", WIDE);
+    assert!(
+        window.shows_part("Nothing can be sent to them until this is settled."),
+        "{:#?}",
+        window.shown()
+    );
+    assert!(window.shows("Details"));
+    for refused in ["Ignore", "Dismiss", "Trust", "Accept"] {
+        assert!(!window.shows(refused), "{refused}: {:#?}", window.shown());
+    }
+    let window = Window::new("dialog-conflict", WIDE);
+    assert!(
+        window.shows_part(words::CONFLICT_BLOCKED),
+        "{:#?}",
+        window.shown()
+    );
+    assert!(window.shows_part(words::CONFLICT_TALK));
+    assert!(window.shows("The other version:"));
+    assert!(window.shows("Remove contact"));
+    for refused in ["Ignore", "Trust", "Accept"] {
+        assert!(!window.shows(refused), "{refused}: {:#?}", window.shown());
+    }
+}
+
+#[test]
+fn an_ended_or_unfollowed_contact_is_said_in_words_and_its_composer_sends_nothing() {
+    for (name, said) in [
+        (
+            "contact-ended",
+            "ended their identity. It can no longer receive anything.",
+        ),
+        (
+            "contact-not-kept",
+            "is longer than Monolith keeps for one contact",
+        ),
+        ("contact-conflict", "two versions of the history of"),
+    ] {
+        let mut window = Window::new(name, WIDE);
+        assert!(window.shows_part(said), "{name}: {:#?}", window.shown());
+        window.type_text("hello");
+        window.press(Key::Enter);
+        let asked = window.answer(|_| None);
+        assert!(
+            !asked
+                .iter()
+                .any(|command| matches!(command, Command::Send { .. })),
+            "{name}: {asked:?}"
+        );
+    }
+}
+
+#[test]
+fn a_contact_that_moved_to_new_keys_is_noticed_without_asking_anything() {
+    let window = Window::new("contact-moved", WIDE);
+    assert!(
+        window.shows_part("moved to new keys. Monolith follows on its own"),
+        "{:#?}",
+        window.shown()
+    );
+    assert!(window.shows("Dismiss"));
+}
+
+#[test]
+fn a_recovery_names_the_sheet_to_use_and_stops_at_a_second_history() {
+    let window = Window::new("finish-progress", WIDE);
+    assert!(window.shows_part(words::FINISH), "{:#?}", window.shown());
+    assert!(window.shows_part("The sheet to use is number"));
+    assert!(window.shows(words::FINISH_NEWEST_UNDERSTOOD));
+    assert!(window.shows("Finish recovery"));
+    let window = Window::new("finish-none", WIDE);
+    assert!(
+        window.shows_part(words::FINISH_NONE),
+        "{:#?}",
+        window.shown()
+    );
+    let window = Window::new("finish-own-conflict", WIDE);
+    assert!(
+        window.shows_part(words::FINISH_OWN_CONFLICT),
+        "{:#?}",
+        window.shown()
+    );
+    assert!(!window.shows("Finish recovery"));
+    assert!(!window.shows(words::FINISH_NEWEST_UNDERSTOOD));
+}
+
+#[test]
+fn a_backup_says_what_it_holds_and_a_session_that_saves_nothing_makes_none() {
+    let window = Window::new("dialog-backup", WIDE);
+    assert!(window.shows_part(words::BACKUP), "{:#?}", window.shown());
+    assert!(window.shows_part(words::BACKUP_AND_SHEET));
+    let window = Window::new("dialog-backup-ephemeral", WIDE);
+    assert!(!window.shows("Save backup"), "{:#?}", window.shown());
+    assert!(window.shows("This session saves nothing, so there is no profile to back up."));
+    assert!(window.shows("Close"));
+    let window = Window::new("restore-backup", WIDE);
+    assert!(window.shows_part(words::RESTORE), "{:#?}", window.shown());
+}
+
+#[test]
+fn every_lifecycle_screen_fits_the_smallest_window_without_losing_its_actions() {
+    for (name, action) in [
+        ("sheet-explain", "Show my recovery sheet"),
+        ("sheet-show", "I wrote it down"),
+        ("sheet-check", "Check"),
+        ("sheet-decline", "Decline the sheet"),
+        ("move-explain", "Continue"),
+        ("end-enter", "End this identity"),
+        ("finish-progress", "Finish recovery"),
+        ("dialog-conflict", "Remove contact"),
+        ("dialog-backup", "Save backup"),
+    ] {
+        let window = Window::new(name, SMALLEST);
+        assert!(window.shows(action), "{name}: {:#?}", window.shown());
+    }
 }

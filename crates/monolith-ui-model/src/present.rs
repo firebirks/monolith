@@ -3,6 +3,7 @@
 //! section 10 (`PROTOCOL.md` section 9.1).
 
 use unicode_segmentation::UnicodeSegmentation;
+use zeroize::Zeroizing;
 
 use crate::data::{ContactView, IdentityView};
 
@@ -339,6 +340,22 @@ pub fn typed_path(path: &str) -> &str {
         .unwrap_or(path)
 }
 
+/// The typed form of a recovery sheet as it is written down: groups of four
+/// characters, five groups a line (`docs/PROTOCOL.md` section 19.2 ignores
+/// spaces when it is typed back). Only letters and digits are kept.
+pub fn code_lines(code: &str) -> Zeroizing<String> {
+    let mut lines = Zeroizing::new(String::with_capacity(code.len().saturating_mul(2)));
+    let mut count: usize = 0;
+    for c in code.chars().filter(char::is_ascii_alphanumeric) {
+        if count > 0 && count.is_multiple_of(4) {
+            lines.push(if count.is_multiple_of(20) { '\n' } else { ' ' });
+        }
+        lines.push(c);
+        count = count.saturating_add(1);
+    }
+    lines
+}
+
 /// The name shown for the local file at `path` before it is offered: the
 /// last part of the path, made ready to draw on one line. Only for the
 /// user's own screen; the runtime makes the name the contact sees.
@@ -533,6 +550,27 @@ pub fn utc(seconds: u64) -> LocalTime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sheet_is_written_in_groups_of_four_five_groups_a_line() {
+        let code = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        assert_eq!(code.len(), 58);
+        let lines = code_lines(code);
+        let rows: Vec<&str> = lines.lines().collect();
+        assert_eq!(
+            rows,
+            [
+                "ABCD EFGH IJKL MNOP QRST",
+                "UVWX YZ23 4567 ABCD EFGH",
+                "IJKL MNOP QRST UVWX YZ",
+            ]
+        );
+        // Typed back with its spaces, it reads the same; spaces and dashes
+        // given are not kept.
+        let typed: String = lines.chars().filter(char::is_ascii_alphanumeric).collect();
+        assert_eq!(typed, code);
+        assert_eq!(*code_lines("AB-CD EF"), "ABCD EF");
+    }
 
     #[test]
     fn sizes_are_shown_in_units_of_a_thousand_rounded_down() {
@@ -810,6 +848,9 @@ mod tests {
             accepted: true,
             verified: false,
             invitation: false,
+            standing: crate::data::ContactStanding::Active,
+            key_changes: None,
+            card_waiting: false,
         };
         assert_eq!(contact_name(&contact), "Contact ABCD");
         let named = ContactView {

@@ -80,6 +80,11 @@ fn identity_view(i: u8, flags: u8) -> IdentityView {
         name: NAMES[usize::from(flags & 3)].map(str::to_owned),
         fingerprint: format!("ID{} AAAA BBBB", i % 2),
         full_fingerprint: String::new(),
+        recovery: monolith_ui_model::Recovery::Confirmed,
+        standing: monolith_ui_model::IdentityStanding::Active,
+        conflict: false,
+        key_changes: 0,
+        key_change: monolith_ui_model::KeyChange::None,
     }
 }
 
@@ -92,6 +97,9 @@ fn contact_view(i: u8, k: u8, flags: u8) -> ContactView {
         accepted: flags & 4 != 0,
         verified: flags & 8 != 0,
         invitation: flags & 16 != 0,
+        standing: monolith_ui_model::ContactStanding::Active,
+        key_changes: None,
+        card_waiting: false,
     }
 }
 

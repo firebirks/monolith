@@ -9,8 +9,9 @@ use std::path::PathBuf;
 use zeroize::Zeroizing;
 
 use crate::data::{
-    BlockedView, ContactView, ConversationView, IdentityView, InvitationView, MessageView,
-    RequestMode, RequestView, RuntimeEvent, Service, TorCheck, TransferView,
+    BlockedView, ContactView, ConversationView, EvidenceView, IdentityView, InvitationView,
+    MessageView, RequestMode, RequestView, RestoreView, RuntimeEvent, Service, SheetView, TorCheck,
+    TransferView,
 };
 use crate::failure::Failure;
 use crate::ids::{
@@ -56,6 +57,14 @@ pub enum Command {
     },
     /// Start a session that keeps nothing on disk.
     StartWithoutSaving,
+    /// Make a new profile in the data directory from a backup file, read
+    /// with the passphrase it was made with, and open it.
+    RestoreProfile {
+        /// The backup file.
+        backup: PathBuf,
+        /// Its passphrase.
+        passphrase: Zeroizing<String>,
+    },
     /// Read the local identities.
     LoadIdentities,
     /// Read everything about one identity: contacts, conversations,
@@ -199,6 +208,58 @@ pub enum Command {
         /// The path the user chose.
         destination: PathBuf,
     },
+    /// Read the recovery sheet that waits, to show it.
+    ShowSheet(UiIdentityId),
+    /// Save the sheet that waits as a page to print, a new file.
+    SaveSheet {
+        /// The identity.
+        identity: UiIdentityId,
+        /// The file chosen.
+        destination: PathBuf,
+    },
+    /// Check the sheet with the code the user typed back.
+    ConfirmSheet {
+        /// The identity.
+        identity: UiIdentityId,
+        /// The code typed.
+        code: Zeroizing<String>,
+    },
+    /// Decline the sheet that waits.
+    DeclineSheet(UiIdentityId),
+    /// Move to new keys with the sheet typed.
+    MoveToNewKeys {
+        /// The identity.
+        identity: UiIdentityId,
+        /// The code typed.
+        code: Zeroizing<String>,
+    },
+    /// End the identity with the sheet typed.
+    EndIdentity {
+        /// The identity.
+        identity: UiIdentityId,
+        /// The code typed.
+        code: Zeroizing<String>,
+    },
+    /// Read what the contacts showed a restoring identity.
+    RestoreProgress(UiIdentityId),
+    /// Ask every contact of the identity for a session now.
+    AskContacts(UiIdentityId),
+    /// End the restore of an identity with the sheet typed.
+    FinishRestore {
+        /// The identity.
+        identity: UiIdentityId,
+        /// The code typed.
+        code: Zeroizing<String>,
+    },
+    /// Read the evidence of a contact in conflict.
+    Conflict(UiContactId),
+    /// Suggest a place for a backup file.
+    BackupPlace,
+    /// Save a backup of the profile as a new file.
+    SaveBackup {
+        /// The file chosen.
+        destination: PathBuf,
+    },
     /// Stop the runtime: sessions close, services are removed.
     Shutdown,
 }
@@ -210,6 +271,7 @@ impl fmt::Debug for Command {
             Self::OpenProfile { .. } => f.write_str("OpenProfile"),
             Self::CreateProfile { .. } => f.write_str("CreateProfile"),
             Self::StartWithoutSaving => f.write_str("StartWithoutSaving"),
+            Self::RestoreProfile { .. } => f.write_str("RestoreProfile"),
             Self::LoadIdentities => f.write_str("LoadIdentities"),
             Self::LoadIdentity(identity) => write!(f, "LoadIdentity({identity:?})"),
             Self::LoadMessages { contact, limit } => {
@@ -258,6 +320,18 @@ impl fmt::Debug for Command {
             Self::ResumeTransfer(transfer) => write!(f, "ResumeTransfer({transfer:?})"),
             Self::SavePlace(transfer) => write!(f, "SavePlace({transfer:?})"),
             Self::SaveTransfer { transfer, .. } => write!(f, "SaveTransfer({transfer:?})"),
+            Self::ShowSheet(identity) => write!(f, "ShowSheet({identity:?})"),
+            Self::SaveSheet { identity, .. } => write!(f, "SaveSheet({identity:?})"),
+            Self::ConfirmSheet { identity, .. } => write!(f, "ConfirmSheet({identity:?})"),
+            Self::DeclineSheet(identity) => write!(f, "DeclineSheet({identity:?})"),
+            Self::MoveToNewKeys { identity, .. } => write!(f, "MoveToNewKeys({identity:?})"),
+            Self::EndIdentity { identity, .. } => write!(f, "EndIdentity({identity:?})"),
+            Self::RestoreProgress(identity) => write!(f, "RestoreProgress({identity:?})"),
+            Self::AskContacts(identity) => write!(f, "AskContacts({identity:?})"),
+            Self::FinishRestore { identity, .. } => write!(f, "FinishRestore({identity:?})"),
+            Self::Conflict(contact) => write!(f, "Conflict({contact:?})"),
+            Self::BackupPlace => f.write_str("BackupPlace"),
+            Self::SaveBackup { .. } => f.write_str("SaveBackup"),
             Self::Shutdown => f.write_str("Shutdown"),
         }
     }
@@ -363,6 +437,28 @@ pub enum Outcome {
         /// not, the received copy stays.
         confirmed: bool,
     },
+    /// The recovery sheet that waits.
+    Sheet(SheetView),
+    /// What the contacts showed a restoring identity, and the evidence of
+    /// a second history if one was shown.
+    Progress {
+        /// The progress.
+        progress: RestoreView,
+        /// The evidence.
+        evidence: Option<EvidenceView>,
+    },
+    /// How many contacts were asked.
+    Asked(usize),
+    /// The evidence of a conflict, if the contact is in one.
+    Evidence(Option<EvidenceView>),
+    /// A suggested place for a backup file.
+    BackupPlace(PathBuf),
+    /// A file was written: a backup or a page to print. `confirmed` as for
+    /// [`Outcome::Saved`].
+    FileSaved {
+        /// The name could be made durable.
+        confirmed: bool,
+    },
 }
 
 impl fmt::Debug for Outcome {
@@ -395,6 +491,14 @@ impl fmt::Debug for Outcome {
                 transfer,
                 confirmed,
             } => write!(f, "Saved({transfer:?}, {confirmed})"),
+            Self::Sheet(sheet) => write!(f, "Sheet({sheet:?})"),
+            Self::Progress { progress, .. } => {
+                write!(f, "Progress({}, {})", progress.held, progress.reached.len())
+            }
+            Self::Asked(count) => write!(f, "Asked({count})"),
+            Self::Evidence(evidence) => write!(f, "Evidence({})", evidence.is_some()),
+            Self::BackupPlace(_) => f.write_str("BackupPlace"),
+            Self::FileSaved { confirmed } => write!(f, "FileSaved({confirmed})"),
         }
     }
 }

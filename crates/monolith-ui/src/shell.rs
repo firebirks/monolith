@@ -6,7 +6,7 @@ use egui::{Context, Key, KeyboardShortcut, Margin, Modifiers, Popup, TopBottomPa
 use monolith_ui_kit::banner::{Banner, Tone};
 use monolith_ui_kit::chrome::{self, ContentPanel, SidebarPanel};
 use monolith_ui_kit::theme;
-use monolith_ui_model::{Failure, Phase, Selection};
+use monolith_ui_model::{Attention, Failure, Phase, Selection, SheetPurpose};
 
 use crate::app::{App, SettingsPage, View};
 use crate::{conversation, dialogs, onboarding, requests, settings, sidebar};
@@ -43,6 +43,9 @@ fn main(ctx: &Context, app: &mut App) {
         app.tor_saved = false;
     }
     storage_failed(ctx, app);
+    if app.view == View::Main {
+        identity_attention(ctx, app);
+    }
     if let View::Settings(page) = app.view {
         settings::show(ctx, app, page);
         return;
@@ -78,6 +81,77 @@ fn storage_failed(ctx: &Context, app: &App) {
             // The words of the failure, which nothing else says.
             Banner::new("storage-failed", Tone::Danger, Failure::Storage.message()).show(ui);
         });
+}
+
+/// What the identity shown asks of the user, across the top until it is
+/// done: a recovery sheet to check, a recovery to finish
+/// (`docs/IDENTITY_LIFECYCLE.md` sections 5 and 6.3), or that it ended.
+fn identity_attention(ctx: &Context, app: &mut App) {
+    let Some(identity) = app.model.current() else {
+        return;
+    };
+    let Some(attention) = app.model.identity_attention(identity) else {
+        return;
+    };
+    let (tone, title, text, action) = match attention {
+        Attention::SheetWaiting => (
+            Tone::Warning,
+            "Recovery sheet not checked",
+            "The recovery sheet of this identity is kept on this device until you check it: \
+             whoever takes the device and its passphrase can take the identity. Write it down \
+             and type it back.",
+            Some("Show my sheet"),
+        ),
+        Attention::SheetElsewhere => (
+            Tone::Info,
+            "Recovery sheet not checked",
+            "The recovery sheet of this identity has not been checked. This device no longer \
+             holds it: type its code to check it.",
+            Some("Type the code"),
+        ),
+        Attention::Restoring => (
+            Tone::Warning,
+            "Recovery not finished",
+            "This identity was restored from a backup and still uses its keys. Finish its \
+             recovery with your newest recovery sheet to move it to new keys.",
+            Some("Finish recovery"),
+        ),
+        Attention::OwnConflict => (
+            Tone::Danger,
+            "This identity cannot be recovered",
+            "A contact showed a second history of this identity. Make a new identity, and tell \
+             your contacts in person or by phone.",
+            Some("Details"),
+        ),
+        Attention::Ended => (
+            Tone::Info,
+            "This identity ended",
+            "You ended this identity. It can no longer send or receive anything. What is here \
+             stays readable.",
+            None,
+        ),
+    };
+    let theme = theme::current(ctx);
+    let mut clicked = false;
+    TopBottomPanel::top("identity-attention")
+        .frame(chrome::surface_frame(ctx, Margin::from(theme.space.sm)))
+        .show_separator_line(false)
+        .show(ctx, |ui| {
+            let mut banner = Banner::new(("identity-attention", identity), tone, text).title(title);
+            if let Some(label) = action {
+                banner = banner.action(label);
+            }
+            clicked = banner.show(ui).action;
+        });
+    if clicked {
+        match attention {
+            Attention::SheetWaiting | Attention::SheetElsewhere => {
+                app.model.open_sheet(identity, SheetPurpose::Waiting);
+            }
+            Attention::Restoring | Attention::OwnConflict => app.model.open_finish(identity),
+            Attention::Ended => {}
+        }
+    }
 }
 
 /// The content pane: the conversation, the requests, or what to do next.

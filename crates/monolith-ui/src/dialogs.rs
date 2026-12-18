@@ -38,13 +38,15 @@ use monolith_ui_kit::toast::Kind;
 use monolith_ui_kit::toggle::Toggle;
 use monolith_ui_kit::tor_status::TorStatus;
 use monolith_ui_model::{
-    Dialog, Failure, Prose, RequestMode, SHARED_CARD_LABEL, TorCheck, TorIndicator, UiContactId,
-    UiIdentityId, UiInvitationId, UiRequestId, Waiting, present,
+    ContactStanding, Dialog, Failure, Prose, RequestMode, SHARED_CARD_LABEL, TorCheck,
+    TorIndicator, UiContactId, UiIdentityId, UiInvitationId, UiRequestId, Waiting, present,
 };
 use zeroize::Zeroizing;
 
 use crate::app::{App, CardFile, CloseWarning, Effect, SettingsPage, ShownQr, View, close_warning};
 use crate::common;
+
+mod lifecycle;
 
 /// The rows of the name a sender chose, in the box of their words.
 const NAME_ROWS: usize = 3;
@@ -203,6 +205,10 @@ pub(crate) fn show(ctx: &Context, app: &mut App) {
         // A card is shown only while its dialog is open.
         app.drop_qr();
     }
+    if !matches!(app.model.dialog(), Some(Dialog::Lifecycle(_))) {
+        // And a recovery sheet only while its own is.
+        lifecycle::forget(ctx, app);
+    }
     if app.model.dialog().is_some() {
         // A dialog of the model replaces the questions of the window.
         app.block_request = None;
@@ -329,6 +335,7 @@ pub(crate) fn show(ctx: &Context, app: &mut App) {
             );
         }
         Some(Dialog::AcceptRequest { .. }) => accept_request(ctx, app),
+        Some(Dialog::Lifecycle(_)) => lifecycle::show(ctx, app),
         Some(Dialog::TorDetails) => tor_details(ctx, app),
         Some(Dialog::SendFile { .. }) => send_file(ctx, app),
         Some(Dialog::SaveFile { .. }) => save_file(ctx, app),
@@ -594,6 +601,7 @@ fn status(dialog: &Dialog) -> (bool, Option<Failure>) {
         | Dialog::CancelTransfer { busy, error, .. }
         | Dialog::RemoveFile { busy, error, .. } => (busy.is_some(), *error),
         Dialog::SendFile { error, .. } => (false, *error),
+        Dialog::Lifecycle(lifecycle) => (lifecycle.busy.is_some(), lifecycle.error),
         Dialog::TorDetails => (false, None),
     }
 }
@@ -1606,6 +1614,10 @@ struct ContactInfo {
     full_fingerprint: String,
     waiting: Option<Waiting>,
     verified: bool,
+    /// What the record can do.
+    standing: ContactStanding,
+    /// How many times their identity moved to new keys, once known.
+    key_changes: Option<u64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1625,6 +1637,8 @@ fn contact_info(app: &App, contact: UiContactId) -> Option<ContactInfo> {
         full_fingerprint: view.full_fingerprint.clone(),
         waiting: app.model.waiting(contact),
         verified: view.verified,
+        standing: view.standing,
+        key_changes: view.key_changes,
     })
 }
 
@@ -1689,6 +1703,12 @@ fn contact_details(ctx: &Context, app: &mut App) {
                     caption(ui, &theme, line);
                 });
             });
+            if let Some(words) =
+                monolith_ui_model::words::contact_standing(info.standing, info.key_changes)
+            {
+                ui.add_space(theme.space.xs);
+                caption(ui, &theme, &words);
+            }
             ui.add_space(theme.space.md);
             let output = TextField::new(("contact-name", contact), name)
                 .label("Name (only you see it)")

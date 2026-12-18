@@ -25,8 +25,8 @@ use std::path::PathBuf;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::data::{
-    BlockedView, ContactView, ConversationView, IdentityView, InvitationView, MessageView,
-    RequestMode, RequestView, RuntimeEvent, Service, Status, TorCheck, TransferReason,
+    BlockedView, ContactStanding, ContactView, ConversationView, IdentityView, InvitationView,
+    MessageView, RequestMode, RequestView, RuntimeEvent, Service, Status, TorCheck, TransferReason,
     TransferStatus, TransferView,
 };
 use crate::failure::Failure;
@@ -38,6 +38,10 @@ use crate::prose::Prose;
 use crate::protocol::{
     Command, CommandId, IdentitySnapshot, Outcome, ProfileOnDisk, SHARED_CARD_LABEL, Update,
 };
+
+mod lifecycle;
+
+pub use lifecycle::{Asked, Attention, Flow, Lifecycle, SheetPurpose, SheetStage, Step};
 
 /// How many messages a conversation reads at a time.
 pub const PAGE: usize = 100;
@@ -173,6 +177,8 @@ pub struct SidebarRow {
     pub waiting: Option<Waiting>,
     /// The contact was verified.
     pub verified: bool,
+    /// What the record of the contact can do.
+    pub standing: ContactStanding,
     /// The newest message, if any.
     pub latest: Option<MessageView>,
     /// The newest message in one line, at most [`present::PREVIEW_CHARS`]
@@ -334,6 +340,9 @@ pub struct Slice {
     told: BTreeSet<UiTransferId>,
     stale: bool,
     loading: bool,
+    /// Contacts that moved to new keys since they were first read in this
+    /// run: the conversation says so, calmly, until the user dismisses it.
+    pub moved: BTreeSet<UiContactId>,
     /// The rows of the sidebar, made when the contacts, conversations or
     /// unread counts change.
     rows: Vec<SidebarRow>,
@@ -377,6 +386,7 @@ impl Slice {
             state: RowState::Ended,
             waiting: None,
             verified: false,
+            standing: ContactStanding::Active,
             latest: None,
             preview: String::new(),
             unread: 0,
@@ -399,6 +409,7 @@ impl Slice {
                 written.get(&contact.id).copied().unwrap_or_default(),
             );
             row.verified = contact.verified;
+            row.standing = contact.standing;
             row.named = present::named(contact);
             rows.insert(contact.id, row);
         }
@@ -834,6 +845,10 @@ pub enum Dialog {
         /// Why it failed.
         error: Option<Failure>,
     },
+    /// The lifecycle of an identity: its recovery sheet, a move to new
+    /// keys, its end, the end of a restore, a contact in conflict, a
+    /// backup.
+    Lifecycle(Box<Lifecycle>),
 }
 
 impl Dialog {
@@ -855,6 +870,7 @@ impl Dialog {
             | Self::SaveFile { busy, .. }
             | Self::CancelTransfer { busy, .. }
             | Self::RemoveFile { busy, .. } => *busy,
+            Self::Lifecycle(lifecycle) => lifecycle.busy,
             Self::TorDetails | Self::SendFile { .. } => None,
         }
     }
@@ -878,6 +894,7 @@ impl Dialog {
             Self::SaveFile { transfer, .. }
             | Self::CancelTransfer { transfer, .. }
             | Self::RemoveFile { transfer, .. } => Some(transfer.identity()),
+            Self::Lifecycle(lifecycle) => lifecycle.identity,
             Self::NewIdentity { .. } | Self::TorDetails => None,
         }
     }
@@ -903,6 +920,11 @@ impl Dialog {
                 *error = Some(failure);
             }
             Self::SendFile { error, .. } => *error = Some(failure),
+            Self::Lifecycle(lifecycle) => {
+                lifecycle.busy = None;
+                lifecycle.asked = None;
+                lifecycle.error = Some(failure);
+            }
             Self::TorDetails => {}
         }
     }
@@ -926,6 +948,7 @@ impl Dialog {
             | Self::SaveFile { error, .. }
             | Self::CancelTransfer { error, .. }
             | Self::RemoveFile { error, .. } => *error,
+            Self::Lifecycle(lifecycle) => lifecycle.error,
             Self::TorDetails => None,
         }
     }
@@ -964,6 +987,7 @@ impl fmt::Debug for Dialog {
             Self::SaveFile { transfer, .. } => ("SaveFile", Some(transfer)),
             Self::CancelTransfer { transfer, .. } => ("CancelTransfer", Some(transfer)),
             Self::RemoveFile { transfer, .. } => ("RemoveFile", Some(transfer)),
+            Self::Lifecycle(lifecycle) => return lifecycle.fmt(f),
         };
         let mut out = f.debug_struct(kind);
         if let Some(handle) = handle {
@@ -1534,6 +1558,35 @@ impl Model {
         );
     }
 
+    /// Restores a profile from the backup file at `backup` (a path as the
+    /// user typed it), which opens under `passphrase`: the passphrase the
+    /// profile had when the backup was made. The profile is made where a
+    /// new one would be, and its identities restore until the user
+    /// finishes each with its recovery sheet.
+    pub fn restore_profile(&mut self, backup: &str, passphrase: Zeroizing<String>) {
+        if !matches!(self.phase, Phase::Welcome) {
+            return;
+        }
+        let backup = present::typed_path(backup);
+        if backup.is_empty() {
+            self.profile_error = Some(Failure::File);
+            return;
+        }
+        if passphrase.is_empty() {
+            self.profile_error = Some(Failure::UnusablePassphrase);
+            return;
+        }
+        self.phase = Phase::Opening;
+        self.profile_error = None;
+        self.issue(
+            Command::RestoreProfile {
+                backup: PathBuf::from(backup),
+                passphrase,
+            },
+            Pending::Profile(Phase::Welcome),
+        );
+    }
+
     /// Starts a session that keeps nothing.
     pub fn start_without_saving(&mut self) {
         if !matches!(self.phase, Phase::Welcome | Phase::Locked) {
@@ -1645,7 +1698,10 @@ impl Model {
     /// Whether the conversation of `contact` can take a message now: its
     /// contact is current, and nothing is being queued.
     pub fn can_send(&self, contact: UiContactId) -> bool {
-        let current = self.contact(contact).is_some();
+        let current = self
+            .contact(contact)
+            .is_some_and(|view| view.standing.open())
+            && self.identity_open(contact.identity());
         let sending = self
             .thread(contact)
             .is_some_and(|thread| thread.sending.is_some());
@@ -1793,6 +1849,11 @@ impl Model {
             return;
         }
         let mut dialog = dialog;
+        if matches!(dialog, Dialog::Lifecycle(_)) {
+            self.dialog = Some(dialog);
+            self.confirm_lifecycle();
+            return;
+        }
         // A file to send is prepared beside the conversation, not in the
         // dialog: the dialog closes once the runtime is asked.
         if let Dialog::SendFile {
@@ -1886,7 +1947,8 @@ impl Model {
             | Dialog::NewInvitation { .. }
             | Dialog::AddContact { .. }
             | Dialog::TorDetails
-            | Dialog::SendFile { .. } => None,
+            | Dialog::SendFile { .. }
+            | Dialog::Lifecycle(_) => None,
         };
         let Some(command) = command else {
             // Nothing to do: the dialog was only showing something.
@@ -1914,7 +1976,8 @@ impl Model {
             Dialog::OwnCard { .. }
             | Dialog::ShowInvitation { .. }
             | Dialog::TorDetails
-            | Dialog::SendFile { .. } => {}
+            | Dialog::SendFile { .. }
+            | Dialog::Lifecycle(_) => {}
         }
         self.dialog = Some(dialog);
     }
@@ -1977,7 +2040,19 @@ impl Model {
     /// Whether a file can be offered to `contact` now: a current contact
     /// that accepted, and a store that saves. The runtime decides again.
     pub fn can_offer(&self, contact: UiContactId) -> bool {
-        self.contact(contact).is_some_and(|view| view.accepted) && !self.storage_failed
+        self.contact(contact)
+            .is_some_and(|view| view.accepted && view.standing.open())
+            && self.identity_open(contact.identity())
+            && !self.storage_failed
+    }
+
+    /// Whether the identity `identity` still talks to its contacts: not once
+    /// its owner ended it.
+    pub fn identity_open(&self, identity: UiIdentityId) -> bool {
+        self.identities
+            .iter()
+            .find(|view| view.id == identity)
+            .is_none_or(|view| view.standing != crate::data::IdentityStanding::Ended)
     }
 
     /// Opens the dialog that sends a file to `contact`, with `path` if one
@@ -2557,6 +2632,21 @@ impl Model {
             )
             .collect();
         self.forgotten.extend(gone);
+        // A contact whose identity moved to new keys since the last read:
+        // its conversation says so (`docs/IDENTITY_LIFECYCLE.md` section 8).
+        for view in &contacts {
+            let before = slice
+                .contacts
+                .iter()
+                .find(|old| old.id == view.id)
+                .and_then(|old| old.key_changes);
+            if let (Some(before), Some(now)) = (before, view.key_changes) {
+                if now > before {
+                    slice.moved.insert(view.id);
+                }
+            }
+        }
+        slice.moved.retain(|contact| current.contains(contact));
         slice.contacts = contacts;
         slice.conversations = conversations;
         slice.requests = requests;
@@ -2780,7 +2870,13 @@ impl Model {
             dialog.set_error(failure);
             return;
         }
+        if matches!(dialog, Dialog::Lifecycle(_)) {
+            self.lifecycle_done(outcome);
+            return;
+        }
         let mut close = true;
+        // A dialog that follows this one.
+        let mut then: Option<Dialog> = None;
         let mut affected: Option<UiIdentityId> = dialog.identity();
         let mut message: Option<&'static str> = None;
         // A save that wrote the file but could not confirm it.
@@ -2814,6 +2910,14 @@ impl Model {
                 affected = Some(identity);
                 self.pending_select = Some(identity);
                 message = Some("Identity created.");
+                // Its recovery sheet comes next (`docs/IDENTITY_LIFECYCLE.md`
+                // section 5.3), except in a session that saves nothing.
+                if !self.ephemeral {
+                    then = Some(Dialog::Lifecycle(Box::new(Lifecycle::sheet(
+                        identity,
+                        SheetPurpose::Created,
+                    ))));
+                }
             }
             (
                 Dialog::AddContact {
@@ -2911,6 +3015,9 @@ impl Model {
         if close {
             self.dialog = None;
         }
+        if let Some(next) = then {
+            self.open(next);
+        }
         if let Some(identity) = affected {
             self.mark_identity(identity);
         }
@@ -3006,6 +3113,10 @@ impl Model {
                 }
             }
             RuntimeEvent::IdentityClosed(_) => self.identities_stale = true,
+            RuntimeEvent::IdentityChanged(identity) => {
+                self.identities_stale = true;
+                self.mark_identity(identity);
+            }
             RuntimeEvent::TransferOffered(transfer) => {
                 let contact = transfer.contact();
                 self.mark_identity(contact.identity());

@@ -115,6 +115,9 @@ fn check_names(name: &str, fingerprint: &str, no_name: bool) {
         accepted: true,
         verified: false,
         invitation: false,
+        standing: monolith_ui_model::ContactStanding::Active,
+        key_changes: None,
+        card_waiting: false,
     };
     let shown = contact_name(&contact);
     match &local {
@@ -127,6 +130,11 @@ fn check_names(name: &str, fingerprint: &str, no_name: bool) {
         name: local.clone(),
         fingerprint: fingerprint.to_owned(),
         full_fingerprint: String::new(),
+        recovery: monolith_ui_model::Recovery::Confirmed,
+        standing: monolith_ui_model::IdentityStanding::Active,
+        conflict: false,
+        key_changes: 0,
+        key_change: monolith_ui_model::KeyChange::None,
     };
     let shown = identity_name(&identity);
     match &local {

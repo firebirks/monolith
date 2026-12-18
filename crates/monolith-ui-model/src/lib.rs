@@ -15,19 +15,22 @@ pub mod model;
 pub mod present;
 pub mod prose;
 pub mod protocol;
+pub mod words;
 
 pub use data::{
-    BlockedView, ContactView, ConversationView, Deferral, IdentityView, InvitationView,
-    MessageView, RequestMode, RequestView, RuntimeEvent, Service, Status, TorCheck, TransferReason,
-    TransferStatus, TransferView,
+    BlockedView, ContactStanding, ContactView, ConversationView, Deferral, EvidenceView,
+    IdentityStanding, IdentityView, InvitationView, KeyChange, MessageView, ReachedView, Recovery,
+    RequestMode, RequestView, RestoreView, Room, RuntimeEvent, Service, SheetView, Status,
+    TorCheck, TransferReason, TransferStatus, TransferView,
 };
 pub use failure::Failure;
 pub use ids::{
     UiBlockedId, UiContactId, UiIdentityId, UiInvitationId, UiMessageId, UiRequestId, UiTransferId,
 };
 pub use model::{
-    Dialog, Model, Notice, NoticeKind, Phase, RowState, Selection, SidebarRow, Slice, Thread,
-    TorIndicator, TransferItem, TransferKey, TransferPhase, Unsent, Waiting,
+    Asked, Attention, Dialog, Flow, Lifecycle, Model, Notice, NoticeKind, Phase, RowState,
+    Selection, SheetPurpose, SheetStage, SidebarRow, Slice, Step, Thread, TorIndicator,
+    TransferItem, TransferKey, TransferPhase, Unsent, Waiting,
 };
 pub use prose::{Prose, Span};
 pub use protocol::{

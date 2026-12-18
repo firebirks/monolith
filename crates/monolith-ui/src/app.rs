@@ -219,6 +219,14 @@ pub(crate) struct ShownQr {
     pub(crate) matrix: QrMatrix,
 }
 
+/// The QR code of the recovery sheet shown: made once for that sheet, and
+/// wiped when it goes.
+pub(crate) struct SheetQr {
+    pub(crate) identity: UiIdentityId,
+    pub(crate) number: u64,
+    pub(crate) matrix: QrMatrix,
+}
+
 /// A card file asked for in "Add contact".
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CardFile {
@@ -266,6 +274,13 @@ pub struct App {
     pub(crate) passphrase_again: Zeroizing<String>,
     /// The QR code shown.
     pub(crate) qr: Option<ShownQr>,
+    /// The QR code of the recovery sheet shown, if one is.
+    pub(crate) sheet_qr: Option<SheetQr>,
+    /// The first start shows the restore of a backup in place of a new
+    /// profile.
+    pub(crate) show_restore: bool,
+    /// The path of the backup typed on the first start.
+    pub(crate) backup_path: String,
     /// A path the user typed to read a card from.
     pub(crate) card_path: String,
     /// The card file last asked for in "Add contact", while it is open.
@@ -338,6 +353,9 @@ impl App {
             passphrase: Zeroizing::new(String::with_capacity(SECRET_CAPACITY)),
             passphrase_again: Zeroizing::new(String::with_capacity(SECRET_CAPACITY)),
             qr: None,
+            sheet_qr: None,
+            show_restore: false,
+            backup_path: String::new(),
             card_path: String::new(),
             card_file: None,
             block_request: None,
@@ -681,6 +699,9 @@ mod tests {
                 accepted: true,
                 verified: false,
                 invitation: false,
+                standing: monolith_ui_model::ContactStanding::Active,
+                key_changes: None,
+                card_waiting: false,
             }],
             conversations: vec![
                 conversation(10, true, queued),
@@ -720,6 +741,11 @@ mod tests {
                                 name: None,
                                 fingerprint: String::new(),
                                 full_fingerprint: String::new(),
+                                recovery: monolith_ui_model::Recovery::Confirmed,
+                                standing: monolith_ui_model::IdentityStanding::Active,
+                                conflict: false,
+                                key_changes: 0,
+                                key_change: monolith_ui_model::KeyChange::None,
                             })
                             .collect(),
                     ),

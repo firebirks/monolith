@@ -93,6 +93,38 @@ pub enum Failure {
     /// The settings file named when Monolith was started was refused: on
     /// Tails it is not in the unlocked Persistent Storage.
     SettingsNotKept,
+    /// The code typed is not that of a sheet of this identity: a typing
+    /// error, or the sheet of another identity.
+    SheetMistyped,
+    /// The sheet typed was used by an earlier move to new keys.
+    SheetUsed,
+    /// A sheet of this identity, but not of its keys now.
+    SheetNotCurrent,
+    /// While restoring: a sheet of keys no contact showed this device yet.
+    SheetAhead,
+    /// While restoring: no contact showed this device its history yet.
+    NoContactYet,
+    /// While restoring: a contact showed a second history of the identity.
+    OwnConflict,
+    /// The identity cannot do this now (no sheet waits, it restores, it
+    /// ended, or a change of connection keys is under way).
+    NotNow,
+    /// The profile has no room left for this.
+    ProfileFull,
+    /// Nothing can be sent to this contact: it opens no connection.
+    ContactEnded,
+    /// The card of a contact that opens no connection: it must be removed
+    /// before it is added again.
+    ContactEndedCard,
+    /// A session that saves nothing has no profile to back up.
+    NoProfileToBackUp,
+    /// The backup file does not open with this passphrase, or is not a
+    /// backup, or was changed.
+    BackupDoesNotOpen,
+    /// The backup was made by an earlier experimental version.
+    EarlierBackup,
+    /// A profile exists already where the backup was to be restored.
+    ProfileExists,
     /// Something the app did not expect.
     Unexpected,
 }
@@ -135,9 +167,10 @@ impl Failure {
                  cannot open. Nothing was changed. Open it with that version or a later one."
             }
             Self::EarlierProfile => {
-                "This profile was made by an earlier test build of Monolith, which used another \
-                 protocol. This version cannot open it. Nothing was changed. To start a new \
-                 profile, move the folder elsewhere and start Monolith again."
+                "This profile was made by an earlier experimental version of Monolith, which \
+                 used another protocol. This version cannot open it, and left it untouched in \
+                 the folder shown below. To start a new profile, move the folder elsewhere and \
+                 start Monolith again."
             }
             Self::Disk => {
                 "The disk could not be read or written. Check that it is connected and has free \
@@ -208,6 +241,57 @@ impl Failure {
             Self::TorSettings => {
                 "These Tor settings cannot be used. Tor must be on this computer, and the \
                  cookie file needs its full path."
+            }
+            Self::SheetMistyped => {
+                "This code does not match a recovery sheet of this identity. Check each group \
+                 of characters and try again; spaces, dashes and small letters do not matter."
+            }
+            Self::SheetUsed => {
+                "This recovery sheet was already used to move to new keys, so it cannot be used \
+                 again. Use your newest sheet, and destroy this one."
+            }
+            Self::SheetNotCurrent => {
+                "This sheet belongs to this identity, but not to its current keys. Use your \
+                 newest sheet."
+            }
+            Self::SheetAhead => {
+                "This sheet is newer than anything your contacts have shown this device so far. \
+                 Ask your contacts again when more of them are online, then try again."
+            }
+            Self::NoContactYet => {
+                "No contact has shown this device your history yet. At least one contact must \
+                 be reached first. Ask your contacts again when they are online."
+            }
+            Self::OwnConflict => {
+                "A contact showed two different histories of this identity, so it cannot move \
+                 to new keys. Make a new identity, and tell your contacts in person or by phone."
+            }
+            Self::NotNow => "This identity cannot do this now.",
+            Self::ProfileFull => {
+                "Your profile has no room left for this. Remove contacts or identities you no \
+                 longer need, then try again."
+            }
+            Self::ContactEnded => {
+                "Nothing can be sent to this contact: Monolith no longer connects to it."
+            }
+            Self::ContactEndedCard => {
+                "Monolith no longer connects to this contact, and a card does not change that. \
+                 To add it again, remove it first."
+            }
+            Self::NoProfileToBackUp => {
+                "This session saves nothing, so there is no profile to back up."
+            }
+            Self::BackupDoesNotOpen => {
+                "This backup does not open with this passphrase. Use the passphrase the profile \
+                 had when the backup was made. If it still does not open, the file is not a \
+                 Monolith backup or it was changed."
+            }
+            Self::EarlierBackup => {
+                "This file comes from an earlier experimental version of Monolith, which used \
+                 another protocol. It cannot be restored. Nothing was changed."
+            }
+            Self::ProfileExists => {
+                "A profile is already in this folder. Monolith never replaces a profile."
             }
             Self::Unexpected => {
                 "Something went wrong. Try again; if it happens again, restart Monolith."

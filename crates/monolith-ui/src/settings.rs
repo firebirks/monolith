@@ -26,7 +26,8 @@ use monolith_ui_kit::tor_status::TorStatus;
 use monolith_ui_kit::{Button, Icon, icons};
 use monolith_ui_model::present::identity_name;
 use monolith_ui_model::{
-    Dialog, RequestMode, SHARED_CARD_LABEL, UiBlockedId, UiIdentityId, UiInvitationId,
+    Dialog, IdentityStanding, KeyChange, Recovery, RequestMode, SHARED_CARD_LABEL, SheetPurpose,
+    UiBlockedId, UiIdentityId, UiInvitationId,
 };
 
 use crate::app::{App, Effect, SettingsPage, ThemeChoice, View};
@@ -474,6 +475,14 @@ struct IdentityCard {
     /// The people it blocked: their short fingerprint, and whether they are
     /// being unblocked.
     blocked: Vec<(UiBlockedId, String, bool)>,
+    /// Where its recovery sheet stands.
+    recovery: Recovery,
+    /// What it can do.
+    standing: IdentityStanding,
+    /// A change of its connection keys is under way.
+    changing: bool,
+    /// A session that saves nothing: no sheet outlives it.
+    ephemeral: bool,
 }
 
 enum Action {
@@ -481,6 +490,15 @@ enum Action {
     Mode(UiIdentityId, RequestMode),
     Open(Dialog),
     Unblock(UiBlockedId),
+    Sheet(UiIdentityId),
+    Move(UiIdentityId),
+    End(UiIdentityId),
+    Finish(UiIdentityId),
+}
+
+/// What the row of the recovery sheet of an identity says of it.
+fn recovery_words(card: &IdentityCard) -> &'static str {
+    monolith_ui_model::words::recovery(card.standing, card.recovery)
 }
 
 /// What is said while requests are refused and invitations are active.
@@ -518,6 +536,10 @@ fn identities(ui: &mut Ui, app: &mut App, theme: &Theme) {
                     list.sort_by_key(|(_, label)| label != SHARED_CARD_LABEL);
                     list
                 }),
+                recovery: identity.recovery,
+                standing: identity.standing,
+                changing: identity.key_change != KeyChange::None,
+                ephemeral: app.model.ephemeral(),
                 blocked: slice.map_or_else(Vec::new, |slice| {
                     slice
                         .blocked
@@ -570,6 +592,10 @@ fn identities(ui: &mut Ui, app: &mut App, theme: &Theme) {
         Some(Action::Open(dialog)) => app.model.open(dialog),
         // Asked first: nothing is kept of them once they are unblocked.
         Some(Action::Unblock(blocked)) => app.unblock = Some(blocked),
+        Some(Action::Sheet(identity)) => app.model.open_sheet(identity, SheetPurpose::Waiting),
+        Some(Action::Move(identity)) => app.model.open_move(identity),
+        Some(Action::End(identity)) => app.model.open_end(identity),
+        Some(Action::Finish(identity)) => app.model.open_finish(identity),
         None => {}
     }
 }
@@ -656,6 +682,9 @@ fn identity_card(
     });
     if card.mode.is_some() && Some(mode) != card.mode {
         *action = Some(Action::Mode(id, mode));
+    }
+    if !card.ephemeral {
+        recovery_rows(ui, theme, card, action);
     }
 
     // The invitations of this identity, and what they do under its mode.
@@ -753,6 +782,68 @@ fn identity_card(
             });
             if position != last {
                 ui.add(Divider::horizontal());
+            }
+        }
+    });
+}
+
+/// The recovery of an identity: where its sheet stands, and what can be
+/// done with it (`docs/IDENTITY_LIFECYCLE.md` sections 5 and 6). A session
+/// that saves nothing has none of it.
+fn recovery_rows(ui: &mut Ui, theme: &Theme, card: &IdentityCard, action: &mut Option<Action>) {
+    let id = card.id;
+    ui.add_space(theme.space.md);
+    SectionHeader::new("Recovery").show(ui);
+    SettingsGroup::new(("recovery-rows", id)).show(ui, |rows| {
+        let waiting = card.standing == IdentityStanding::Active
+            && matches!(
+                card.recovery,
+                Recovery::Waiting | Recovery::WaitingElsewhere
+            );
+        let restoring = card.standing == IdentityStanding::Restoring;
+        let mut sheet = SettingsRow::new(("recovery-sheet", id), "Recovery sheet")
+            .description(recovery_words(card))
+            .icon(icons::KEY_ROUND);
+        if waiting || restoring {
+            sheet = sheet.navigates();
+        }
+        if rows.row(sheet).clicked() {
+            if waiting {
+                *action = Some(Action::Sheet(id));
+            } else if restoring {
+                *action = Some(Action::Finish(id));
+            }
+        }
+        // Moving and ending take the sheet: not once it was declined, nor
+        // while the identity restores or has ended.
+        let usable =
+            card.standing == IdentityStanding::Active && card.recovery != Recovery::Declined;
+        if usable {
+            let description = if card.changing {
+                "Not now: your contacts are still being moved to your last new keys."
+            } else {
+                "Replace the keys of this identity. Needs your newest recovery sheet."
+            };
+            let moving = rows.row(
+                SettingsRow::new(("move-keys", id), "Move to new keys")
+                    .description(description)
+                    .icon(icons::REFRESH_CW)
+                    .navigates(),
+            );
+            if moving.clicked() && !card.changing {
+                *action = Some(Action::Move(id));
+            }
+            let ending = rows.row(
+                SettingsRow::new(("end-identity", id), "End this identity")
+                    .description(
+                        "Tell your contacts it is over, for good. Needs your newest recovery \
+                         sheet.",
+                    )
+                    .icon(icons::BAN)
+                    .danger(),
+            );
+            if ending.clicked() {
+                *action = Some(Action::End(id));
             }
         }
     });
@@ -974,6 +1065,7 @@ fn data(ui: &mut Ui, app: &mut App, theme: &Theme) {
     }
     let ephemeral = app.model.ephemeral();
     let location = app.model.location().to_owned();
+    let mut back_up = false;
     SettingsGroup::new("data-where").show(ui, |rows| {
         if ephemeral {
             rows.row(
@@ -1001,17 +1093,33 @@ fn data(ui: &mut Ui, app: &mut App, theme: &Theme) {
                     .icon(icons::LOCK),
             );
             rows.row(
-                SettingsRow::new("only-copy", "The only copy")
+                SettingsRow::new("only-copy", "Where it exists")
                     .description(
-                        "Your identities exist only in this folder, and only your passphrase \
-                         opens it. Monolith keeps no backup. Removing or updating the program \
+                        "Your identities exist only in this folder and in the backups you make, \
+                         and only your passphrase opens them. Removing or updating the program \
                          leaves the folder as it is; deleting the folder deletes your \
-                         identities for good.",
+                         identities for good, unless you have a backup.",
                     )
                     .icon(icons::TRIANGLE_ALERT),
             );
+            let backup = rows.row(
+                SettingsRow::new("backup", "Back up your profile")
+                    .description(
+                        "Save a copy of your profile as a new file. With an identity's \
+                         recovery sheet, a backup lets you recover it on another device. \
+                         Messages and files are not in a backup.",
+                    )
+                    .icon(icons::SAVE)
+                    .navigates(),
+            );
+            if backup.clicked() {
+                back_up = true;
+            }
         }
     });
+    if back_up {
+        app.model.open_backup();
+    }
     section(ui, theme, "Privacy");
     SettingsGroup::new("data-privacy").show(ui, |rows| {
         rows.row(

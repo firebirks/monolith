@@ -71,11 +71,11 @@ use std::path::PathBuf;
 
 use monolith_ui_model::{
     BlockedView, Command, CommandId, ContactView, ConversationView, Deferral, Dialog, Failure,
-    IdentitySnapshot, IdentityView, InvitationView, MessageView, Model, NoticeKind, Outcome, Phase,
-    ProfileOnDisk, RequestMode, RequestView, RuntimeEvent, Selection, Service, Slice, Status,
-    TorCheck, TransferItem, TransferKey, TransferPhase, TransferReason, TransferStatus,
-    TransferView, UiBlockedId, UiContactId, UiIdentityId, UiInvitationId, UiMessageId, UiRequestId,
-    UiTransferId, Update,
+    Flow, IdentitySnapshot, IdentityView, InvitationView, MessageView, Model, NoticeKind, Outcome,
+    Phase, ProfileOnDisk, RequestMode, RequestView, RuntimeEvent, Selection, Service, SheetPurpose,
+    SheetStage, SheetView, Slice, Status, TorCheck, TransferItem, TransferKey, TransferPhase,
+    TransferReason, TransferStatus, TransferView, UiBlockedId, UiContactId, UiIdentityId,
+    UiInvitationId, UiMessageId, UiRequestId, UiTransferId, Update,
 };
 use proptest::prelude::*;
 use zeroize::Zeroizing;
@@ -362,6 +362,9 @@ fn forged_contact(contact: UiContactId) -> ContactView {
         accepted: true,
         verified: true,
         invitation: false,
+        standing: monolith_ui_model::ContactStanding::Active,
+        key_changes: None,
+        card_waiting: false,
     }
 }
 
@@ -573,6 +576,9 @@ impl Record {
             accepted: self.accepted,
             verified: self.verified,
             invitation: invited(self.person),
+            standing: monolith_ui_model::ContactStanding::Active,
+            key_changes: None,
+            card_waiting: false,
         }
     }
 
@@ -633,6 +639,11 @@ impl Identity {
             name: self.name.clone(),
             fingerprint: format!("ID{:02x} AAAA BBBB", self.id.bytes()[0]),
             full_fingerprint: String::new(),
+            recovery: monolith_ui_model::Recovery::Confirmed,
+            standing: monolith_ui_model::IdentityStanding::Active,
+            conflict: false,
+            key_changes: 0,
+            key_change: monolith_ui_model::KeyChange::None,
         }
     }
 
@@ -1605,6 +1616,31 @@ impl Env {
                 },
                 None => Outcome::Failed(Failure::NoSuchTransfer),
             },
+            // The sheet of an identity that has one; the steps after it
+            // take a code, which no step here types.
+            Command::ShowSheet(owner) => {
+                if self.find(*owner).is_some() {
+                    Outcome::Sheet(SheetView {
+                        qr: Zeroizing::new(vec![1; 109]),
+                        code: Zeroizing::new("A".repeat(58)),
+                        number: 1,
+                    })
+                } else {
+                    Outcome::Failed(Failure::NoSuchIdentity)
+                }
+            }
+            Command::RestoreProfile { .. }
+            | Command::SaveSheet { .. }
+            | Command::ConfirmSheet { .. }
+            | Command::DeclineSheet(_)
+            | Command::MoveToNewKeys { .. }
+            | Command::EndIdentity { .. }
+            | Command::RestoreProgress(_)
+            | Command::AskContacts(_)
+            | Command::FinishRestore { .. }
+            | Command::Conflict(_)
+            | Command::BackupPlace
+            | Command::SaveBackup { .. } => Outcome::Failed(Failure::Unexpected),
             Command::SaveTransfer {
                 transfer,
                 destination,
@@ -2813,6 +2849,19 @@ fn write_of(command: &Command) -> Option<Write> {
         Command::ResumeTransfer(transfer) => ("ResumeTransfer", Target::Transfer(*transfer)),
         Command::SavePlace(transfer) => ("SavePlace", Target::Transfer(*transfer)),
         Command::SaveTransfer { transfer, .. } => ("SaveTransfer", Target::Transfer(*transfer)),
+        Command::RestoreProfile { .. } => ("RestoreProfile", Target::None),
+        Command::ShowSheet(owner) => ("ShowSheet", Target::Identity(*owner)),
+        Command::SaveSheet { identity, .. } => ("SaveSheet", Target::Identity(*identity)),
+        Command::ConfirmSheet { identity, .. } => ("ConfirmSheet", Target::Identity(*identity)),
+        Command::DeclineSheet(owner) => ("DeclineSheet", Target::Identity(*owner)),
+        Command::MoveToNewKeys { identity, .. } => ("MoveToNewKeys", Target::Identity(*identity)),
+        Command::EndIdentity { identity, .. } => ("EndIdentity", Target::Identity(*identity)),
+        Command::RestoreProgress(owner) => ("RestoreProgress", Target::Identity(*owner)),
+        Command::AskContacts(owner) => ("AskContacts", Target::Identity(*owner)),
+        Command::FinishRestore { identity, .. } => ("FinishRestore", Target::Identity(*identity)),
+        Command::Conflict(contact) => ("Conflict", Target::Contact(*contact)),
+        Command::BackupPlace => ("BackupPlace", Target::None),
+        Command::SaveBackup { .. } => ("SaveBackup", Target::None),
     };
     Some(Write {
         command: name,
@@ -2859,6 +2908,12 @@ impl Captured {
                 ("CancelTransfer", Target::Transfer(*transfer))
             }
             Dialog::RemoveFile { transfer, .. } => ("RemoveFile", Target::Transfer(*transfer)),
+            // The model opens one of its own: the recovery sheet of an
+            // identity just made.
+            Dialog::Lifecycle(lifecycle) => (
+                "Lifecycle",
+                lifecycle.identity.map_or(Target::None, Target::Identity),
+            ),
         };
         Self { kind, target }
     }
@@ -2895,6 +2950,9 @@ impl Captured {
             "SaveFile" => "SaveTransfer",
             "CancelTransfer" => "CancelTransfer",
             "RemoveFile" => "RemoveTransfer",
+            // From its first step it reads the sheet to show; no code is
+            // typed here, so nothing else is asked.
+            "Lifecycle" => "ShowSheet",
             _ => return None,
         };
         Some(Write {
@@ -3537,6 +3595,37 @@ impl World {
 
     /// Takes the commands the step made, and checks them and the state.
     fn finish(&mut self, round: Round) {
+        // The one dialog the model opens itself: the recovery sheet of an
+        // identity the user just made, in its first step, once the dialog
+        // that made it is answered (`IDENTITY_LIFECYCLE.md` section 5.3).
+        if let Some(dialog @ Dialog::Lifecycle(lifecycle)) = self.model.dialog() {
+            let captured = Captured::of(dialog);
+            if self.track.captured != Some(captured) {
+                assert_eq!(
+                    self.track.captured.map(|before| before.kind),
+                    Some("NewIdentity"),
+                    "a lifecycle dialog opened by itself"
+                );
+                assert!(
+                    matches!(
+                        lifecycle.flow,
+                        Flow::Sheet {
+                            purpose: SheetPurpose::Created,
+                            stage: SheetStage::Explain,
+                            ..
+                        }
+                    ),
+                    "{lifecycle:?}"
+                );
+                assert!(
+                    lifecycle
+                        .identity
+                        .is_some_and(|identity| self.env.made.contains(&identity)),
+                    "the sheet of an identity the user did not make"
+                );
+                self.track.captured = Some(captured);
+            }
+        }
         let commands = self.model.take_commands();
         let mut writes = Vec::new();
         for (id, command) in &commands {

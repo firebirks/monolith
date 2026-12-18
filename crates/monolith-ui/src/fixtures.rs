@@ -6,11 +6,13 @@ use monolith_ui_kit::toast::Kind;
 use std::path::PathBuf;
 
 use monolith_ui_model::{
-    BlockedView, Command, ContactView, ConversationView, Deferral, Dialog, Failure,
-    IdentitySnapshot, IdentityView, InvitationView, MessageView, Model, Outcome, ProfileOnDisk,
-    RequestMode, RequestView, RuntimeEvent, SHARED_CARD_LABEL, Service, Status, TorCheck,
-    TransferReason, TransferStatus, TransferView, UiBlockedId, UiContactId, UiIdentityId,
-    UiInvitationId, UiMessageId, UiRequestId, UiTransferId, Update,
+    BlockedView, Command, ContactStanding, ContactView, ConversationView, Deferral, Dialog,
+    EvidenceView, Failure, IdentitySnapshot, IdentityStanding, IdentityView, InvitationView,
+    KeyChange, MessageView, Model, Outcome, ProfileOnDisk, ReachedView, Recovery, RequestMode,
+    RequestView, RestoreView, Room, RuntimeEvent, SHARED_CARD_LABEL, Service, SheetPurpose,
+    SheetStage, SheetView, Status, Step, TorCheck, TransferReason, TransferStatus, TransferView,
+    UiBlockedId, UiContactId, UiIdentityId, UiInvitationId, UiMessageId, UiRequestId, UiTransferId,
+    Update,
 };
 use zeroize::Zeroizing;
 
@@ -106,7 +108,68 @@ pub const NAMES: &[&str] = &[
     "dialog-save-file-exists",
     "dialog-stop-transfer",
     "dialog-remove-file",
+    // The lifecycle of an identity, with a synthetic sheet.
+    "sheet-explain",
+    "sheet-show",
+    "sheet-print",
+    "sheet-printed",
+    "sheet-check",
+    "sheet-check-mistyped",
+    "sheet-checked",
+    "sheet-decline",
+    "sheet-waiting",
+    "sheet-elsewhere",
+    "sheet-moved",
+    "settings-recovery",
+    "settings-recovery-declined",
+    "move-explain",
+    "move-enter",
+    "move-used",
+    "end-explain",
+    "end-enter",
+    "identity-ended",
+    "restoring",
+    "finish-none",
+    "finish-progress",
+    "finish-ahead",
+    "finish-own-conflict",
+    "contact-conflict",
+    "dialog-conflict",
+    "contact-ended",
+    "contact-not-kept",
+    "contact-moved",
+    "contact-details-moved",
+    "dialog-backup",
+    "dialog-backup-saved",
+    "dialog-backup-ephemeral",
+    "restore-backup",
+    "restore-backup-error",
+    "restore-earlier-backup",
+    "earlier-profile",
 ];
+
+/// The QR form of a synthetic recovery sheet: 109 bytes in its layout
+/// (`PROTOCOL.md` section 19.1) that are no real sheet.
+pub fn synthetic_sheet_qr() -> Vec<u8> {
+    let mut bytes = vec![0x01];
+    bytes.extend([0x5A; 32]);
+    bytes.extend(1_u64.to_be_bytes());
+    bytes.extend((0..32).map(|n: u8| n.wrapping_mul(37)));
+    bytes.extend((0..32).map(|n: u8| n.wrapping_mul(91).wrapping_add(7)));
+    bytes.extend([0xC3, 0x5E, 0x10, 0x9B]);
+    bytes
+}
+
+/// The typed form of the synthetic sheet: 58 characters of base32.
+pub const SYNTHETIC_CODE: &str = "KQ7MZ4RT2WPLXNEB6D3HVC5JAYSG7UFKQ2MZ4RTWPLXNE6BD3HVCJ5AYSG";
+
+fn synthetic_sheet(number: u64) -> SheetView {
+    SheetView {
+        qr: Zeroizing::new(synthetic_sheet_qr()),
+        code: Zeroizing::new(SYNTHETIC_CODE.to_owned()),
+        number,
+    }
+}
 
 /// A transfer of Alice's conversation, as the runtime lists it.
 fn transfer(
@@ -214,16 +277,16 @@ fn transfers_ended() -> Vec<TransferView> {
 }
 
 /// An invitation of the personal identity, as the runtime gives it: the
-/// card of [`OWN_CARD`] with an invitation, signed again (310 characters).
-const INVITATION_CARD: &str = "MONOLITH1:AHLVVGABQKYQVN6VJP7NHSLEA45A5YLS6PNKMIZFV4BBU2HXA5IRVBJA6AEYSMFHKR2IW7O4WQ7POWQNX45A2JRYDL2OXJFJR2VJWTTKAAAAAAAAAAAACAMBHF3Q5KD5C5PVNI2UM3BUY7WMZOGYVENU5Y32EXPWB5NY7SNTSQAVYHUKAPMX6QVW4CSMQE27PMWZNH3Y3L4EIHCSHRC3PVCPQCSVQ7NFSSP3I6GNUZ27VMF6J7LFD3DL3NEP47TSEF3WWBLUD7YE6D5KZOISHXNDMW35JZOPIOH2W53ZKMHQ";
+/// card of [`OWN_CARD`] with an invitation (268 characters).
+pub const INVITATION_CARD: &str = "MONOLITH1:NLL7DS2TUEVZ5AT7ZNQKIA5OINBGWRTKIAP6XRH2QA6ZJXET7JHMJRQQL5SXZAKBXX54JHEPDRKQNHHM23TLZJLAOPNSYSOB5AJMDM4KHQJF3YTGSUXKBRL2TTME2RIF3ONUMWYZD5KLLOCZQARRV4PZG7I36TDYMXNUIMBPGUST6YXQVBPF7QHQB6P3EXCXWPK5XOFK3QEBUYHO4UCLJ473CBQ3DK6SFYLD6B464QD7YQHBIDL3MQCLVS74SAI4DO";
 
 /// An invitation of someone else, as the field of "Add contact" takes it:
 /// the card of I of the vectors of `PROTOCOL.md` section 16.1 with an
 /// invitation, signed again.
-const DANA_INVITATION: &str = "MONOLITH1:AE6UAF6D5BBYSWUSW4FKOTI3P26JZGBMZ4XMJFUMYDGVL4JK6RTAZXU63N6XW7OBWTJVWYOC5TSDKNZ7QNB4QW3YM5G237D6CRXYQK2PAAAAAAAAAAAACAPNJEUMMKGRYLDOV2IDHCIFTFLBFFMSOOS4MP4TMNWBIYKKZBZX2EA2OPYMLYNZ2SHCY32AOGR6LWNSQWC77LLHS54UNW4JBNUNEW6U3SBDYYN3U5YKASB5LNWLHDKHTM5Z73YXPXEKHRWE2J6NPPY64LUR5RNZCQKKWAA56VIOZJFSQMNON4BQ";
+const DANA_INVITATION: &str = "MONOLITH1:V4ZA643MEH3WUW5ND3H5MGMAT2DQ7WIS3U2PQYDNBXJ7Y24Q7I6KE65J4A3DSZIHNQX67QFFZNSWIYEY3NLNNKQUZ2MBAIKOLUMMBZLX2CBYDKVJVLMSRZCNZ3MG6CNDYLOODRLTTXXG7PBXJE6QBUT5LLFQKQOL3FR6MF3AANNHCISLQTSM5ESPJTZ7KXAYPHVAURRB3M32D2R5ETFSZWDZNGLT5535OLEPVRSROR6CO64VET7LDSCY4CKDOVT22B";
 
 /// A card cut short, as a paste that missed its end.
-const CUT_CARD: &str = "MONOLITH1:AE6UAF6D5BBYSWUSW4FKOTI3P26JZGBMZ4XMJFUMYDGVL4JK6RTAZXU63N6XW7OBWTJVWYOC5TSDKNZ7QNB4QW3YM5G237D6CRXYQK2P";
+const CUT_CARD: &str = "MONOLITH1:V4ZA643MEH3WUW5ND3H5MGMAT2DQ7WIS3U2PQYDNBXJ7Y24Q7I6KE65J4A3DSZIHNQX67QFFZNSWIYEY3NLNNKQUZ2MBAIKOLUMMBZLX";
 
 fn identity(n: u8) -> UiIdentityId {
     UiIdentityId::from_bytes([n; 16])
@@ -244,7 +307,7 @@ const OWN_FP: &str = "M0N0 L1TH 7QZK 4WPE 9RTD 2XBC";
 const WORK_FP: &str = "W0RK 4ZQP 8TNM 2KLE 6XRD 9VBC";
 
 /// The card of the personal identity, as the runtime gives it.
-const OWN_CARD: &str = "MONOLITH1:AHLVVGABQKYQVN6VJP7NHSLEA45A5YLS6PNKMIZFV4BBU2HXA5IRVBJA6AEYSMFHKR2IW7O4WQ7POWQNX45A2JRYDL2OXJFJR2VJWTTKAAAAAAAAAAAACAMBHF3Q5KD5C5PVNI2UM3BUY7WMZOGYVENU5Y32EXPWB5NY7SNTSQAN4L47JWL3SCBZOLLAFXTZ6JK2RASOSQAL43SXXBA7ALY33GZ4R6QTXCN2RKXEPYRJ4PSJ34NEEL2XOAWXID2XQRJPDV3EHRZSDSKMAM";
+pub const OWN_CARD: &str = "MONOLITH1:OAQNCFVWUUCXTCEV76YHZUU2PG3NEJNEEHL56OFTLXUNJZDIMOOALKWQ2H5XRYHP5E7ZLWJ3IL5TXMANR22JPT3IFSQVZ5Y32D7IW22U4I6I7WWKOAGSAZGVBRHBJAARYVPQO3RSNT5RGLLLVVDQVZSG2R2ZQA6B44WGKZY4IPEJRZD4PRLBQYEXPSXEZBBX5CS4C6M334BSAOJJPHHJZYC25RZ43FKSSUFQ7EMO";
 
 /// Names and words long enough to find where the screens cut or wrap.
 const LONG_IDENTITY: &str = "Personal identity for friends, family and the Thursday climbing group";
@@ -295,6 +358,9 @@ fn contact_view(
         accepted,
         verified: id == contact(1, 10),
         invitation: true,
+        standing: monolith_ui_model::ContactStanding::Active,
+        key_changes: None,
+        card_waiting: false,
     }
 }
 
@@ -457,6 +523,18 @@ struct Builder {
     nameless_request: bool,
     /// The file transfers of the personal identity.
     transfers: Vec<TransferView>,
+    /// Where the recovery sheet of the personal identity stands.
+    recovery: Recovery,
+    /// What the personal identity can do.
+    standing: IdentityStanding,
+    /// A contact showed the personal identity a second history of itself.
+    own_conflict: bool,
+    /// How many times the personal identity moved to new keys.
+    key_changes: u64,
+    /// What Alice's record can do.
+    alice: ContactStanding,
+    /// How many times Alice's identity moved to new keys.
+    alice_key_changes: Option<u64>,
 }
 
 impl Builder {
@@ -476,6 +554,12 @@ impl Builder {
             no_requests: false,
             nameless_request: false,
             transfers: Vec::new(),
+            recovery: Recovery::Confirmed,
+            standing: IdentityStanding::Active,
+            own_conflict: false,
+            key_changes: 0,
+            alice: ContactStanding::Active,
+            alice_key_changes: Some(0),
         }
     }
 
@@ -538,12 +622,22 @@ impl Builder {
                     name: Some(if self.long { LONG_IDENTITY } else { "Personal" }.to_owned()),
                     fingerprint: OWN_FP.to_owned(),
                     full_fingerprint: full(OWN_FP),
+                    recovery: self.recovery,
+                    standing: self.standing,
+                    conflict: self.own_conflict,
+                    key_changes: self.key_changes,
+                    key_change: KeyChange::None,
                 },
                 IdentityView {
                     id: identity(2),
                     name: Some("Work".to_owned()),
                     fingerprint: WORK_FP.to_owned(),
                     full_fingerprint: full(WORK_FP),
+                    recovery: monolith_ui_model::Recovery::Confirmed,
+                    standing: monolith_ui_model::IdentityStanding::Active,
+                    conflict: false,
+                    key_changes: 0,
+                    key_change: monolith_ui_model::KeyChange::None,
                 },
             ])),
             Command::LoadIdentity(id) if *id == personal => {
@@ -569,6 +663,33 @@ impl Builder {
             Command::OwnCard(id) if *id == personal => {
                 Some(Outcome::Card(Zeroizing::new(OWN_CARD.to_owned())))
             }
+            Command::ShowSheet(id) if *id == personal => Some(Outcome::Sheet(synthetic_sheet(
+                self.key_changes.saturating_add(1),
+            ))),
+            Command::RestoreProgress(id) if *id == personal => Some(Outcome::Progress {
+                progress: self.progress(),
+                evidence: self.own_conflict.then(|| EvidenceView {
+                    key_change: 2,
+                    held: None,
+                    other: "7QKZ M4RT 2WPL XNEB 6D3H VC5J AYSG UFKQ 2MZ4 RTWP LXNE 6BD3 HVCJ"
+                        .to_owned(),
+                }),
+            }),
+            Command::AskContacts(id) if *id == personal => Some(Outcome::Asked(3)),
+            Command::Conflict(asked) if *asked == contact(1, 10) => {
+                Some(Outcome::Evidence(Some(EvidenceView {
+                    key_change: 1,
+                    held: Some(
+                        "AF3K 72PQ 9XZT M4LB D8EV 61RC KQ7M Z4RT 2WPL XNEB 6D3H VC5J AYSG"
+                            .to_owned(),
+                    ),
+                    other: "C2NW 7HQA 4KTR 9MZE LC3D V8XP B6D3 HVCJ 5AYS G7UF KQ2M Z4RT WPLX"
+                        .to_owned(),
+                })))
+            }
+            Command::BackupPlace => Some(Outcome::BackupPlace(PathBuf::from(
+                "/home/user/Downloads/monolith-profile.backup",
+            ))),
             Command::LoadMessages { contact: asked, .. } => {
                 let messages = if *asked == contact(1, 10) {
                     alice_messages(self.queued_tail, self.long)
@@ -595,6 +716,28 @@ impl Builder {
             }
             _ => None,
         }
+    }
+
+    /// What the contacts showed the personal identity, restoring: none
+    /// before it was asked, then Alice and Bob.
+    fn progress(&self) -> RestoreView {
+        let reached = if self.standing == IdentityStanding::Restoring && self.key_changes > 0 {
+            vec![
+                ReachedView {
+                    contact: Some(contact(1, 10)),
+                    fingerprint: ALICE_FP.to_owned(),
+                    key_changes: 2,
+                },
+                ReachedView {
+                    contact: Some(contact(1, 11)),
+                    fingerprint: BOB_FP.to_owned(),
+                    key_changes: 1,
+                },
+            ]
+        } else {
+            Vec::new()
+        };
+        RestoreView { held: 1, reached }
     }
 
     /// What the runtime says of the personal identity.
@@ -683,7 +826,11 @@ impl Builder {
         IdentitySnapshot {
             identity: personal,
             contacts: vec![
-                contact_view(alice, Some(alice_name), ALICE_FP, true),
+                ContactView {
+                    standing: self.alice,
+                    key_changes: self.alice_key_changes,
+                    ..contact_view(alice, Some(alice_name), ALICE_FP, true)
+                },
                 contact_view(bob, Some("Bob at work"), BOB_FP, true),
                 ContactView {
                     invitation: self.carol_invited,
@@ -1148,7 +1295,268 @@ pub fn fixture(name: &str) -> Option<App> {
             });
             builder.app()
         }
-        name => return dialog(name),
+        name => return lifecycle(name).or_else(|| dialog(name)),
+    };
+    Some(app)
+}
+
+/// The personal identity with its sheet where `recovery` says, and
+/// `standing`, shown in Alice's conversation.
+fn identity_in(recovery: Recovery, standing: IdentityStanding) -> Builder {
+    let mut builder = Builder::new().started(true);
+    builder.recovery = recovery;
+    builder.standing = standing;
+    builder.ready().open(contact(1, 10))
+}
+
+/// The sheet flow of the personal identity, at `stage`.
+fn sheet_at(purpose: SheetPurpose, stage: SheetStage) -> Builder {
+    let mut builder = identity_in(Recovery::Waiting, IdentityStanding::Active);
+    builder.model.open_sheet(identity(1), purpose);
+    if stage != SheetStage::Explain {
+        // Shown first, as the user asked.
+        builder.model.sheet_step(SheetStage::Show);
+        builder.settle();
+        builder.model.sheet_step(stage);
+    }
+    builder
+}
+
+/// Types `text` into the field of the code or of the path of the open
+/// lifecycle dialog.
+fn typed(builder: &mut Builder, code: &str, place: &str) {
+    if let Some(field) = builder.model.lifecycle_code_mut() {
+        field.push_str(code);
+    }
+    if let Some(field) = builder.model.lifecycle_place_mut() {
+        field.push_str(place);
+    }
+}
+
+/// Answers the command the open dialog waits for with `outcome`.
+fn answered(builder: &mut Builder, outcome: &Outcome) {
+    let outcome = outcome.clone();
+    builder.answer(move |command| match command {
+        Command::LoadIdentities
+        | Command::LoadIdentity(_)
+        | Command::LoadMessages { .. }
+        | Command::CheckTor => None,
+        _ => Some(outcome.clone()),
+    });
+}
+
+/// The states of the lifecycle of an identity.
+fn lifecycle(name: &str) -> Option<App> {
+    let personal = identity(1);
+    let alice = contact(1, 10);
+    let app = match name {
+        "sheet-explain" => sheet_at(SheetPurpose::Created, SheetStage::Explain).app(),
+        "sheet-show" => sheet_at(SheetPurpose::Created, SheetStage::Show).app(),
+        "sheet-print" => {
+            let mut builder = sheet_at(SheetPurpose::Created, SheetStage::Print);
+            typed(&mut builder, "", "/home/user/sheet.html");
+            builder.app()
+        }
+        "sheet-printed" => {
+            let mut builder = sheet_at(SheetPurpose::Created, SheetStage::Print);
+            typed(&mut builder, "", "/home/user/sheet.html");
+            builder.model.confirm();
+            answered(&mut builder, &Outcome::FileSaved { confirmed: true });
+            builder.app()
+        }
+        "sheet-check" => {
+            let mut builder = sheet_at(SheetPurpose::Created, SheetStage::Check);
+            typed(&mut builder, "KQ7M Z4RT 2WPL XNEB 6D3H", "");
+            builder.app()
+        }
+        "sheet-check-mistyped" => {
+            let mut builder = sheet_at(SheetPurpose::Created, SheetStage::Check);
+            typed(&mut builder, "KQ7M Z4RT 2WPL XNEB 6D3H VC5J AYSG", "");
+            builder.model.confirm();
+            answered(&mut builder, &Outcome::Failed(Failure::SheetMistyped));
+            builder.app()
+        }
+        "sheet-checked" => {
+            let mut builder = sheet_at(SheetPurpose::Created, SheetStage::Check);
+            typed(&mut builder, SYNTHETIC_CODE, "");
+            builder.model.confirm();
+            answered(&mut builder, &Outcome::Done);
+            builder.app()
+        }
+        "sheet-decline" => sheet_at(SheetPurpose::Created, SheetStage::Decline).app(),
+        "sheet-waiting" => identity_in(Recovery::Waiting, IdentityStanding::Active).app(),
+        "sheet-elsewhere" => {
+            let mut builder = identity_in(Recovery::WaitingElsewhere, IdentityStanding::Active);
+            builder.model.open_sheet(personal, SheetPurpose::Waiting);
+            builder.app()
+        }
+        "sheet-moved" => {
+            let mut builder = Builder::new().started(true);
+            builder.key_changes = 1;
+            let mut builder = builder.ready().open(alice);
+            builder.model.open_sheet(personal, SheetPurpose::Moved);
+            builder.model.sheet_step(SheetStage::Show);
+            builder.settle();
+            builder.app()
+        }
+        "settings-recovery" => settings(
+            identity_in(Recovery::Waiting, IdentityStanding::Active).app(),
+            SettingsPage::Identities,
+        ),
+        "settings-recovery-declined" => settings(
+            identity_in(Recovery::Declined, IdentityStanding::Active).app(),
+            SettingsPage::Identities,
+        ),
+        "move-explain" => {
+            let mut app = identity_in(Recovery::Confirmed, IdentityStanding::Active).app();
+            app.model.open_move(personal);
+            app
+        }
+        "move-enter" | "move-used" => {
+            let mut builder = identity_in(Recovery::Confirmed, IdentityStanding::Active);
+            builder.model.open_move(personal);
+            builder.model.lifecycle_step(Step::Enter);
+            typed(&mut builder, SYNTHETIC_CODE, "");
+            if name == "move-used" {
+                builder.model.confirm();
+                answered(&mut builder, &Outcome::Failed(Failure::SheetUsed));
+            }
+            builder.app()
+        }
+        "end-explain" => {
+            let mut app = identity_in(Recovery::Confirmed, IdentityStanding::Active).app();
+            app.model.open_end(personal);
+            app
+        }
+        "end-enter" => {
+            let mut builder = identity_in(Recovery::Confirmed, IdentityStanding::Active);
+            builder.model.open_end(personal);
+            builder.model.lifecycle_step(Step::Enter);
+            typed(&mut builder, SYNTHETIC_CODE, "");
+            builder.app()
+        }
+        "identity-ended" => identity_in(Recovery::Confirmed, IdentityStanding::Ended).app(),
+        "restoring" => identity_in(Recovery::WaitingElsewhere, IdentityStanding::Restoring).app(),
+        "finish-none" | "finish-progress" | "finish-ahead" | "finish-own-conflict" => {
+            let mut builder = Builder::new().started(true);
+            builder.recovery = Recovery::WaitingElsewhere;
+            builder.standing = IdentityStanding::Restoring;
+            builder.key_changes = u64::from(name != "finish-none");
+            builder.own_conflict = name == "finish-own-conflict";
+            let mut builder = builder.ready().open(alice);
+            builder.model.open_finish(personal);
+            builder.settle();
+            if name == "finish-progress" || name == "finish-ahead" {
+                builder.model.ask_contacts();
+                builder.settle();
+                builder.model.set_understood(true);
+                typed(&mut builder, SYNTHETIC_CODE, "");
+            }
+            if name == "finish-ahead" {
+                builder.model.confirm();
+                answered(&mut builder, &Outcome::Failed(Failure::SheetAhead));
+            }
+            builder.app()
+        }
+        "contact-conflict" | "dialog-conflict" => {
+            let mut builder = Builder::new().started(true);
+            builder.alice = ContactStanding::Conflict;
+            let mut builder = builder.ready().open(alice);
+            if name == "dialog-conflict" {
+                builder.model.open_conflict(alice);
+                builder.settle();
+            }
+            builder.app()
+        }
+        "contact-ended" => {
+            let mut builder = Builder::new().started(true);
+            builder.alice = ContactStanding::Ended;
+            builder.ready().open(alice).app()
+        }
+        "contact-not-kept" => {
+            let mut builder = Builder::new().started(true);
+            builder.alice = ContactStanding::NotKept(Room::Contact);
+            builder.ready().open(alice).app()
+        }
+        "contact-moved" | "contact-details-moved" => {
+            // Read once before Alice moved, and once after.
+            let mut builder = Builder::new().started(true).ready().open(alice);
+            builder.alice_key_changes = Some(1);
+            builder
+                .model
+                .apply(Update::Event(RuntimeEvent::IdentityChanged(personal)));
+            builder.settle();
+            if name == "contact-details-moved" {
+                builder.model.open(Dialog::ContactDetails {
+                    contact: alice,
+                    name: "Alice Martin".to_owned(),
+                    busy: None,
+                    error: None,
+                });
+            }
+            builder.app()
+        }
+        "dialog-backup" => {
+            let mut builder = Builder::new().started(true).ready().open(alice);
+            builder.model.open_backup();
+            builder.settle();
+            builder.app()
+        }
+        "dialog-backup-saved" => {
+            let mut builder = Builder::new().started(true).ready().open(alice);
+            builder.model.open_backup();
+            builder.settle();
+            builder.model.confirm();
+            answered(&mut builder, &Outcome::FileSaved { confirmed: true });
+            builder.app()
+        }
+        "dialog-backup-ephemeral" => {
+            let mut builder = Builder::new().started(false);
+            builder.ephemeral = true;
+            let mut builder = builder.ready();
+            builder.model.open_backup();
+            builder.app()
+        }
+        "restore-backup" => {
+            let mut app = Builder::new().started(false).app();
+            app.show_restore = true;
+            app.backup_path = "/media/user/USB/monolith-profile.backup".to_owned();
+            app
+        }
+        "restore-backup-error" | "restore-earlier-backup" => {
+            let mut builder = Builder::new().started(false);
+            builder.model.restore_profile(
+                "/media/user/USB/monolith-profile.backup",
+                Zeroizing::new("wrong".to_owned()),
+            );
+            let failure = if name == "restore-backup-error" {
+                Failure::BackupDoesNotOpen
+            } else {
+                Failure::EarlierBackup
+            };
+            builder.answer(|command| match command {
+                Command::RestoreProfile { .. } => Some(Outcome::Failed(failure)),
+                _ => None,
+            });
+            let mut app = builder.app();
+            app.show_restore = true;
+            app.backup_path = "/media/user/USB/monolith-profile.backup".to_owned();
+            app
+        }
+        "earlier-profile" => {
+            let mut builder = Builder::new().started(true);
+            builder
+                .model
+                .unlock(Zeroizing::new("correct horse".to_owned()));
+            builder.answer(|command| match command {
+                Command::OpenProfile { .. } => Some(Outcome::Failed(Failure::EarlierProfile)),
+                _ => None,
+            });
+            let mut app = builder.app();
+            app.show_location = true;
+            app
+        }
+        _ => return None,
     };
     Some(app)
 }

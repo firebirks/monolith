@@ -273,6 +273,7 @@ async fn open<B: TorBackend + 'static>(
             (Command::OpenProfile { passphrase }, Some(dir)) => {
                 Messenger::open(dir, &passphrase, (setup.backend)())
                     .map(|messenger| (messenger, false))
+                    .map_err(Opening::Open)
             }
             (Command::CreateProfile { passphrase }, Some(dir)) => {
                 // The data directory itself is made by the vault, private;
@@ -282,8 +283,29 @@ async fn open<B: TorBackend + 'static>(
                 }
                 Messenger::create(dir, &passphrase, (setup.backend)())
                     .map(|messenger| (messenger, false))
+                    .map_err(Opening::Open)
             }
-            (Command::OpenProfile { .. } | Command::CreateProfile { .. }, None) => {
+            (Command::RestoreProfile { backup, passphrase }, Some(dir)) => {
+                // Read here, off the window's thread, as a card file is
+                // read: a regular file of this computer, of a bounded size.
+                match crate::files::read_backup(&backup) {
+                    Ok(bytes) => {
+                        if let Some(parent) = dir.parent() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                        Messenger::restore(dir, &bytes, &passphrase, (setup.backend)())
+                            .map(|messenger| (messenger, false))
+                            .map_err(Opening::Restore)
+                    }
+                    Err(failure) => Err(Opening::Read(failure)),
+                }
+            }
+            (
+                Command::OpenProfile { .. }
+                | Command::CreateProfile { .. }
+                | Command::RestoreProfile { .. },
+                None,
+            ) => {
                 if !out.done(command, Outcome::Failed(Failure::Disk)).await {
                     return None;
                 }
@@ -314,7 +336,11 @@ async fn open<B: TorBackend + 'static>(
                 return Some((messenger, command, outcome));
             }
             Err(error) => {
-                let failure = Outcome::Failed(convert::open_error(error));
+                let failure = Outcome::Failed(match error {
+                    Opening::Open(error) => convert::open_error(error),
+                    Opening::Restore(error) => convert::restore_error(error),
+                    Opening::Read(failure) => failure,
+                });
                 if !out.done(command, failure).await {
                     return None;
                 }
@@ -322,6 +348,54 @@ async fn open<B: TorBackend + 'static>(
         }
     }
     None
+}
+
+/// Why a profile did not open.
+enum Opening {
+    /// Opening or creating it failed.
+    Open(monolith_runtime::OpenError),
+    /// The backup did not restore.
+    Restore(monolith_runtime::OpenError),
+    /// The backup could not be read.
+    Read(Failure),
+}
+
+/// The name a backup is suggested under.
+const BACKUP_NAME: &str = "monolith-profile.backup";
+
+/// What a command that takes a recovery sheet ended with.
+fn sheet_done(result: Result<(), api::SheetError>) -> Finished {
+    Finished::Outcome(match result {
+        Ok(()) => Outcome::Done,
+        Err(error) => Outcome::Failed(convert::sheet_error(error)),
+    })
+}
+
+/// Why the end of a restore was refused, in the words of a restore
+/// (`docs/IDENTITY_LIFECYCLE.md` section 6.3): a sheet of a state no
+/// contact showed yet is ahead, and an identity cannot finish while a
+/// second history of it was shown or before any contact was reached.
+fn finish_failure<B: TorBackend + 'static>(
+    messenger: &Messenger<B>,
+    identity: &api::IdentityId,
+    error: api::SheetError,
+) -> Failure {
+    match error {
+        api::SheetError::NotCurrent => Failure::SheetAhead,
+        api::SheetError::NotNow => {
+            if messenger.own_conflict(identity).ok().flatten().is_some() {
+                Failure::OwnConflict
+            } else if messenger
+                .restore_progress(identity)
+                .is_ok_and(|progress| progress.reached.is_empty())
+            {
+                Failure::NoContactYet
+            } else {
+                Failure::NotNow
+            }
+        }
+        other => convert::sheet_error(other),
+    }
 }
 
 /// What a decision on a transfer ended with.
@@ -636,6 +710,11 @@ impl<B: TorBackend + 'static> Running<B> {
                         name: summary.label,
                         fingerprint: summary.fingerprint,
                         full_fingerprint: summary.full_fingerprint,
+                        recovery: convert::recovery(summary.recovery),
+                        standing: convert::identity_standing(summary.standing),
+                        conflict: summary.conflict,
+                        key_changes: summary.key_changes,
+                        key_change: convert::key_change(summary.key_change),
                     })
                     .collect(),
             ),
@@ -659,8 +738,35 @@ impl<B: TorBackend + 'static> Running<B> {
                     Err(failure) => Outcome::Failed(failure),
                 }
             }
+            Command::ShowSheet(identity) => match convert::identity_id(identity) {
+                Ok(identity) => match self.messenger.kit_sheet(&identity) {
+                    Ok(sheet) => Outcome::Sheet(convert::sheet_view(sheet)),
+                    Err(error) => Outcome::Failed(convert::sheet_error(error)),
+                },
+                Err(failure) => Outcome::Failed(failure),
+            },
+            Command::RestoreProgress(identity) => self.progress(identity),
+            Command::AskContacts(identity) => match convert::identity_id(identity).and_then(|id| {
+                self.messenger
+                    .ask_contacts(&id)
+                    .map_err(convert::command_error)
+            }) {
+                Ok(count) => Outcome::Asked(count),
+                Err(failure) => Outcome::Failed(failure),
+            },
+            Command::Conflict(contact) => {
+                match convert::contact_ids(contact).and_then(|(id, record)| {
+                    self.messenger
+                        .conflict(&id, &record)
+                        .map_err(convert::command_error)
+                }) {
+                    Ok(found) => Outcome::Evidence(found.map(convert::evidence)),
+                    Err(failure) => Outcome::Failed(failure),
+                }
+            }
             Command::OpenProfile { .. }
             | Command::CreateProfile { .. }
+            | Command::RestoreProfile { .. }
             | Command::StartWithoutSaving
             | Command::Shutdown => Outcome::Failed(Failure::Unexpected),
             what => match self.task(what) {
@@ -672,6 +778,29 @@ impl<B: TorBackend + 'static> Running<B> {
             },
         };
         self.out.done(command, outcome).await
+    }
+
+    /// What the contacts showed a restoring identity, and a second history
+    /// one of them showed, if one did.
+    fn progress(&self, handle: UiIdentityId) -> Outcome {
+        let read = convert::identity_id(handle).and_then(|identity| {
+            let progress = self
+                .messenger
+                .restore_progress(&identity)
+                .map_err(convert::command_error)?;
+            let evidence = self
+                .messenger
+                .own_conflict(&identity)
+                .map_err(convert::command_error)?;
+            Ok((convert::restore_view(&identity, progress), evidence))
+        });
+        match read {
+            Ok((progress, evidence)) => Outcome::Progress {
+                progress,
+                evidence: evidence.map(convert::evidence),
+            },
+            Err(failure) => Outcome::Failed(failure),
+        }
     }
 
     fn invitation(&self, invitation: UiInvitationId) -> Result<InvitationRef, Failure> {
@@ -949,6 +1078,85 @@ impl<B: TorBackend + 'static> Running<B> {
                     Finished::Outcome(Outcome::SavePlace { transfer, place })
                 })
             }
+            Command::ConfirmSheet { identity, code } => {
+                let identity = convert::identity_id(identity)?;
+                Box::pin(async move { sheet_done(messenger.confirm_kit(&identity, &code).await) })
+            }
+            Command::DeclineSheet(identity) => {
+                let identity = convert::identity_id(identity)?;
+                Box::pin(async move { sheet_done(messenger.decline_kit(&identity).await) })
+            }
+            Command::MoveToNewKeys { identity, code } => {
+                let identity = convert::identity_id(identity)?;
+                Box::pin(async move { sheet_done(messenger.rotate(&identity, &code).await) })
+            }
+            Command::EndIdentity { identity, code } => {
+                let identity = convert::identity_id(identity)?;
+                Box::pin(async move { sheet_done(messenger.abandon(&identity, &code).await) })
+            }
+            Command::FinishRestore { identity, code } => {
+                let identity = convert::identity_id(identity)?;
+                Box::pin(async move {
+                    match messenger.finish_restoring(&identity, &code).await {
+                        Ok(()) => Finished::Outcome(Outcome::Done),
+                        Err(error) => Finished::Outcome(Outcome::Failed(finish_failure(
+                            &messenger, &identity, error,
+                        ))),
+                    }
+                })
+            }
+            Command::SaveSheet {
+                identity,
+                destination,
+            } => {
+                let identity = convert::identity_id(identity)?;
+                let sheet = messenger
+                    .kit_sheet(&identity)
+                    .map_err(convert::sheet_error)?;
+                let (name, fingerprint) = messenger
+                    .identities()
+                    .into_iter()
+                    .find(|summary| summary.identity == identity)
+                    .map(|summary| (summary.label.unwrap_or_default(), summary.fingerprint))
+                    .ok_or(Failure::NoSuchIdentity)?;
+                let page = crate::print::sheet_page(
+                    &sheet.qr,
+                    &sheet.code,
+                    sheet.number,
+                    &name,
+                    &fingerprint,
+                )
+                .map_err(|_| Failure::Unexpected)?;
+                drop(sheet);
+                Box::pin(async move {
+                    let saved = task::spawn_blocking(move || {
+                        monolith_runtime::save_new_file(&destination, page.as_bytes())
+                    })
+                    .await;
+                    Finished::Outcome(match saved {
+                        Ok(Ok(outcome)) => Outcome::FileSaved {
+                            confirmed: outcome == SaveOutcome::Saved,
+                        },
+                        Ok(Err(error)) => Outcome::Failed(convert::backup_error(error)),
+                        Err(_) => Outcome::Failed(Failure::Disk),
+                    })
+                })
+            }
+            Command::BackupPlace => Box::pin(async move {
+                // The folders are looked at off the window's thread.
+                let place = task::spawn_blocking(|| suggested_place(BACKUP_NAME))
+                    .await
+                    .unwrap_or_default();
+                Finished::Outcome(Outcome::BackupPlace(place))
+            }),
+            Command::SaveBackup { destination } => Box::pin(async move {
+                Finished::Outcome(match messenger.save_backup(&destination).await {
+                    Ok(outcome) => Outcome::FileSaved {
+                        confirmed: outcome == SaveOutcome::Saved,
+                    },
+                    Err(error) => Outcome::Failed(convert::backup_error(error)),
+                })
+            }),
             Command::SaveTransfer {
                 transfer,
                 destination,
@@ -992,6 +1200,9 @@ impl<B: TorBackend + 'static> Running<B> {
                 accepted: summary.accepted,
                 verified: summary.verified,
                 invitation: summary.invitation,
+                standing: convert::contact_standing(summary.standing),
+                key_changes: summary.key_changes,
+                card_waiting: summary.card_waiting,
             })
             .collect();
         let conversations = messenger

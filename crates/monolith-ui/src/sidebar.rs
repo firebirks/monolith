@@ -19,7 +19,7 @@ use monolith_ui_kit::text::Text;
 use monolith_ui_kit::tor_status::TorStatus;
 use monolith_ui_kit::{icons, theme};
 use monolith_ui_model::{
-    Dialog, RowState, Selection, SidebarRow, Slice, UiIdentityId, Waiting, present,
+    ContactStanding, Dialog, RowState, Selection, SidebarRow, Slice, UiIdentityId, Waiting, present,
 };
 
 use crate::app::{App, SettingsPage, View};
@@ -337,6 +337,8 @@ fn preview_of(row: &SidebarRow) -> (&str, bool) {
         None => {
             let text = match (row.state, row.waiting) {
                 (RowState::Ended, _) => "No longer a contact",
+                _ if row.standing == ContactStanding::Conflict => "Two versions of their identity",
+                _ if !row.standing.open() => "Nothing can be sent",
                 // As the conversation and the details say it.
                 (_, Some(waiting)) => common::waiting_words(waiting),
                 (RowState::Waiting | RowState::Contact, None) => "No messages yet",
@@ -403,6 +405,14 @@ fn conversations(ui: &mut Ui, app: &mut App, narrow: bool) {
                 }),
                 RowState::Ended => statuses.push(RowStatus::Ended),
                 RowState::Contact => {}
+            }
+            // Said by a mark with its words, never by a colour alone.
+            match row.standing {
+                ContactStanding::Conflict => statuses.push(RowStatus::Conflict),
+                ContactStanding::Ended | ContactStanding::NotKept(_) => {
+                    statuses.push(RowStatus::Closed);
+                }
+                ContactStanding::Active => {}
             }
             if row.queued > 0 {
                 statuses.push(RowStatus::Queued);

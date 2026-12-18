@@ -6,13 +6,15 @@ use core::time::Duration;
 
 use monolith_runtime::OpenError;
 use monolith_runtime::api::{
-    self, CommandError, ContactId, DeferReason, Event, IdentityId, MessageRef, MessageStatus,
-    SaveError, SendError, ServiceState, TransferError,
+    self, BackupError, CommandError, ConflictEvidence, ContactId, DeferReason, Event, IdentityId,
+    MessageRef, MessageStatus, RecoverySheet, RestoreProgress, SaveError, SendError, ServiceState,
+    SheetError, TransferError,
 };
 use monolith_ui_model::{
-    Deferral, Failure, MessageView, RequestMode, RuntimeEvent, Service, Status, TorCheck,
-    TransferReason, TransferStatus, TransferView, UiContactId, UiIdentityId, UiMessageId,
-    UiTransferId,
+    ContactStanding, Deferral, EvidenceView, Failure, IdentityStanding, KeyChange, MessageView,
+    ReachedView, Recovery, RequestMode, RestoreView, Room, RuntimeEvent, Service, SheetView,
+    Status, TorCheck, TransferReason, TransferStatus, TransferView, UiContactId, UiIdentityId,
+    UiMessageId, UiTransferId,
 };
 
 /// The handle of an identity.
@@ -156,10 +158,129 @@ pub(crate) fn event(event: Event) -> Option<RuntimeEvent> {
             queued,
         },
         Event::IdentityClosed { identity: owner } => RuntimeEvent::IdentityClosed(identity(&owner)),
+        Event::IdentityChanged { identity: owner } => {
+            RuntimeEvent::IdentityChanged(identity(&owner))
+        }
         Event::StorageFailed => RuntimeEvent::StorageFailed,
         // An event of a later version: read everything again.
         _ => RuntimeEvent::Missed,
     })
+}
+
+/// Where the recovery sheet of an identity stands.
+pub(crate) const fn recovery(recovery: api::Recovery) -> Recovery {
+    match recovery {
+        api::Recovery::Waiting => Recovery::Waiting,
+        api::Recovery::WaitingElsewhere => Recovery::WaitingElsewhere,
+        api::Recovery::Confirmed => Recovery::Confirmed,
+        api::Recovery::Declined => Recovery::Declined,
+    }
+}
+
+/// What an identity can do.
+pub(crate) const fn identity_standing(standing: api::IdentityStanding) -> IdentityStanding {
+    match standing {
+        api::IdentityStanding::Active => IdentityStanding::Active,
+        api::IdentityStanding::Restoring => IdentityStanding::Restoring,
+        api::IdentityStanding::Ended => IdentityStanding::Ended,
+    }
+}
+
+/// Where a change of connection keys stands.
+pub(crate) const fn key_change(change: api::KeyChange) -> KeyChange {
+    match change {
+        api::KeyChange::None => KeyChange::None,
+        api::KeyChange::Announcing => KeyChange::Announcing,
+        api::KeyChange::Switched => KeyChange::Switched,
+    }
+}
+
+/// What the record of a contact can do.
+pub(crate) const fn contact_standing(standing: api::ContactStanding) -> ContactStanding {
+    match standing {
+        api::ContactStanding::Active => ContactStanding::Active,
+        api::ContactStanding::Conflict => ContactStanding::Conflict,
+        api::ContactStanding::Ended => ContactStanding::Ended,
+        api::ContactStanding::NotKept(api::Room::Contact) => {
+            ContactStanding::NotKept(Room::Contact)
+        }
+        api::ContactStanding::NotKept(api::Room::Profile) => {
+            ContactStanding::NotKept(Room::Profile)
+        }
+    }
+}
+
+/// A recovery sheet to show. It moves: nothing of it is copied.
+pub(crate) fn sheet_view(sheet: RecoverySheet) -> SheetView {
+    SheetView {
+        qr: sheet.qr,
+        code: sheet.code,
+        number: sheet.number,
+    }
+}
+
+/// What the contacts showed a restoring identity `owner`. A count of
+/// events is said as moves to new keys: the first event is the identity's
+/// start.
+pub(crate) fn restore_view(owner: &IdentityId, progress: RestoreProgress) -> RestoreView {
+    RestoreView {
+        held: progress.held.saturating_sub(1),
+        reached: progress
+            .reached
+            .into_iter()
+            .map(|reached| ReachedView {
+                contact: reached.contact.map(|record| contact(owner, &record)),
+                fingerprint: reached.fingerprint,
+                key_changes: reached.count.saturating_sub(1),
+            })
+            .collect(),
+    }
+}
+
+/// The two events behind a conflict.
+pub(crate) fn evidence(evidence: ConflictEvidence) -> EvidenceView {
+    EvidenceView {
+        key_change: evidence.sequence,
+        held: evidence.held,
+        other: evidence.other,
+    }
+}
+
+/// A refused recovery sheet.
+pub(crate) fn sheet_error(error: SheetError) -> Failure {
+    match error {
+        SheetError::UnknownIdentity => Failure::NoSuchIdentity,
+        SheetError::Mistyped => Failure::SheetMistyped,
+        SheetError::NotCurrent => Failure::SheetNotCurrent,
+        SheetError::Used => Failure::SheetUsed,
+        SheetError::NotNow => Failure::NotNow,
+        SheetError::Full => Failure::ProfileFull,
+        SheetError::Storage => Failure::Storage,
+        SheetError::ShuttingDown => Failure::ShuttingDown,
+        _ => Failure::Unexpected,
+    }
+}
+
+/// A backup, or a page to print, that was not saved.
+pub(crate) fn backup_error(error: BackupError) -> Failure {
+    match error {
+        BackupError::NoProfile => Failure::NoProfileToBackUp,
+        BackupError::Exists => Failure::FileExists,
+        BackupError::Refused => Failure::SavePlaceRefused,
+        BackupError::Full | BackupError::Io => Failure::Disk,
+        BackupError::ShuttingDown => Failure::ShuttingDown,
+        _ => Failure::Unexpected,
+    }
+}
+
+/// A backup that could not be restored.
+pub(crate) fn restore_error(error: OpenError) -> Failure {
+    match error {
+        OpenError::AuthenticationFailed | OpenError::Invalid => Failure::BackupDoesNotOpen,
+        OpenError::ClassicalProfile => Failure::EarlierBackup,
+        OpenError::Exists => Failure::ProfileExists,
+        other => open_error(other),
+    }
 }
 
 /// A transfer for the model, under the handle `id` the bridge gave it.
@@ -211,6 +332,7 @@ pub(crate) fn transfer_error(error: TransferError) -> Failure {
         TransferError::Busy => Failure::FileBusy,
         TransferError::Storage => Failure::Storage,
         TransferError::ShuttingDown => Failure::ShuttingDown,
+        TransferError::ContactEnded => Failure::ContactEnded,
         _ => Failure::Unexpected,
     }
 }
@@ -265,6 +387,10 @@ pub(crate) fn command_error(error: CommandError) -> Failure {
         CommandError::UnknownRequest => Failure::NoSuchRequest,
         CommandError::UnknownInvitation => Failure::NoSuchInvitation,
         CommandError::NotBlocked => Failure::NotBlocked,
+        // A card of a contact that opens no session: a record in conflict,
+        // ended or not kept is removed before it is added again.
+        CommandError::ContactEnded => Failure::ContactEndedCard,
+        CommandError::NotNow => Failure::NotNow,
         _ => Failure::Unexpected,
     }
 }
@@ -279,6 +405,7 @@ pub(crate) fn send_error(error: SendError) -> Failure {
         SendError::StoreFull => Failure::StoreFull,
         SendError::Storage => Failure::Storage,
         SendError::ShuttingDown => Failure::ShuttingDown,
+        SendError::ContactEnded => Failure::ContactEnded,
         // Said where it was met, unlike a failed store, which the window
         // says once from its event.
         _ => Failure::Unexpected,

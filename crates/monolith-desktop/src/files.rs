@@ -252,6 +252,25 @@ fn read_card_with(
     path: &Path,
     open: impl FnOnce(&Path) -> std::io::Result<File>,
 ) -> Result<Zeroizing<String>, Failure> {
+    let bytes = read_with(path, MAX_CARD_FILE, open)?;
+    let text = core::str::from_utf8(&bytes).map_err(|_| Failure::InvalidCard)?;
+    Ok(Zeroizing::new(text.to_owned()))
+}
+
+/// Reads a backup of a profile to restore it: a regular file of at most
+/// [`monolith_runtime::MAX_BACKUP_LEN`] bytes, read as [`read_card`] reads
+/// a card file. What it holds is checked when it is opened.
+pub fn read_backup(path: &Path) -> Result<Zeroizing<Vec<u8>>, Failure> {
+    read_with(path, monolith_runtime::MAX_BACKUP_LEN, open)
+}
+
+/// The bytes of the regular file at `path`, of at most `max`, opened with
+/// `open`; see [`read_card`].
+fn read_with(
+    path: &Path,
+    max: u64,
+    open: impl FnOnce(&Path) -> std::io::Result<File>,
+) -> Result<Zeroizing<Vec<u8>>, Failure> {
     if !local::here(path) {
         return Err(Failure::File);
     }
@@ -264,21 +283,21 @@ fn read_card_with(
     if !same_file(&metadata, &opened) {
         return Err(Failure::File);
     }
-    if opened.len() > MAX_CARD_FILE {
+    if opened.len() > max {
         return Err(Failure::FileTooLarge);
     }
-    // Room for one byte more than allowed, so that the card is not copied
-    // around as it is read and a file that grew is still refused.
-    let room = usize::try_from(MAX_CARD_FILE.saturating_add(1)).map_err(|_| Failure::File)?;
+    // Room for what the file holds and one byte more, so that what is read
+    // is not copied around as it grows and a file that grew is still
+    // refused.
+    let room = usize::try_from(opened.len().saturating_add(1)).map_err(|_| Failure::File)?;
     let mut bytes = Zeroizing::new(Vec::with_capacity(room));
-    file.take(MAX_CARD_FILE.saturating_add(1))
+    file.take(max.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|_| Failure::File)?;
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_CARD_FILE {
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > max {
         return Err(Failure::FileTooLarge);
     }
-    let text = core::str::from_utf8(&bytes).map_err(|_| Failure::InvalidCard)?;
-    Ok(Zeroizing::new(text.to_owned()))
+    Ok(bytes)
 }
 
 #[cfg(test)]

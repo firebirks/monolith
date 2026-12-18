@@ -16,6 +16,7 @@ pub mod config;
 mod convert;
 pub mod files;
 pub mod places;
+pub mod print;
 pub mod system_fonts;
 pub mod window;
 

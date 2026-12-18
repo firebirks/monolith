@@ -630,6 +630,11 @@ mod tests {
                                 name: None,
                                 fingerprint: String::new(),
                                 full_fingerprint: String::new(),
+                                recovery: monolith_ui_model::Recovery::Confirmed,
+                                standing: monolith_ui_model::IdentityStanding::Active,
+                                conflict: false,
+                                key_changes: 0,
+                                key_change: monolith_ui_model::KeyChange::None,
                             })
                             .collect(),
                     ),
@@ -758,6 +763,11 @@ mod tests {
                         name: None,
                         fingerprint: String::new(),
                         full_fingerprint: String::new(),
+                        recovery: monolith_ui_model::Recovery::Confirmed,
+                        standing: monolith_ui_model::IdentityStanding::Active,
+                        conflict: false,
+                        key_changes: 0,
+                        key_change: monolith_ui_model::KeyChange::None,
                     }]),
                     Command::LoadIdentity(asked) => Outcome::Identity(Box::new(IdentitySnapshot {
                         identity: asked,

@@ -19,8 +19,8 @@ use monolith_ui_kit::tor_status::TorStatus;
 use monolith_ui_kit::{Theme, icons, theme};
 use monolith_ui_model::present::Calendar;
 use monolith_ui_model::{
-    Deferral, Dialog, Failure, MessageView, Model, Prose, Status, Thread, TorIndicator,
-    UiContactId, UiMessageId, Waiting, present,
+    ContactStanding, Deferral, Dialog, Failure, MessageView, Model, Prose, Room, Status, Thread,
+    TorIndicator, UiContactId, UiMessageId, Waiting, present,
 };
 
 use crate::app::App;
@@ -86,8 +86,14 @@ pub(crate) fn show(ui: &mut Ui, app: &mut App, contact: UiContactId) {
     let narrow = ui.ctx().screen_rect().width() < theme.size.narrow_below;
     let pad = theme.space.xl;
     // An ended conversation takes no message: it has no composer, and its
-    // notice says why.
-    if app.model.contact(contact).is_some() {
+    // notice says why. Nor does a contact that opens no connection, or one
+    // of an identity that ended.
+    let open = app
+        .model
+        .contact(contact)
+        .is_some_and(|view| view.standing.open())
+        && app.model.identity_open(contact.identity());
+    if open {
         TopBottomPanel::bottom(egui::Id::new(("conversation-composer", contact)))
             .frame(chrome::surface_frame(
                 ui.ctx(),
@@ -135,6 +141,8 @@ pub(crate) fn show(ui: &mut Ui, app: &mut App, contact: UiContactId) {
             error: None,
         }),
         Some(Asked::TryNow) => app.model.deliver_now(contact),
+        Some(Asked::Conflict) => app.model.open_conflict(contact),
+        Some(Asked::Moved) => app.model.dismiss_moved(contact),
         None => {}
     }
     app.toast_area = Some(ui.available_rect_before_wrap());
@@ -358,6 +366,10 @@ enum Asked {
     Card,
     /// The next try to deliver the queue, now.
     TryNow,
+    /// The details of a conflict.
+    Conflict,
+    /// The notice that the contact moved to new keys goes.
+    Moved,
 }
 
 /// A notice under the bar: its key, its tone, its words, and its action
@@ -392,6 +404,69 @@ fn banners(ui: &mut Ui, app: &App, contact: UiContactId, pad: f32) -> Option<Ask
         .is_some_and(|thread| thread.refused);
     // A failed store is said once, for the whole window, not here.
     let mut notices: Vec<Notice<'_>> = Vec::new();
+    match view.map(|view| view.standing) {
+        Some(ContactStanding::Conflict) => notices.push((
+            "conflict",
+            Tone::Danger,
+            Prose::said("Monolith received two versions of the history of ")
+                .name(&name)
+                .and(
+                    "'s identity: someone else may have their recovery sheet. Nothing can be \
+                     sent to them until this is settled. Talk to them in person or by phone.",
+                ),
+            Some(("Details", Asked::Conflict)),
+        )),
+        Some(ContactStanding::Ended) => notices.push((
+            "contact-ended",
+            Tone::Info,
+            Prose::default().name(&name).and(
+                " ended their identity. It can no longer receive anything. What is here stays \
+                 readable; remove the contact when you no longer need it.",
+            ),
+            None,
+        )),
+        Some(ContactStanding::NotKept(Room::Contact)) => notices.push((
+            "not-kept",
+            Tone::Warning,
+            Prose::said("The history of ").name(&name).and(
+                "'s identity is longer than Monolith keeps for one contact, so it cannot follow \
+                 their keys and nothing can be sent to them. Remove the contact, then add a new \
+                 card of theirs if they make a new identity.",
+            ),
+            None,
+        )),
+        Some(ContactStanding::NotKept(Room::Profile)) => notices.push((
+            "not-kept",
+            Tone::Warning,
+            Prose::said("Your profile has no room left to follow the keys of ")
+                .name(&name)
+                .and(
+                    ", so nothing can be sent to them. Remove contacts or identities you no longer \
+                 need, then remove this contact and add their card again.",
+                ),
+            None,
+        )),
+        Some(ContactStanding::Active) | None => {}
+    }
+    if app.model.moved(contact) {
+        notices.push((
+            "moved",
+            Tone::Info,
+            Prose::default().name(&name).and(
+                " moved to new keys. Monolith follows on its own; there is nothing to do, and \
+                 no need to verify them again.",
+            ),
+            Some(("Dismiss", Asked::Moved)),
+        ));
+    }
+    if !app.model.identity_open(contact.identity()) {
+        notices.push((
+            "identity-ended",
+            Tone::Info,
+            Prose::said("You ended this identity, so nothing can be sent from it."),
+            None,
+        ));
+    }
     if ended {
         notices.push((
             "ended",

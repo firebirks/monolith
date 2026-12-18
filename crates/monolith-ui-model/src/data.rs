@@ -5,6 +5,8 @@
 
 use core::fmt;
 
+use zeroize::Zeroizing;
+
 use crate::ids::{
     UiBlockedId, UiContactId, UiIdentityId, UiInvitationId, UiMessageId, UiRequestId, UiTransferId,
 };
@@ -20,14 +22,153 @@ pub struct IdentityView {
     pub fingerprint: String,
     /// Its fingerprint, full.
     pub full_fingerprint: String,
+    /// Where its recovery sheet stands.
+    pub recovery: Recovery,
+    /// What it can do now.
+    pub standing: IdentityStanding,
+    /// A contact showed it a second history of itself while it restored.
+    pub conflict: bool,
+    /// How many times it moved to new keys; the sheet that waits, if one
+    /// does, is number `key_changes + 1`.
+    pub key_changes: u64,
+    /// Where a change of its connection keys stands.
+    pub key_change: KeyChange,
 }
 
 impl fmt::Debug for IdentityView {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("IdentityView")
             .field("id", &self.id)
+            .field("recovery", &self.recovery)
+            .field("standing", &self.standing)
             .finish_non_exhaustive()
     }
+}
+
+/// Where the recovery sheet of an identity stands
+/// (`docs/IDENTITY_LIFECYCLE.md` section 5.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Recovery {
+    /// A sheet waits to be checked, and this device holds it.
+    Waiting,
+    /// A sheet waits to be checked, and this device does not hold it.
+    WaitingElsewhere,
+    /// The user checked the sheet.
+    Confirmed,
+    /// The user declined the sheet.
+    Declined,
+}
+
+/// What a local identity can do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum IdentityStanding {
+    /// In use.
+    Active,
+    /// Restored from a backup, until a recovery ends the restore.
+    Restoring,
+    /// Ended by its owner with its sheet.
+    Ended,
+}
+
+/// Where a change of the connection keys of an identity stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum KeyChange {
+    /// None.
+    None,
+    /// New keys are announced to the contacts.
+    Announcing,
+    /// The new keys answer; the old ones go once every contact used them.
+    Switched,
+}
+
+/// What a contact record can do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ContactStanding {
+    /// As usual.
+    Active,
+    /// Two histories of its identity were shown: nothing of it is trusted.
+    Conflict,
+    /// Its owner ended the identity.
+    Ended,
+    /// A newer history of it was not kept, for want of room.
+    NotKept(Room),
+}
+
+impl ContactStanding {
+    /// Sessions open, and messages and files can leave.
+    pub const fn open(self) -> bool {
+        matches!(self, Self::Active)
+    }
+}
+
+/// The room that a history not kept did not find.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Room {
+    /// The limit Monolith keeps for one contact.
+    Contact,
+    /// The room of the profile.
+    Profile,
+}
+
+/// A recovery sheet to show. Both forms are wiped when it is dropped;
+/// `Debug` prints neither.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SheetView {
+    /// The QR form: 109 bytes.
+    pub qr: Zeroizing<Vec<u8>>,
+    /// The typed form: 58 characters, without spaces.
+    pub code: Zeroizing<String>,
+    /// Its number: 1 for the first sheet, one more after each move.
+    pub number: u64,
+}
+
+impl fmt::Debug for SheetView {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SheetView")
+            .field("number", &self.number)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What the contacts reached showed a restoring identity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RestoreView {
+    /// The key changes this device knows of.
+    pub held: u64,
+    /// Each contact that showed its history of the identity, the furthest
+    /// first.
+    pub reached: Vec<ReachedView>,
+}
+
+/// A contact that showed a restoring identity its history.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ReachedView {
+    /// Its record, if the identity still has one.
+    pub contact: Option<UiContactId>,
+    /// Its compact fingerprint.
+    pub fingerprint: String,
+    /// The key changes it knows of.
+    pub key_changes: u64,
+}
+
+impl fmt::Debug for ReachedView {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReachedView")
+            .field("contact", &self.contact)
+            .field("key_changes", &self.key_changes)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The two events that prove a conflict, as digests in groups.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvidenceView {
+    /// The key change at which the two histories part (1 for the first).
+    pub key_change: u64,
+    /// The event this device holds there, if it holds one.
+    pub held: Option<String>,
+    /// The other event.
+    pub other: String,
 }
 
 /// A requested or accepted contact.
@@ -49,6 +190,12 @@ pub struct ContactView {
     /// A request without one is dropped unless the contact takes requests
     /// from anyone: it has to add the card of this identity too.
     pub invitation: bool,
+    /// What the record can do.
+    pub standing: ContactStanding,
+    /// How many times its identity moved to new keys, once known.
+    pub key_changes: Option<u64>,
+    /// A card the user imported waits until it is checked.
+    pub card_waiting: bool,
 }
 
 impl fmt::Debug for ContactView {
@@ -58,6 +205,8 @@ impl fmt::Debug for ContactView {
             .field("accepted", &self.accepted)
             .field("verified", &self.verified)
             .field("invitation", &self.invitation)
+            .field("standing", &self.standing)
+            .field("key_changes", &self.key_changes)
             .finish_non_exhaustive()
     }
 }
@@ -400,6 +549,9 @@ pub enum RuntimeEvent {
     },
     /// An identity closed.
     IdentityClosed(UiIdentityId),
+    /// What an identity or one of its contacts shows changed: its sheet,
+    /// its standing, its restore, a move to new keys.
+    IdentityChanged(UiIdentityId),
     /// A contact offered a file.
     TransferOffered(UiTransferId),
     /// A transfer changed state, durably.
