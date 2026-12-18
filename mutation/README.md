@@ -859,6 +859,94 @@ of the review closure, which no test can read without `unsafe`; and the
 handling of an admission that fails after it changed a record, which no
 path reaches today.
 
+## Stage 3 of Protocol v1
+
+Stage 3 replaced the classical session with Protocol v1, and with it the
+code that many faults of Phases 1 to 5 changed. In `faults.py`, 51 faults
+whose code moved were ported to it, with the same meaning, and 158 were
+retired, each in `RETIRED` with its reason: their code is gone with the
+classical session, or the rule took a form the fault cannot express. The
+rule each retired fault held is held now by a fault of `STAGE3`, by a
+type, or by the tests that `docs/regression/stage3-tests.tsv` names.
+`run.py` refuses a retired fault whose text still applies.
+
+| List | Faults | Retired | Kept |
+| --- | --- | --- | --- |
+| Phase 1 | 45 | 25 | 20 |
+| Phase 2 | 99 | 89 | 10 |
+| Phase 3 | 71 | 24 | 47 |
+| Phase 4 | 123 | 18 | 105 |
+| Phase 5 | 57 | 2 | 55 |
+| Phases 6 to 8, Windows lists | 325 | 0 | 325 |
+| Stage 3 | 28 | 0 | 28 |
+
+`STAGE3` plants 28 faults, V1 to V28, in the rules that the integration
+wired into the product: the withdrawal of sessions and the findings of
+the contact store (V1 to V5), the room kept for the user (V6), the pages
+for a device behind its log (V7, V9), a session of another local
+identity (V8), the kit checked against the head and a used kit (V10,
+V11), the rules of rotation, abandonment and restore (V12 to V17), the
+updates sent on running sessions (V18 to V20), the checks of a fetched
+log (V21, V22), the Ed25519 half of a composite signature (V23), the
+fetch after a dial that no message 2 answered (V24), the findings made
+durable when a handshake ends on its pages (V25), the kit file of a
+rotation (V26), and the quota of a contact's log and a credential that
+did not fit as initiator (V27, V28). V24 to V26 were added with the
+fixes of the defects the tests of Stage 3 found; V27 and V28 with the
+tests of P14 that V5 showed were missing.
+
+Three are expected to survive, as second checks:
+
+- V1. The store withdraws a session only in `reconcile` and
+  `withdraw_all`, which drop it from the entry in the same step, under
+  its lock; `stands_for` then refuses it because no tracked session has
+  its link, before the flag of the withdrawal is read.
+- V9. The protocol session gives the pages of the local log only to a
+  party that restores, so the check in the core is a second line.
+- V21. `take_log` refuses a log of another identity with the same error,
+  `VerifiedCredential::position` refuses a card of another identity than
+  the credential, and no log of one identity holds a key state of
+  another. The store finds the record by the card's identity, and the
+  fetch binds its log to that identity.
+
+Of the nine faults expected to survive before, B3, B4, S15 and S24 are
+retired with the classical code; CAP2, CAP3, Q14, Q18 and Q29 are kept,
+for the same reasons as before.
+
+Runs of `STAGE3`, on Windows x86_64 with two copies, two jobs and two
+test threads, on a machine shared with other work, on 2026-12-18:
+
+| Run | Commit | Faults | Caught | Survived |
+| --- | --- | --- | --- | --- |
+| 1 | `a9947d9` | V1 to V25 | 20; V14 and V15 by the timeout alone | V1, V9 and V21, second checks; V5 and V22, gaps in the tests |
+| 2 | `616048d` | V5, V22, V26, V27, V28 | all 5, each by a test that failed | none |
+
+The unmodified run took 1738 s on `a9947d9`, and a fault was given
+6952 s; on `616048d`, 1848 s and 7392 s. The code that V1 to V25
+change is the same at `616048d`: after `a9947d9` only `kits.rs`, which
+V26 changes, changed outside tests and documentation comments.
+
+Run 1 found two gaps in the tests, filled since:
+
+- V5. No test offered a responder a log that the vault had no room for.
+  `c797a5b` tests it for both roles, for a fetch and for the quota of
+  256 events, and adds V27 and V28.
+- V22. No test fetched for a card the user imported beside the
+  credentials held, with a log that stops before the card's event or
+  parts from it. Without the check, a requested contact took the keys of
+  such a log as its own. `616048d` tests it.
+
+V14 and V15 were caught by the timeout alone: the test of S48 holds the
+writes of the vault, and when an assertion fails before it lets them
+go, the runtime waits for the write that is held.
+
+The 51 ported faults and the other kept faults of Phases 1 to 8 were
+checked to apply to the code (the precheck of `run.py`: every text
+occurs once) and were not run in Stage 3. The targeted run of Stage 3 is
+the list `STAGE3`. Running the ported faults, whose code Stage 3 moved,
+is left to the verification of Stage 5, or to an earlier run if the
+owner authorizes it.
+
 ## Adding a fault
 
 Add an entry to the list of the phase that introduces the check. Keep the
