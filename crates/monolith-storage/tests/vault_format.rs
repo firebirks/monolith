@@ -125,7 +125,7 @@ fn what_the_vault_writes_opens_by_the_specification() {
     let file = dir.read(VAULT, u64::MAX).unwrap().unwrap();
 
     assert_eq!(&file[0..8], b"MNLTVLT\0");
-    assert_eq!(&file[8..10], &1_u16.to_be_bytes());
+    assert_eq!(&file[8..10], &2_u16.to_be_bytes());
     assert_eq!(file[10], 1, "Argon2id, version 0x13");
     assert_eq!(file[11], 0);
     assert_eq!(be32(&file, 12), KdfParams::FLOOR.memory_kib);
@@ -169,7 +169,7 @@ fn test_vector() -> Vec<u8> {
 
     let mut file = Vec::new();
     file.extend_from_slice(b"MNLTVLT\0");
-    file.extend_from_slice(&1_u16.to_be_bytes());
+    file.extend_from_slice(&2_u16.to_be_bytes());
     file.push(1);
     file.push(0);
     file.extend_from_slice(&params.memory_kib.to_be_bytes());
@@ -199,7 +199,7 @@ fn a_file_built_by_the_specification_opens_with_the_vault() {
         .collect();
     assert_eq!(
         digest,
-        "3a644ceea65f7794f9e7b470e67f6d2e36f0e35474c05c9a5449579d0120f3f1"
+        "1b1ebcf43ccdbfc1503a4ad6ce68e9d970810e9ca708de81862640896dc34cee"
     );
     let dir = MemoryDir::new();
     dir.write_new(VAULT, &file).unwrap();

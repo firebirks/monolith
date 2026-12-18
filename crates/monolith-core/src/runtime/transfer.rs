@@ -358,7 +358,7 @@ impl<B: TorBackend + 'static> Inner<B> {
         identity
             .current_record(contact)
             .and_then(|peer| identity.contact(&peer))
-            .is_some_and(|view| view.kind == monolith_protocol::contact::RecordKind::Accepted)
+            .is_some_and(|view| view.kind == monolith_protocol::v1::RecordKind::Accepted)
     }
 
     // --- What the peer sent --------------------------------------------------

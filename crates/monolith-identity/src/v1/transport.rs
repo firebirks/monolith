@@ -18,8 +18,10 @@ pub const TRANSPORT_COMMITMENT_LEN: usize = 32;
 /// An ML-KEM-1024 encapsulation key that passed the modulus check of FIPS
 /// 203 section 7.2 (section 10.3): every coefficient is below q = 3329, so
 /// that decoding and encoding it again gives the same bytes.
+///
+/// The bytes are kept on the heap, as those of a composite key are.
 #[derive(Clone, PartialEq, Eq)]
-pub struct MlKemPublicKey([u8; MLKEM1024_PUBLIC_KEY_LEN]);
+pub struct MlKemPublicKey(Box<[u8; MLKEM1024_PUBLIC_KEY_LEN]>);
 
 impl MlKemPublicKey {
     /// Validates 1568 bytes as an encapsulation key.
@@ -28,11 +30,11 @@ impl MlKemPublicKey {
         // and refuses it unless encoding gives the same bytes.
         let key = ml_kem::Key::<EncapsulationKey>::from(*bytes);
         EncapsulationKey::new(&key).map_err(|_| IdentityError::InvalidKey)?;
-        Ok(Self(*bytes))
+        Ok(Self(Box::new(*bytes)))
     }
 
     /// The encoding.
-    pub const fn as_bytes(&self) -> &[u8; MLKEM1024_PUBLIC_KEY_LEN] {
+    pub fn as_bytes(&self) -> &[u8; MLKEM1024_PUBLIC_KEY_LEN] {
         &self.0
     }
 }

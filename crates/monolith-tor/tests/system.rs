@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hmac::{Hmac, KeyInit, Mac};
-use monolith_identity::{IdentitySecretKey, OnionServiceKey, ServiceId};
+use monolith_identity::{OnionServiceKey, ServiceId};
 use monolith_tor::{
     Bootstrap, ControlAuth, ControlStatus, Endpoint, FILTER_TARGET_PORTS, KeySource, OnionService,
     OnionServiceSecret, OnionTarget, Readiness, SOCKS_PROOF_LIFETIME, SocksProof, SocksStatus,
@@ -39,7 +39,7 @@ fn run<F: Future>(future: F) -> F::Output {
 }
 
 fn key(seed: u8) -> OnionServiceKey {
-    let public = IdentitySecretKey::from_seed(&[seed; 32]).public_key();
+    let public = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]).verifying_key();
     OnionServiceKey::from_bytes(public.as_bytes()).unwrap()
 }
 

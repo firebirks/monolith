@@ -120,14 +120,14 @@ impl Command<'_> {
 mod tests {
     use super::*;
     use core::net::Ipv4Addr;
-    use monolith_identity::{IdentitySecretKey, OnionServiceKey};
+    use monolith_identity::OnionServiceKey;
 
     fn text(command: &Command<'_>) -> String {
         String::from_utf8(command.encode().unwrap().to_vec()).unwrap()
     }
 
     fn service() -> ServiceId {
-        let key = IdentitySecretKey::from_seed(&[3; 32]).public_key();
+        let key = ed25519_dalek::SigningKey::from_bytes(&[3; 32]).verifying_key();
         ServiceId::from_key(&OnionServiceKey::from_bytes(key.as_bytes()).unwrap())
     }
 

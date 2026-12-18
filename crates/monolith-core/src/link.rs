@@ -1,44 +1,51 @@
 //! Tor streams to authenticated sessions.
 //!
 //! Tor answers "this stream reached that Onion Service". The handshake of
-//! `monolith-session` answers "the other end holds the transport key that a
-//! contact card binds to an identity". This module puts the second on top
-//! of the first and adds nothing to either: a stream is a byte stream, and
-//! nothing about it, the onion address included, counts as authentication.
-//! What a peer may do afterwards is decided by its record, as before.
+//! `monolith-session` answers "the other end holds the transport keys that a
+//! credential binds to an identity, under the head of its log". This module
+//! puts the second on top of the first and adds nothing to either: a stream
+//! is a byte stream, and nothing about it, the onion address included,
+//! counts as authentication. What a peer may do afterwards is decided by
+//! its record, as before.
 //!
-//! The record is read when the handshake is over and not earlier. `dial`
-//! and `answer` take the local identity the link is for, and admit the
-//! peer through its contact store once, when the peer is authenticated:
-//! the dial budget, the Tor stream and the handshake messages that
-//! authenticate it are behind it. The admission makes the session from
-//! the contact state as it is at that moment, in one synchronous step
-//! under the lock of that contact. Nothing a dial captured before it
-//! started can decide the standing of the peer, and no other function
-//! decides it: there is no way to hand `dial` an admission of one's own.
+//! A dial reaches a contact by its plan ([`LocalIdentity::dial_party`]):
+//! it first fetches the log and the credential behind a card it holds
+//! without them (`docs/PROTOCOL.md` section 18), and then dials the
+//! credentials of the plan in their order, on the stream of the fetch when
+//! there was one. A fetch answer shows only that its sender holds the card;
+//! what it brought is judged by the record of the identity, and nothing of
+//! it authenticates a session.
 //!
-//! Message 3 carries the local identity. The session crate makes it only
-//! when the admission lets the responder learn the local identity; `dial`
-//! waits until the state that admission depended on is durable, and then
-//! writes it unless the session was withdrawn in the meantime. A crash
-//! before that point loses the admission and sends nothing.
+//! The record is read when the handshake is over and not earlier. The
+//! initiator admits the responder after message 2, once its keys are
+//! proven, and makes message 3 only if the admission lets the responder
+//! learn the local identity; after message 4 it sends the pages of its own
+//! log. The responder follows the pages of the initiator's log against the
+//! record it holds of the claimed identity, records at once what they
+//! prove (a second history, an abandonment), and admits the initiator once
+//! its credential verified under the head of that log. An initiator behind
+//! its own log gets the events it is missing and no session (section 4.8).
+//! The admission makes the session from the contact state as it is at that
+//! moment, in one synchronous step under the lock of that contact. Nothing
+//! a dial captured before it started can decide the standing of the peer,
+//! and no other function decides it.
 //!
-//! A session can lose its standing later: when a successor of the
-//! transport key it was authenticated with takes over, or the contact is
-//! blocked or deleted. The store keeps the [`Withdrawal`] of the link with
-//! the session in the admission step, and uses it when the session no
-//! longer stands. From then on the link delivers nothing and ends with a
-//! Close.
+//! A session can lose its standing later: when the peer's log moves on,
+//! when a successor of the credential it was authenticated with takes
+//! over, or when the contact is blocked or deleted. The store keeps the
+//! [`Withdrawal`] of the link with the session in the admission step, and
+//! uses it when the session no longer stands. From then on the link
+//! delivers nothing and ends with a Close.
 //!
-//! Every step is bounded: the handshake by `HANDSHAKE_TIMEOUT`, each frame
-//! write by `FRAME_WRITE_TIMEOUT`, and everything after the handshake by
-//! the deadlines of the session (`AuthenticatedSession::deadline`): a frame
-//! has to complete within `FRAME_READ_TIMEOUT` of its first byte, the next
-//! one within `IDLE_TIMEOUT` of the last, an unconfirmed session ends in
-//! time, and every session at its age limit. A peer that sends a frame a
-//! byte at a time moves none of these. Reads go into one fixed buffer, and
-//! nothing more is read until the session has taken what is there, so a
-//! fast peer is slowed down by the reader and cannot fill memory.
+//! Every step is bounded. The fetch, the handshake and the pages of a log
+//! by their staged deadlines (`fetch_timeout`, `handshake_timeout`), which
+//! count from the start of their phase and move on only when a whole answer
+//! or page was taken, never for bytes; each frame write by
+//! `FRAME_WRITE_TIMEOUT`; and everything after the handshake by the
+//! deadlines of the session (`AuthenticatedSession::deadline`). A peer that
+//! sends a frame a byte at a time moves none of these. Reads go into one
+//! fixed buffer, and nothing more is read until what is there was taken,
+//! so a fast peer is slowed down by the reader and cannot fill memory.
 //!
 //! A link that failed is over for good: after the end of the stream, a read
 //! or write error, a deadline, a withdrawal, a violation or a Close, every
@@ -58,30 +65,38 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Instant;
 
-use monolith_protocol::SessionState;
-use monolith_protocol::body::Message;
-use monolith_protocol::card::ContactCard;
-use monolith_protocol::contact::RecordKind;
-use monolith_protocol::limits::{
-    FRAME_WRITE_TIMEOUT, HANDSHAKE_MSG1_LEN, HANDSHAKE_MSG2_LEN, HANDSHAKE_MSG3_LEN,
-    HANDSHAKE_TIMEOUT,
+use monolith_identity::v1::{Identity, KeyLog};
+use monolith_protocol::limits::FRAME_WRITE_TIMEOUT;
+use monolith_protocol::v1::body::{EndpointUpdate, Message};
+use monolith_protocol::v1::limits::MAX_STORED_EVENTS_PER_CONTACT;
+use monolith_protocol::v1::session::Action;
+use monolith_protocol::v1::{
+    Admission, Card, Ended, RecordKind, SessionState, Standing, VerifiedCredential,
 };
-use monolith_protocol::session::{Action, Admission, Standing};
-use tokio::sync::Notify;
-
-use crate::budget::{Budgets, ContactPermit};
-use crate::identity::{Announcement, LocalIdentity, Sent, SessionRef};
-use crate::persist::CommitError;
-use crate::strangers::StrangerSlot;
-use monolith_session::{
-    AuthenticatedSession, Expiry, HandshakeInitiator, HandshakeResponder, MessageBuffer,
-    OutboundAdmission, Received, SessionError,
+use monolith_session::SessionError;
+use monolith_session::v1::{
+    AuthenticatedSession, Authentication, Confirmation, Expiry, FETCH_LENGTH_LEN,
+    FETCH_REQUEST_LEN, FetchOutcome, HandshakeInitiator, InboundAdmission, InboundLog,
+    InboundStream, LocalParty, MESSAGE1_REST_LEN, MESSAGE2_LEN, MESSAGE3_LEN, MESSAGE4_LEN,
+    OutboundAdmission, OutboundFetch, Received, StreamStart,
 };
 use monolith_tor::{TorBackend, TorError};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::sync::Notify;
+
+use crate::budget::{Budgets, ContactPermit};
+use crate::contacts::FetchResult;
+use crate::identity::{Announcement, LocalIdentity, Sent, SessionRef};
+use crate::persist::CommitError;
+use crate::strangers::StrangerSlot;
 
 /// Size of the read buffer of a link.
 const READ_CHUNK: usize = 4096;
+
+/// The most streams one attempt fetches over: one carries at most 64
+/// events (section 18.2), and a record keeps at most
+/// `MAX_STORED_EVENTS_PER_CONTACT` of them.
+const MAX_FETCH_STREAMS: u64 = MAX_STORED_EVENTS_PER_CONTACT / 64 + 1;
 
 /// Why a link could not be made or used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,17 +104,17 @@ const READ_CHUNK: usize = 4096;
 pub enum LinkError {
     /// Tor could not open the stream.
     Tor(TorError),
-    /// The handshake failed, or the peer broke the protocol.
+    /// The handshake or the fetch failed, or the peer broke the protocol.
     Session(SessionError),
     /// The stream ended or failed.
     Stream,
-    /// A deadline passed: the handshake, a write, or one of the session
-    /// (a frame, silence, an unconfirmed session, the age limit).
+    /// A deadline passed: of the fetch, of the handshake or the pages of a
+    /// log, of a write, or of the session (a frame, silence, an
+    /// unconfirmed session, the age limit).
     TimedOut,
-    /// The card is not one the dial plan of the contact names: a pending
-    /// successor, a card of the retired key, or endpoints the user did not
-    /// confirm for dialing ([`crate::identity::LocalIdentity::dial_plan`]). No stream
-    /// was opened.
+    /// The plan of the contact names nothing to dial: no credential is
+    /// held that states the endpoint the user confirmed, and no card to
+    /// fetch one with. No stream was opened.
     NoEndpoint,
     /// The peer is not a contact and the budget for such sessions is full,
     /// or the peer is a contact and the budget for contact sessions is.
@@ -111,18 +126,30 @@ pub enum LinkError {
     /// The admission could not be made durable, so it was not used. The
     /// installation refuses everything until the process starts again.
     Storage(CommitError),
-    /// The session was withdrawn: the transport key it was authenticated
-    /// with is no longer the active one of the peer.
+    /// The session was withdrawn: the credential it was authenticated with
+    /// no longer stands for the contact.
     Withdrawn,
-    /// A dial authenticated the responder, but the key it proved may not
-    /// learn the local identity: message 3 was not sent and no session was
-    /// made. The admission says why, for the local side only; a conflict
-    /// ([`monolith_protocol::credential::CredentialChange::Conflict`]) or a
-    /// pending key is for the user. The peer sees the stream close, as for
-    /// a failed handshake.
+    /// A dial authenticated the responder, but the credential it proved may
+    /// not learn the local identity: message 3 was not sent and no session
+    /// was made. The admission says why, for the local side only. The peer
+    /// sees the stream close, as for a failed handshake.
     Refused(Admission),
-    /// An announcement was given to a link it was not made for
-    /// ([`Link::announce`]). Nothing was sent.
+    /// The record of the peer opens no session: it is in conflict, the
+    /// identity is abandoned, the credential is not under the head of the
+    /// log held, or a longer log did not fit in the vault
+    /// (`docs/PROTOCOL.md` sections 4.7 and 17; `docs/RESOURCE_LIMITS.md`
+    /// section 14.4). What the connection proved was kept, and is for the
+    /// user. The stream was closed with nothing more sent.
+    Ended(Ended),
+    /// The initiator was behind its own log: it was given the events it is
+    /// missing, and no session (section 4.8).
+    Behind,
+    /// The fetch ended without a credential to dial: the vault had no room
+    /// for the log, or this connection carried what it could and the next
+    /// one goes on.
+    Fetch,
+    /// An announcement or a log request was given to a link it was not
+    /// made for ([`Link::announce`], [`Link::ask_log`]). Nothing was sent.
     OtherSession,
 }
 
@@ -133,13 +160,16 @@ impl fmt::Display for LinkError {
             Self::Session(error) => write!(f, "{error}"),
             Self::Stream => f.write_str("stream closed"),
             Self::TimedOut => f.write_str("timed out"),
-            Self::NoEndpoint => f.write_str("card not in the dial plan"),
+            Self::NoEndpoint => f.write_str("nothing to dial"),
             Self::Budget => f.write_str("session budget full"),
             Self::Withdrawn => f.write_str("session withdrawn"),
             Self::Evicted => f.write_str("stranger evicted for a newer one"),
             Self::Storage(error) => write!(f, "{error}"),
             Self::Refused(_) => f.write_str("peer may not learn the local identity"),
-            Self::OtherSession => f.write_str("announcement of another session"),
+            Self::Ended(_) => f.write_str("the record of the peer opens no session"),
+            Self::Behind => f.write_str("peer behind its own log; it was given the events"),
+            Self::Fetch => f.write_str("fetch ended without a credential"),
+            Self::OtherSession => f.write_str("request of another session"),
         }
     }
 }
@@ -152,19 +182,22 @@ impl From<SessionError> for LinkError {
     }
 }
 
-/// Whether two cards state the same: the identity, the transport key, the
-/// epoch and the endpoints. They may differ in the invitation capability.
-fn same_statement(one: &ContactCard, other: &ContactCard) -> bool {
-    one.identity() == other.identity()
-        && one.transport() == other.transport()
-        && one.epoch() == other.epoch()
-        && one.endpoints() == other.endpoints()
-}
-
 /// The moment the session layer is told. The session never reads a clock;
 /// the core does, through tokio's clock so that tests can control it.
-fn now() -> Instant {
+pub(crate) fn now() -> Instant {
     tokio::time::Instant::now().into_std()
+}
+
+/// Runs `future` until `deadline`, a deadline of the session layer. A
+/// deadline the clock cannot represent counts as passed.
+async fn within<T>(
+    deadline: Option<Instant>,
+    future: impl Future<Output = Result<T, LinkError>>,
+) -> Result<T, LinkError> {
+    let deadline = deadline.ok_or(LinkError::TimedOut)?;
+    tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), future)
+        .await
+        .map_err(|_| LinkError::TimedOut)?
 }
 
 /// A message that arrived on a link, and what the session logic decided
@@ -175,8 +208,15 @@ fn now() -> Instant {
 #[derive(Debug)]
 pub struct Arrived {
     pub(crate) received: Received,
-    pub(crate) peer: ContactCard,
-    pub(crate) local: ContactCard,
+    /// The credential the peer authenticated with.
+    pub(crate) peer: VerifiedCredential,
+    /// The card of the local credential of the session.
+    pub(crate) local: Card,
+    /// The log of a peer that is not a contact, as its pages brought it.
+    pub(crate) log: Option<KeyLog>,
+    /// For a LogPage: the EndpointUpdate whose page did not join the log
+    /// held, and that waited for this answer (section 8.8).
+    pub(crate) update: Option<EndpointUpdate>,
     pub(crate) withdrawal: Withdrawal,
     /// Set by the first application.
     pub(crate) applied: AtomicBool,
@@ -196,6 +236,15 @@ impl Arrived {
             withdrawal: &self.withdrawal,
         }
     }
+
+    /// The EndpointUpdate this message carries, or the one it answers.
+    fn update(&self) -> Option<EndpointUpdate> {
+        match &self.received.message {
+            Message::EndpointUpdate(update) => Some((**update).clone()),
+            Message::LogPage(_) => self.update.clone(),
+            _ => None,
+        }
+    }
 }
 
 impl core::ops::Deref for Arrived {
@@ -211,9 +260,10 @@ impl core::ops::Deref for Arrived {
 /// The contact store receives it in the admission of [`dial`] and
 /// [`answer`] and keeps it with the session, in the same step in which it
 /// decides the session. It is handed out nowhere else, so it cannot be
-/// kept later, outside that step. When the transport key the session was
-/// authenticated with is retired, or the record of the peer's identity is
-/// deleted or blocked, the store calls [`Self::withdraw`]. The link then delivers
+/// kept later, outside that step. When the credential the session was
+/// authenticated with no longer stands for the contact (its log moved on,
+/// a successor took over, the record ended), or the record of the peer's
+/// identity is deleted or blocked, the store calls [`Self::withdraw`]. The link then delivers
 /// nothing more: a frame still in its buffer is dropped, a link that
 /// waits for the peer wakes up, a write in progress ends, and the link
 /// ends. A withdrawal seen before a send or a receive starts is ended with
@@ -354,6 +404,10 @@ pub struct Link<S> {
     /// because that receive was dropped while it ended the link. The next
     /// receive returns it: the session counted it as received.
     taken: Option<Received>,
+    /// The EndpointUpdate whose page did not join the log held, kept
+    /// until the LogPage that answers the LogRequest for it arrives, or the
+    /// session ends (section 8.8).
+    pending: Option<EndpointUpdate>,
     /// A step a test runs when a message was taken from the buffer, before
     /// it is delivered, to place an eviction exactly there.
     #[cfg(test)]
@@ -364,7 +418,7 @@ pub struct Link<S> {
 pub struct Established<S> {
     /// The link.
     pub link: Link<S>,
-    /// How the peer's card compares with what is held of it.
+    /// How the peer's credential compares with what is held of it.
     pub admission: Admission,
     /// The first message to send, if any.
     pub first: Vec<Action>,
@@ -387,111 +441,219 @@ async fn write_all<S: AsyncWrite + Unpin>(stream: &mut S, bytes: &[u8]) -> Resul
     stream.flush().await.map_err(|_| LinkError::Stream)
 }
 
-/// Reads one handshake message of exactly `N` bytes, and not one byte
-/// more: what follows belongs to the session.
-async fn read_message<S: AsyncRead + Unpin, const N: usize>(
+/// Reads exactly `bytes.len()` bytes, and not one byte more: what follows
+/// belongs to the next step.
+async fn read_exact<S: AsyncRead + Unpin>(
     stream: &mut S,
-) -> Result<[u8; N], LinkError> {
-    let mut buffer = MessageBuffer::<N>::new();
-    let mut message = [0_u8; N];
-    loop {
-        let missing = buffer.missing();
-        let slot = message.get_mut(..missing).ok_or(LinkError::Stream)?;
-        let read = stream.read(slot).await.map_err(|_| LinkError::Stream)?;
-        if read == 0 {
-            return Err(LinkError::Stream);
-        }
-        let (_, complete) = buffer.feed(slot.get(..read).ok_or(LinkError::Stream)?);
-        if let Some(complete) = complete {
-            return Ok(*complete);
-        }
-    }
+    bytes: &mut [u8],
+) -> Result<(), LinkError> {
+    stream
+        .read_exact(bytes)
+        .await
+        .map(|_| ())
+        .map_err(|_| LinkError::Stream)
 }
 
-/// Dials `card`, a card of a contact of `identity`, through `backend`, and
-/// runs the initiator's handshake with the party of `identity` that
-/// dials that contact, in the isolation group of the pair (S42, S45). A
-/// dial waits for a slot in the budget of `MAX_CONCURRENT_DIALS` and holds
-/// it through the SOCKS negotiation and the handshake.
+/// Writes `bytes` unless `withdrawal` is withdrawn before the write starts
+/// or while it is under way: `None` then. The withdrawal is looked at
+/// before every call that hands bytes to the stream, the first included,
+/// so nothing is handed over once it is seen, also when the stream would
+/// take more at that moment.
+async fn write_unless<S: AsyncWrite + Unpin>(
+    stream: &mut S,
+    withdrawal: &Withdrawal,
+    bytes: &[u8],
+) -> Option<Result<(), LinkError>> {
+    let mut withdrawn = pin!(withdrawal.0.wake.notified());
+    let mut written = 0_usize;
+    poll_fn(|cx| {
+        loop {
+            if withdrawal.is_withdrawn() || withdrawn.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(None);
+            }
+            let Some(rest) = bytes.get(written..).filter(|rest| !rest.is_empty()) else {
+                return Pin::new(&mut *stream)
+                    .poll_flush(cx)
+                    .map(|flushed| Some(flushed.map_err(|_| LinkError::Stream)));
+            };
+            match Pin::new(&mut *stream).poll_write(cx, rest) {
+                Poll::Ready(Ok(0) | Err(_)) => {
+                    return Poll::Ready(Some(Err(LinkError::Stream)));
+                }
+                Poll::Ready(Ok(taken)) => {
+                    written = written.saturating_add(taken.min(rest.len()));
+                }
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+    })
+    .await
+}
+
+/// Writes `bytes` of a handshake that `withdrawal` belongs to, before the
+/// link exists: a withdrawal ends it with [`LinkError::Withdrawn`].
+async fn write_handshake<S: AsyncWrite + Unpin>(
+    stream: &mut S,
+    withdrawal: &Withdrawal,
+    bytes: &[u8],
+) -> Result<(), LinkError> {
+    write_unless(stream, withdrawal, bytes)
+        .await
+        .unwrap_or(Err(LinkError::Withdrawn))
+}
+
+/// Reaches `contact`, a contact of `identity`, through `backend`, by the
+/// plan of its record ([`LocalIdentity::dial_party`], `docs/PROTOCOL.md`
+/// sections 4, 11.4 and 18), in the isolation group of the pair (S42,
+/// S45). A dial waits for a slot in the budget of `MAX_CONCURRENT_DIALS`
+/// and holds it through the SOCKS negotiation, the fetch and the
+/// handshake.
 ///
-/// When message 2 has authenticated the responder, the contact store of
-/// `identity` admits it against the record of its identity as it is then,
-/// and keeps the [`Withdrawal`] of the link with the session in the same
-/// step. The record decides the session only then: before, it is read
-/// only to find what to dial with, and a card of anyone who is not a
-/// contact (no record, declined, blocked) is not dialed at all: the dial
-/// fails with [`LinkError::Refused`] before a stream is opened. Of a
-/// contact, only a card its dial plan names is dialed; any other fails
-/// with [`LinkError::NoEndpoint`], also before a stream is opened.
+/// Anyone who is not a contact (no record, declined, blocked) is not
+/// dialed at all: the dial fails with [`LinkError::Refused`] before a
+/// stream is opened. A contact whose record opens no session (a conflict,
+/// an abandonment, a log not kept) fails with [`LinkError::Ended`], also
+/// before.
+///
+/// When the record holds a card and not the credential behind it, the
+/// card is fetched first: its log and credential are judged with the
+/// record as it is when the answer verified, and what they proved is kept
+/// (a longer log, a conflict, an abandonment) whatever follows. A fetch
+/// that ends without a credential to dial fails the dial; one that a
+/// single stream cannot complete goes on over new streams, at most
+/// `MAX_FETCH_STREAMS` in all.
+///
+/// Then the credentials of the plan are dialed in their order, the first
+/// on the stream of the fetch if there was one. The next credential is
+/// dialed only when the one before did not answer: its handshake ended
+/// before message 2 authenticated the responder (the stream ended, the
+/// handshake timed out, or message 2 did not prove the keys). A
+/// credential whose keys message 2 did not prove is fetched again before
+/// it is dialed again. A credential that answered decides the attempt,
+/// whatever came after (an admission that refused, a full budget, a
+/// withdrawal). `go_on` is asked before each credential after the first:
+/// once the attempt is over for the caller (the record ended, a session
+/// took over), no further one is dialed.
 ///
 /// Message 3 exists only if the responder may learn the local identity:
-/// its key stands for a contact the identity holds as requested or
-/// accepted. Otherwise, for a key that was retired or is pending, a key
-/// older than the announced successor, a contradicting card, or an
-/// identity that was deleted, declined or blocked during the dial, the
-/// dial fails with [`LinkError::Refused`], which carries the admission,
-/// nothing more is sent and no session is made (`docs/PROTOCOL.md`
-/// section 4.4). Before message 3 is written, the state the admission
+/// its credential stands for a contact the identity holds as requested or
+/// accepted. Otherwise the dial fails with [`LinkError::Refused`] or
+/// [`LinkError::Ended`], nothing more is sent and no session is made
+/// (section 4.4). Before message 3 is written, the state the admission
 /// depended on is made durable ([`LinkError::Storage`] if it cannot be),
 /// and a slot of the contact session budgets is taken
-/// ([`LinkError::Budget`] if none is free). What an admission recorded (a
-/// pending successor, a conflict, a newer card) stands also when no
-/// session follows, and is made durable before the refusal is returned.
-/// The withdrawal is looked at before the write starts and while it is
-/// pending; a withdrawal ends the dial with [`LinkError::Withdrawn`]. Bytes the stream accepted before
-/// that cannot be called back.
+/// ([`LinkError::Budget`] if none is free). What an admission recorded
+/// stands also when no session follows, and is made durable before the
+/// refusal is returned. After message 4 the pages of the identity's own
+/// log are written, each unless the session was withdrawn meanwhile.
 pub async fn dial<B>(
     backend: &B,
     budgets: &Budgets,
     identity: &LocalIdentity,
-    card: &ContactCard,
-) -> Result<Established<B::Stream>, LinkError>
-where
-    B: TorBackend,
-{
-    dial_card(backend, budgets, identity, card, &AtomicBool::new(false)).await
-}
-
-/// Dials the cards of the dial plan of a contact in their order
-/// ([`LocalIdentity::dial_plan`], `docs/PROTOCOL.md` sections 4 and
-/// 11.4): the authorized successor, if there is one, then the active key.
-/// Each card is dialed as [`dial`] dials it.
-///
-/// The next card is dialed only when the one before did not answer: its
-/// handshake ended before message 2 authenticated the responder (the
-/// stream ended, the handshake timed out, or message 2 did not
-/// authenticate). A peer that has not taken its announced successor into
-/// use yet does that, and is reached with its active key; the dial of the
-/// successor is not reported. A card that answered decides the attempt,
-/// whatever came after (an admission that refused, a full budget, a
-/// withdrawal): the successor answered and is promoted by that handshake.
-/// So does a failure of Tor, the same for each card, since every card of
-/// the plan states the endpoints the user confirmed, and a failure before
-/// any stream was opened. `go_on` is asked before each card after the
-/// first: once the attempt is over for the caller (the record ended, a
-/// session took over), no further card is dialed. The failure returned is
-/// that of the last card dialed; with no card, [`LinkError::NoEndpoint`].
-pub async fn dial_plan<B>(
-    backend: &B,
-    budgets: &Budgets,
-    identity: &LocalIdentity,
-    cards: &[ContactCard],
+    contact: &Identity,
     go_on: impl Fn() -> bool,
 ) -> Result<Established<B::Stream>, LinkError>
 where
     B: TorBackend,
 {
+    // The fetch and the handshake hold messages, keys and signatures of
+    // several KiB across their waits. They are kept on the heap, so that
+    // neither the future of a caller nor its stack frames carry them.
+    Box::pin(dial_on(backend, budgets, identity, contact, go_on)).await
+}
+
+/// [`dial`], whose future is large.
+async fn dial_on<B>(
+    backend: &B,
+    budgets: &Budgets,
+    identity: &LocalIdentity,
+    contact: &Identity,
+    go_on: impl Fn() -> bool,
+) -> Result<Established<B::Stream>, LinkError>
+where
+    B: TorBackend,
+{
+    // A closed identity dials nobody: it has no party any more.
+    if identity.is_closed() {
+        return Err(LinkError::Storage(CommitError::Failed));
+    }
+    let Some((local, mut plan)) = planned(identity, contact)? else {
+        return Err(LinkError::NoEndpoint);
+    };
+    let isolation = identity.isolation(contact).map_err(LinkError::Tor)?;
+    let _slot = budgets.dial().await.ok_or(LinkError::Budget)?;
+    // The identity may have been deleted while the dial waited: it opens
+    // no stream then, and starts no handshake.
+    if identity.is_closed() {
+        return Err(LinkError::Storage(CommitError::Failed));
+    }
+    let mut local = local;
+    let mut fetched_stream = None;
+    let mut streams = 0_u64;
+    while let Some(card) = plan.fetch.clone() {
+        streams = streams.saturating_add(1);
+        if streams > MAX_FETCH_STREAMS {
+            return Err(LinkError::Fetch);
+        }
+        let mut stream = backend
+            .connect_onion(card.endpoint(), &isolation)
+            .await
+            .map_err(LinkError::Tor)?;
+        if identity.is_closed() {
+            return Err(LinkError::Storage(CommitError::Failed));
+        }
+        let held = identity.contacts.held_log(contact);
+        let progressed = fetch(&mut stream, identity, &card, held).await?;
+        // The plan as the record now has it: what the fetch brought, and
+        // whatever else changed meanwhile.
+        let Some((next, again)) = planned(identity, contact)? else {
+            return Err(LinkError::NoEndpoint);
+        };
+        local = next;
+        plan = again;
+        if progressed {
+            // The fetch is complete: the stream goes on with the
+            // handshake, if the plan dials the endpoint it reached.
+            if plan
+                .dial
+                .first()
+                .is_some_and(|first| first.endpoint() == card.endpoint())
+            {
+                fetched_stream = Some(stream);
+            }
+            break;
+        }
+    }
     let mut failure = LinkError::NoEndpoint;
-    for (index, card) in cards.iter().enumerate() {
+    for (index, credential) in plan.dial.iter().enumerate() {
         if index > 0 && !go_on() {
             break;
         }
+        if identity.is_closed() {
+            return Err(LinkError::Storage(CommitError::Failed));
+        }
+        let stream = match fetched_stream.take() {
+            Some(stream) => stream,
+            None => backend
+                .connect_onion(credential.endpoint(), &isolation)
+                .await
+                .map_err(LinkError::Tor)?,
+        };
         let answered = AtomicBool::new(false);
-        match dial_card(backend, budgets, identity, card, &answered).await {
+        match handshake(stream, budgets, identity, &local, credential, &answered).await {
             Ok(established) => return Ok(established),
             Err(error) => {
                 failure = error;
-                if !tries_next(answered.load(Ordering::Acquire), error) {
+                let answered = answered.load(Ordering::Acquire);
+                if !answered
+                    && error
+                        == LinkError::Session(SessionError::Protocol(
+                            monolith_protocol::ProtocolError::IdentityMismatch,
+                        ))
+                {
+                    identity.contacts.mark_refetch(credential);
+                }
+                if !tries_next(answered, error) {
                     break;
                 }
             }
@@ -500,8 +662,123 @@ where
     Err(failure)
 }
 
-/// Whether the next card of a dial plan is dialed after a card failed
-/// with `error`: only when that card did not answer, that is, message 2
+/// The party and the plan to reach `contact` with, or the refusal of a
+/// record that is not a contact's, or opens no session.
+fn planned(
+    identity: &LocalIdentity,
+    contact: &Identity,
+) -> Result<Option<(Arc<LocalParty>, crate::dialplan::Plan)>, LinkError> {
+    if let Some((local, plan)) = identity.dial_party(contact) {
+        if let Some(ended) = plan.ended {
+            return Err(LinkError::Ended(ended));
+        }
+        if plan.fetch.is_none() && plan.dial.is_empty() {
+            return Ok(None);
+        }
+        return Ok(Some((local, plan)));
+    }
+    let standing = match identity.kind(contact) {
+        RecordKind::Blocked => Standing::Blocked,
+        RecordKind::Declined => Standing::Declined,
+        RecordKind::None | RecordKind::Requested | RecordKind::Accepted => Standing::None,
+    };
+    Err(LinkError::Refused(Admission {
+        standing,
+        change: None,
+    }))
+}
+
+/// Fetches the log and the credential behind `card` on `stream`, from
+/// `held`, what the record holds of the log (section 18). Every answer is
+/// read only as far as its length field allows, and nothing larger than an
+/// answer can be is allocated. What the answers proved is recorded at once,
+/// and stands whatever follows. Returns true if the fetch is complete and
+/// the stream may go on with a handshake, false if this stream carried what
+/// it could and the next one goes on.
+async fn fetch<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    identity: &LocalIdentity,
+    card: &Card,
+    held: Option<KeyLog>,
+) -> Result<bool, LinkError> {
+    let contact = *card.identity();
+    let mut fetch = OutboundFetch::start(card, held, now())?;
+    loop {
+        let deadline = fetch.deadline();
+        let answer = within(deadline, async {
+            write_all(stream, fetch.request()).await?;
+            let mut field = [0_u8; FETCH_LENGTH_LEN];
+            read_exact(stream, &mut field).await?;
+            let length = fetch.answer_length(field)?;
+            let mut rest = vec![0_u8; length];
+            read_exact(stream, &mut rest).await?;
+            Ok(rest)
+        })
+        .await;
+        let rest = match answer {
+            Ok(rest) => rest,
+            Err(error) => {
+                // What the answers before verified stays the identity's,
+                // whoever sent it.
+                keep_progress(identity, &contact, fetch.progress(), false).await?;
+                return Err(error);
+            }
+        };
+        let progress = fetch.progress().cloned();
+        let outcome = match fetch.read_answer(&rest, now()) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                keep_progress(identity, &contact, progress.as_ref(), false).await?;
+                return Err(error.into());
+            }
+        };
+        match outcome {
+            FetchOutcome::Ask(next) => fetch = next,
+            FetchOutcome::Fetched(fetched) => {
+                let (result, depends) = identity
+                    .contacts
+                    .fetched(&fetched)
+                    .map_err(|_| LinkError::Fetch)?;
+                keep_recorded(identity, depends).await?;
+                return match result {
+                    FetchResult::Fetched(..) => Ok(true),
+                    FetchResult::NotKept => Err(LinkError::Ended(Ended::NotKept)),
+                };
+            }
+            FetchOutcome::Abandoned(log) => {
+                keep_progress(identity, &contact, Some(&log), true).await?;
+                return Err(LinkError::Ended(Ended::Abandoned));
+            }
+            FetchOutcome::Conflict(evidence) => {
+                let depends = identity.contacts.fetch_conflict(&contact, &evidence);
+                keep_recorded(identity, depends).await?;
+                return Err(LinkError::Ended(Ended::Conflict));
+            }
+            FetchOutcome::Limit(log) => {
+                keep_progress(identity, &contact, Some(&log), false).await?;
+                return Ok(false);
+            }
+        }
+    }
+}
+
+/// Records what the answers of a fetch verified of the log of `contact`,
+/// and makes it durable.
+async fn keep_progress(
+    identity: &LocalIdentity,
+    contact: &Identity,
+    log: Option<&KeyLog>,
+    abandoned: bool,
+) -> Result<(), LinkError> {
+    let Some(log) = log else {
+        return Ok(());
+    };
+    let depends = identity.contacts.fetch_progress(contact, log, abandoned);
+    keep_recorded(identity, depends).await
+}
+
+/// Whether the next credential of a dial plan is dialed after one failed
+/// with `error`: only when that one did not answer, that is, message 2
 /// did not authenticate its responder (`answered` is false) and the
 /// handshake ended on the stream, its deadline or message 2.
 fn tries_next(answered: bool, error: LinkError) -> bool {
@@ -512,131 +789,163 @@ fn tries_next(answered: bool, error: LinkError) -> bool {
         )
 }
 
-/// [`dial`], which sets `answered` once message 2 has authenticated the
-/// responder as the key of `card`.
-async fn dial_card<B>(
-    backend: &B,
+/// The initiator's handshake with `local` on `stream`, to the keys of
+/// `credential`. Sets `answered` once message 2 has authenticated the
+/// responder as those keys.
+async fn handshake<S>(
+    mut stream: S,
     budgets: &Budgets,
     identity: &LocalIdentity,
-    card: &ContactCard,
+    local: &LocalParty,
+    credential: &VerifiedCredential,
     answered: &AtomicBool,
-) -> Result<Established<B::Stream>, LinkError>
+) -> Result<Established<S>, LinkError>
 where
-    B: TorBackend,
+    S: AsyncRead + AsyncWrite + Unpin,
 {
-    let contact = *card.identity();
-    // A closed identity dials nobody: it has no party any more. Only a
-    // contact is dialed: for anyone else (no record, declined, blocked)
-    // no stream is opened and no handshake begins.
-    if identity.is_closed() {
-        return Err(LinkError::Storage(CommitError::Failed));
-    }
-    let Some((local, cards)) = identity.dial_party(&contact) else {
-        let standing = match identity.kind(&contact) {
-            RecordKind::Blocked => Standing::Blocked,
-            RecordKind::Declined => Standing::Declined,
-            RecordKind::None | RecordKind::Requested | RecordKind::Accepted => Standing::None,
-        };
-        return Err(LinkError::Refused(Admission {
-            standing,
-            change: None,
-        }));
-    };
-    // Where to connect is the user's decision: a card the plan does not
-    // name (a pending successor, the retired key, endpoints the user did
-    // not confirm) is not dialed. The card may carry an invitation
-    // capability the planned one does not: it states the same all the
-    // same.
-    if !cards.iter().any(|planned| same_statement(planned, card)) {
-        return Err(LinkError::NoEndpoint);
-    }
-    let isolation = identity.isolation(&contact).map_err(LinkError::Tor)?;
-    let _slot = budgets.dial().await.ok_or(LinkError::Budget)?;
-    // The identity may have been deleted while the dial waited: it opens
-    // no stream then, and starts no handshake.
-    if identity.is_closed() {
-        return Err(LinkError::Storage(CommitError::Failed));
-    }
-    let endpoint = *card.endpoints().first();
-    let mut stream = backend
-        .connect_onion(&endpoint, &isolation)
-        .await
-        .map_err(LinkError::Tor)?;
-    if identity.is_closed() {
-        return Err(LinkError::Storage(CommitError::Failed));
-    }
-    tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
-        let (initiator, message_1) = HandshakeInitiator::start(&local, card, now())?;
+    let (initiator, message_1) = HandshakeInitiator::start(local, credential, now())?;
+    let deadline = initiator.deadline();
+    let outbound = within(deadline, async {
         write_all(&mut stream, &message_1).await?;
-        let message_2 = read_message::<_, HANDSHAKE_MSG2_LEN>(&mut stream).await?;
-        let outbound = initiator.read_message_2(&message_2, now())?;
-        answered.store(true, Ordering::Release);
-        // The responder is authenticated. The admission decides whether
-        // message 3, which carries the local identity, is made at all.
-        let withdrawal = Withdrawal::new();
-        let (session, admission, first, message_3, depends) =
-            match identity.admit_outbound(outbound, &withdrawal) {
-                Ok((
-                    OutboundAdmission::Granted {
-                        session,
-                        admission,
-                        first,
-                        message_3,
-                    },
-                    depends,
-                )) => (session, admission, first, message_3, depends),
-                Ok((OutboundAdmission::Refused(admission), depends)) => {
-                    withdrawal.end();
-                    keep_recorded(identity, depends).await?;
-                    return Err(LinkError::Refused(admission));
-                }
-                Err(error) => {
-                    withdrawal.end();
-                    return Err(error.into());
-                }
-            };
-        let Some(contact_slot) = budgets.contact_session(identity) else {
-            withdrawal.end();
-            keep_recorded(identity, depends).await?;
-            return Err(LinkError::Budget);
-        };
-        let cancelled = EndIfCancelled::new(&withdrawal);
-        let durable = identity.wait_durable(depends).await;
-        cancelled.disarm();
-        if let Err(error) = durable {
-            withdrawal.end();
-            return Err(LinkError::Storage(error));
-        }
-        let mut link = Link::new(stream, session, withdrawal, None, Some(contact_slot));
-        link.write_unless_withdrawn(message_3.as_bytes()).await?;
-        Ok(Established {
-            link,
-            admission,
-            first,
-        })
+        let mut message_2 = [0_u8; MESSAGE2_LEN];
+        read_exact(&mut stream, &mut message_2).await?;
+        Ok(message_2)
     })
     .await
-    .map_err(|_| LinkError::TimedOut)?
+    .and_then(|message_2| Ok(initiator.read_message_2(&message_2, now())?))?;
+    answered.store(true, Ordering::Release);
+    // The responder is authenticated. The admission decides whether
+    // message 3, which carries the local identity, is made at all.
+    let withdrawal = Withdrawal::new();
+    let (handshake, admission, message_3, depends) =
+        match identity.admit_outbound(outbound, &withdrawal) {
+            Ok((
+                OutboundAdmission::Granted {
+                    handshake,
+                    admission,
+                    message_3,
+                },
+                depends,
+            )) => (handshake, admission, message_3, depends),
+            Ok((OutboundAdmission::Refused(admission), depends)) => {
+                withdrawal.end();
+                keep_recorded(identity, depends).await?;
+                return Err(LinkError::Refused(admission));
+            }
+            Ok((OutboundAdmission::Ended(ended), depends)) => {
+                withdrawal.end();
+                keep_recorded(identity, depends).await?;
+                return Err(LinkError::Ended(ended));
+            }
+            Err(error) => {
+                withdrawal.end();
+                return Err(error.into());
+            }
+        };
+    let Some(contact_slot) = budgets.contact_session(identity) else {
+        withdrawal.end();
+        keep_recorded(identity, depends).await?;
+        return Err(LinkError::Budget);
+    };
+    let cancelled = EndIfCancelled::new(&withdrawal);
+    let durable = identity.wait_durable(depends).await;
+    cancelled.disarm();
+    if let Err(error) = durable {
+        withdrawal.end();
+        return Err(LinkError::Storage(error));
+    }
+    let deadline = handshake.deadline();
+    let written = within(deadline, async {
+        write_handshake(&mut stream, &withdrawal, message_3.as_bytes()).await?;
+        let mut message_4 = [0_u8; MESSAGE4_LEN];
+        read_exact(&mut stream, &mut message_4).await?;
+        Ok(message_4)
+    })
+    .await;
+    let mut log =
+        match written.and_then(|message_4| Ok(handshake.read_message_4(&message_4, now())?)) {
+            Ok(log) => log,
+            Err(error) => {
+                withdrawal.end();
+                return Err(error);
+            }
+        };
+    // The pages of the identity's own log, each within its stage.
+    loop {
+        let frame = match log.next_frame() {
+            Ok(Some(frame)) => frame,
+            Ok(None) => break,
+            Err(error) => {
+                withdrawal.end();
+                return Err(error.into());
+            }
+        };
+        let deadline = log.deadline();
+        if let Err(error) =
+            within(deadline, write_handshake(&mut stream, &withdrawal, &frame)).await
+        {
+            withdrawal.end();
+            return Err(error);
+        }
+    }
+    let (session, first) = match log.finish(now()) {
+        Ok(made) => made,
+        Err(error) => {
+            withdrawal.end();
+            return Err(error.into());
+        }
+    };
+    Ok(Established {
+        link: Link::new(stream, session, withdrawal, None, Some(contact_slot), &[]),
+        admission,
+        first,
+    })
 }
 
-/// Runs the responder's handshake on an inbound stream of the Onion
-/// Service of `identity`, with the party that identity answers with. Once
-/// the handshake has authenticated the card the initiator presented, with
-/// nothing left to wait for, the contact store of `identity` admits it
-/// against the record of its identity as it is then and keeps the
-/// [`Withdrawal`] with the session, in one step. The caller holds the
-/// inbound handshake slot from the accept loop until this returns.
+/// Answers an inbound stream of the Onion Service of `identity`, with the
+/// party that identity answers with. The caller holds the inbound
+/// handshake slot from the accept loop until this returns.
+///
+/// The first 56 bytes of the stream, and those after each answer, are
+/// taken for a fetch request if they are one, and answered with the
+/// identity's own log and credential, at most
+/// `MAX_FETCH_REQUESTS_PER_STREAM` times; otherwise they begin message 1
+/// (section 18). A stream that ends after its answers is
+/// [`LinkError::Stream`].
+///
+/// After message 4 the pages of the initiator's log are followed against
+/// the record held of the identity it claims, and what they prove (a
+/// second history, an abandonment) is recorded at once. An initiator whose
+/// credential is under an earlier event than the last the identity holds
+/// gets the events it is missing and then Close, and no session
+/// ([`LinkError::Behind`]). Once the initiator's credential verified under
+/// the head of its log, with nothing left to wait for, the contact store of
+/// `identity` admits it against the record of its identity as it is then
+/// and keeps the [`Withdrawal`] with the session, in one step.
 ///
 /// The budgets are applied after the admission, to the standing it decided
 /// (`docs/PROTOCOL.md` section 6.2): a contact takes a slot of the contact
 /// session budgets, any other peer a slot for strangers, which may evict
 /// the oldest silent stranger (`crate::strangers`). Without a slot the
 /// stream is closed and nothing is sent; what the admission recorded
-/// stands, a pending successor included, and is made durable before the
-/// refusal is returned, and the link's [`Withdrawal`] reports
-/// [`Withdrawal::is_ended`]. The established link is returned only
-/// once the state the admission depended on is durable.
+/// stands and is made durable before the refusal is returned, and the
+/// link's [`Withdrawal`] reports [`Withdrawal::is_ended`]. The established
+/// link is returned only once the state the admission depended on is
+/// durable.
 pub async fn answer<S>(
+    stream: S,
+    budgets: &Budgets,
+    identity: &LocalIdentity,
+) -> Result<Established<S>, LinkError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    // As for a dial: the handshake's state is kept on the heap.
+    Box::pin(answer_on(stream, budgets, identity)).await
+}
+
+/// [`answer`], whose future is large.
+async fn answer_on<S>(
     mut stream: S,
     budgets: &Budgets,
     identity: &LocalIdentity,
@@ -648,55 +957,170 @@ where
     let local = identity
         .answering_party()
         .map_err(|_| LinkError::Storage(CommitError::Failed))?;
-    tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
-        let responder = HandshakeResponder::new(&local, now())?;
-        let message_1 = read_message::<_, HANDSHAKE_MSG1_LEN>(&mut stream).await?;
-        let (waiting, message_2) = responder.read_message_1(&message_1, now())?;
-        write_all(&mut stream, &message_2).await?;
-        let message_3 = read_message::<_, HANDSHAKE_MSG3_LEN>(&mut stream).await?;
-        let inbound = waiting.read_message_3(&message_3, now())?;
-        // The last wait for the peer is behind. From here to the session
-        // nothing waits for it.
-        let withdrawal = Withdrawal::new();
-        let ((session, admission, first), depends) = identity
-            .admit_inbound(inbound, &withdrawal)
-            .inspect_err(|_| withdrawal.end())?;
-        let (unknown_slot, contact_slot) = if session.standing().is_contact_record() {
-            let Some(slot) = budgets.contact_session(identity) else {
-                withdrawal.end();
-                keep_recorded(identity, depends).await?;
-                return Err(LinkError::Budget);
-            };
-            (None, Some(slot))
-        } else {
-            let Some(slot) = identity.strangers.take() else {
-                withdrawal.end();
-                keep_recorded(identity, depends).await?;
-                return Err(LinkError::Budget);
-            };
-            (Some(slot), None)
-        };
-        let cancelled = EndIfCancelled::new(&withdrawal);
-        let durable = identity.wait_durable(depends).await;
-        cancelled.disarm();
-        if let Err(error) = durable {
-            withdrawal.end();
-            return Err(LinkError::Storage(error));
+    let mut inbound = InboundStream::new(&local, now());
+    let responder = loop {
+        let deadline = inbound.deadline();
+        let mut first = [0_u8; FETCH_REQUEST_LEN];
+        within(deadline, read_exact(&mut stream, &mut first)).await?;
+        match inbound.read_start(&first, now())? {
+            StreamStart::Answer(answer) => {
+                within(answer.deadline(), write_all(&mut stream, answer.as_bytes())).await?;
+                inbound = answer.written(now());
+            }
+            StreamStart::Handshake(responder) => break responder,
         }
-        Ok(Established {
-            link: Link::new(stream, session, withdrawal, unknown_slot, contact_slot),
+    };
+    let deadline = responder.deadline();
+    let mut rest = [0_u8; MESSAGE1_REST_LEN];
+    within(deadline, read_exact(&mut stream, &mut rest)).await?;
+    let (waiting, message_2) = responder.read_message_1(&rest, now())?;
+    let deadline = waiting.deadline();
+    let message_3 = within(deadline, async {
+        write_all(&mut stream, &message_2).await?;
+        let mut message_3 = [0_u8; MESSAGE3_LEN];
+        read_exact(&mut stream, &mut message_3).await?;
+        Ok(message_3)
+    })
+    .await?;
+    let (mut unconfirmed, message_4) = waiting.read_message_3(&message_3, now())?;
+    let deadline = unconfirmed.deadline();
+    within(deadline, write_all(&mut stream, &message_4)).await?;
+    // The pages of the initiator's log, in one buffer: what is left after
+    // the last one is for the session.
+    let mut buffer = Box::new([0_u8; READ_CHUNK]);
+    let (mut start, mut end) = (0_usize, 0_usize);
+    let claimed = loop {
+        if start == end {
+            end = within(
+                unconfirmed.deadline(),
+                read_some(&mut stream, &mut buffer[..]),
+            )
+            .await?;
+            start = 0;
+        }
+        let pending = buffer.get(start..end).ok_or(LinkError::Stream)?;
+        let (used, confirmation) = unconfirmed.receive(pending, now())?;
+        start = start.saturating_add(used).min(end);
+        match confirmation {
+            Confirmation::Waiting(next) => unconfirmed = next,
+            Confirmation::Confirmed(claimed) => break claimed,
+        }
+    };
+    let claimed_identity = *claimed.identity();
+    let view = identity.contacts.record_view(&claimed_identity);
+    let mut log = claimed.follow(view)?;
+    let mut depends = record_findings(identity, &claimed_identity, &mut log);
+    while !log.is_complete() {
+        if start == end {
+            end = within(log.deadline(), read_some(&mut stream, &mut buffer[..])).await?;
+            start = 0;
+        }
+        let pending = buffer.get(start..end).ok_or(LinkError::Stream)?;
+        let (used, page) = log.receive(pending, now())?;
+        start = start.saturating_add(used).min(end);
+        if page {
+            depends = depends.max(record_findings(identity, &claimed_identity, &mut log));
+        }
+    }
+    let inbound = match log.authenticate()? {
+        Authentication::Peer(inbound) => inbound,
+        Authentication::Behind(mut behind) => {
+            // What the pages proved stands before anything is sent.
+            keep_recorded(identity, depends).await?;
+            let deadline = behind.deadline();
+            within(deadline, async {
+                while let Some(frame) = behind.next_frame()? {
+                    write_all(&mut stream, &frame).await?;
+                }
+                Ok(())
+            })
+            .await?;
+            let _ = tokio::time::timeout(FRAME_WRITE_TIMEOUT, stream.shutdown()).await;
+            return Err(LinkError::Behind);
+        }
+    };
+    let leftover = buffer.get(start..end).ok_or(LinkError::Stream)?.to_vec();
+    // The last wait for the peer is behind. From here to the session
+    // nothing waits for it.
+    let withdrawal = Withdrawal::new();
+    let (admitted, admitted_depends) = identity
+        .admit_inbound(inbound, &withdrawal)
+        .inspect_err(|_| withdrawal.end())?;
+    let depends = depends.max(admitted_depends);
+    let (session, admission, first) = match admitted {
+        InboundAdmission::Admitted {
+            session,
             admission,
             first,
-        })
+        } => (session, admission, first),
+        InboundAdmission::Ended(ended) => {
+            withdrawal.end();
+            keep_recorded(identity, depends).await?;
+            return Err(LinkError::Ended(ended));
+        }
+    };
+    let (unknown_slot, contact_slot) = if session.standing().is_contact() {
+        let Some(slot) = budgets.contact_session(identity) else {
+            withdrawal.end();
+            keep_recorded(identity, depends).await?;
+            return Err(LinkError::Budget);
+        };
+        (None, Some(slot))
+    } else {
+        let Some(slot) = identity.strangers.take() else {
+            withdrawal.end();
+            keep_recorded(identity, depends).await?;
+            return Err(LinkError::Budget);
+        };
+        (Some(slot), None)
+    };
+    let cancelled = EndIfCancelled::new(&withdrawal);
+    let durable = identity.wait_durable(depends).await;
+    cancelled.disarm();
+    if let Err(error) = durable {
+        withdrawal.end();
+        return Err(LinkError::Storage(error));
+    }
+    Ok(Established {
+        link: Link::new(
+            stream,
+            session,
+            withdrawal,
+            unknown_slot,
+            contact_slot,
+            &leftover,
+        ),
+        admission,
+        first,
     })
-    .await
-    .map_err(|_| LinkError::TimedOut)?
 }
 
-/// Makes durable what an admission that leads to no session recorded: a
-/// pending successor, a conflict, a newer card. It stands, and the user is
-/// shown it, so it is written like any other change; a restart does not
-/// lose it.
+/// Reads what the stream has, into `buffer`. The end of the stream is an
+/// error.
+async fn read_some<S: AsyncRead + Unpin>(
+    stream: &mut S,
+    buffer: &mut [u8],
+) -> Result<usize, LinkError> {
+    match stream.read(buffer).await {
+        Ok(0) | Err(_) => Err(LinkError::Stream),
+        Ok(read) => Ok(read),
+    }
+}
+
+/// Records what the pages read so far proved about `claimed`, at once.
+/// Returns the generation that makes it durable.
+fn record_findings(identity: &LocalIdentity, claimed: &Identity, log: &mut InboundLog<'_>) -> u64 {
+    let mut depends = 0;
+    while let Some(finding) = log.take_finding() {
+        depends = depends.max(identity.contacts.record_finding(claimed, &finding));
+    }
+    depends
+}
+
+/// Makes durable what an admission or a fetch that leads to no session
+/// recorded: a pending successor, a conflict, a longer log. It stands, and
+/// the user is shown it, so it is written like any other change; a restart
+/// does not lose it.
 async fn keep_recorded(identity: &LocalIdentity, depends: u64) -> Result<(), LinkError> {
     identity
         .wait_durable(depends)
@@ -713,25 +1137,34 @@ enum Wake {
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Link<S> {
+    /// A link of `session` on `stream`, whose first bytes, read with the
+    /// last page of the handshake, are `buffered`.
     fn new(
         stream: S,
         session: AuthenticatedSession,
         withdrawal: Withdrawal,
         unknown_slot: Option<StrangerSlot>,
         contact_slot: Option<ContactPermit>,
+        buffered: &[u8],
     ) -> Self {
+        let mut buffer = Box::new([0_u8; READ_CHUNK]);
+        let end = buffered.len().min(READ_CHUNK);
+        if let (Some(slot), Some(bytes)) = (buffer.get_mut(..end), buffered.get(..end)) {
+            slot.copy_from_slice(bytes);
+        }
         Self {
             stream,
             session,
             withdrawal,
             unknown_slot,
             contact_slot,
-            buffer: Box::new([0_u8; READ_CHUNK]),
+            buffer,
             start: 0,
-            end: 0,
+            end,
             finished: false,
             writing: false,
             taken: None,
+            pending: None,
             #[cfg(test)]
             hook: None,
         }
@@ -795,10 +1228,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Link<S> {
     }
 
     /// What the contact store needs to apply a message this link returned:
-    /// the card of the peer, the local card, the withdrawal.
+    /// the credential of the peer, the local card, the withdrawal.
     pub fn session_ref(&self) -> SessionRef<'_> {
         SessionRef {
-            peer: self.session.peer_card(),
+            peer: self.session.peer_credential(),
             local: self.session.local_card(),
             withdrawal: &self.withdrawal,
         }
@@ -852,34 +1285,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Link<S> {
     /// call ([`Self::interrupted`]).
     async fn write_unless_withdrawn(&mut self, bytes: &[u8]) -> Result<(), LinkError> {
         self.writing = true;
-        let outcome = {
-            let withdrawal = &self.withdrawal;
-            let stream = &mut self.stream;
-            let mut withdrawn = pin!(withdrawal.0.wake.notified());
-            let mut written = 0_usize;
-            poll_fn(|cx| {
-                loop {
-                    if withdrawal.is_withdrawn() || withdrawn.as_mut().poll(cx).is_ready() {
-                        return Poll::Ready(None);
-                    }
-                    let Some(rest) = bytes.get(written..).filter(|rest| !rest.is_empty()) else {
-                        return Pin::new(&mut *stream)
-                            .poll_flush(cx)
-                            .map(|flushed| Some(flushed.map_err(|_| LinkError::Stream)));
-                    };
-                    match Pin::new(&mut *stream).poll_write(cx, rest) {
-                        Poll::Ready(Ok(0) | Err(_)) => {
-                            return Poll::Ready(Some(Err(LinkError::Stream)));
-                        }
-                        Poll::Ready(Ok(taken)) => {
-                            written = written.saturating_add(taken.min(rest.len()));
-                        }
-                        Poll::Pending => return Poll::Pending,
-                    }
-                }
-            })
-            .await
-        };
+        let outcome = write_unless(&mut self.stream, &self.withdrawal, bytes).await;
         self.writing = false;
         match outcome {
             Some(Ok(())) => Ok(()),
@@ -940,23 +1346,56 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Link<S> {
         self.send_message(message).await
     }
 
-    /// Sends the successor card of `announcement` in an EndpointUpdate on
-    /// this link, the one it was made for, and returns the proof that it
-    /// was written, which alone makes the announcement count
-    /// ([`crate::identity::LocalIdentity::mark_announced`]). It fails as
-    /// [`Self::send`] does, also when the session may not send the update
-    /// yet, and with [`LinkError::OtherSession`] for an announcement of
-    /// another link.
+    /// Sends the successor credential of `announcement` in an
+    /// EndpointUpdate on this link, the one it was made for, and returns
+    /// the proof that it was written, which alone makes the announcement
+    /// count ([`crate::identity::LocalIdentity::mark_announced`]). It fails
+    /// as [`Self::send`] does, also when the session may not send the
+    /// update yet, and with [`LinkError::OtherSession`] for an announcement
+    /// of another link.
     pub async fn announce(&mut self, announcement: Announcement) -> Result<Sent, LinkError> {
         if !announcement.withdrawal.same_link(&self.withdrawal) {
             return Err(LinkError::OtherSession);
         }
-        let update = Message::EndpointUpdate(Box::new(announcement.card().clone()));
+        let update = Message::EndpointUpdate(Box::new(announcement.update().clone()));
         self.send_message(&update).await?;
         Ok(Sent { announcement })
     }
 
+    /// Asks the peer for the events of its log from `from` (LogRequest),
+    /// as the application of `arrived` said
+    /// ([`crate::contacts::Announced::ask`]), and keeps the credential of
+    /// the EndpointUpdate it carried, or waited for, until the LogPage that
+    /// answers comes or the session ends (section 8.8). `arrived` has to
+    /// be a message this link returned ([`LinkError::OtherSession`]
+    /// otherwise). Fails as [`Self::send`] does, also once the session has
+    /// asked as often as it may.
+    pub async fn ask_log(&mut self, arrived: &Arrived, from: u64) -> Result<(), LinkError> {
+        if !arrived.withdrawal.same_link(&self.withdrawal) {
+            return Err(LinkError::OtherSession);
+        }
+        self.send_message(&Message::LogRequest(from)).await?;
+        self.pending = arrived.update();
+        Ok(())
+    }
+
+    /// Answers the LogRequest of the peer ([`Action::SendLogPage`]) with
+    /// the page of `log`, the local identity's own log as the party of the
+    /// session presents it, from `from`. Fails as [`Self::send`] does.
+    pub async fn send_log_page(&mut self, from: u64, log: &KeyLog) -> Result<(), LinkError> {
+        self.send_frame(|session, now| session.send_log_page(from, log, now))
+            .await
+    }
+
     async fn send_message(&mut self, message: &Message) -> Result<(), LinkError> {
+        self.send_frame(|session, now| session.send(message, now))
+            .await
+    }
+
+    async fn send_frame(
+        &mut self,
+        seal: impl FnOnce(&mut AuthenticatedSession, Instant) -> Result<Vec<u8>, SessionError>,
+    ) -> Result<(), LinkError> {
         if let Some(error) = self.interrupted().await {
             return Err(error);
         }
@@ -970,7 +1409,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Link<S> {
         if self.deadline_passed(now) {
             return Err(self.end_expired(now).await);
         }
-        let frame = match self.session.send(message, now) {
+        let frame = match seal(&mut self.session, now) {
             Ok(frame) => frame,
             Err(error) => {
                 if self.session.is_over() {
@@ -1026,12 +1465,22 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Link<S> {
     /// dropped after it took a message, while it ends the link, does not
     /// lose the message: the next receive returns it, and the one after
     /// fails.
+    ///
+    /// A LogPage carries the EndpointUpdate that waited for it, if one did
+    /// ([`Self::ask_log`]).
     pub async fn receive(&mut self) -> Result<Arrived, LinkError> {
         let received = self.next_message().await?;
+        let update = if matches!(received.message, Message::LogPage(_)) {
+            self.pending.take()
+        } else {
+            None
+        };
         Ok(Arrived {
             received,
-            peer: self.session.peer_card().clone(),
+            peer: self.session.peer_credential().clone(),
             local: self.session.local_card().clone(),
+            log: self.session.peer_log().cloned(),
+            update,
             withdrawal: self.withdrawal.clone(),
             applied: AtomicBool::new(false),
         })
@@ -1190,28 +1639,154 @@ impl<S> fmt::Debug for Link<S> {
 
 #[cfg(test)]
 mod tests {
-    use core::pin::Pin;
-    use core::task::Context;
-    use std::sync::Mutex;
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-    use monolith_identity::{EndpointEpoch, IdentitySecretKey, OnionServiceKey};
-    use monolith_protocol::card::EndpointSet;
-    use monolith_protocol::credential::Credentials;
-    use monolith_protocol::session::PeerRecord;
-    use monolith_session::{LocalParty, TransportSecretKey};
+    use core::task::Context;
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+
+    use monolith_identity::v1::{
+        COMPOSITE_SECRET_KEY_LEN, CompositeSecretKey, KIT_SECRET_LEN, KeyEvent, RecoveryKit,
+    };
+    use monolith_identity::{EndpointEpoch, OnionServiceKey};
+    use monolith_protocol::v1::{Credential, HeldIdentity, PeerRecord, RecordView};
+    use monolith_session::v1::{TRANSPORT_SECRET_KEYS_LEN, TransportSecretKeys};
     use tokio::io::ReadBuf;
 
     use super::*;
 
+    /// The log and the credential of the identity of `seed`, made once:
+    /// composite signatures are slow to make.
+    fn signed(seed: u8) -> (KeyLog, VerifiedCredential) {
+        static MADE: LazyLock<Mutex<HashMap<u8, (KeyLog, VerifiedCredential)>>> =
+            LazyLock::new(Mutex::default);
+        MADE.lock()
+            .unwrap()
+            .entry(seed)
+            .or_insert_with(|| {
+                let authority =
+                    CompositeSecretKey::from_seed(&[seed; COMPOSITE_SECRET_KEY_LEN]).unwrap();
+                let kit = RecoveryKit::from_secret(&[seed; KIT_SECRET_LEN]).unwrap();
+                let log =
+                    KeyLog::of_inception(KeyEvent::inception(&authority, &kit).unwrap()).unwrap();
+                let endpoint = ed25519_dalek::SigningKey::from_bytes(&[seed.wrapping_add(100); 32])
+                    .verifying_key();
+                let credential = Credential::issue(
+                    log.head(),
+                    &authority,
+                    EndpointEpoch::FIRST,
+                    transport(seed).public_keys(),
+                    &OnionServiceKey::from_bytes(endpoint.as_bytes()).unwrap(),
+                )
+                .unwrap();
+                (log, credential)
+            })
+            .clone()
+    }
+
+    fn transport(seed: u8) -> TransportSecretKeys {
+        TransportSecretKeys::from_seed(&[seed ^ 0xA5; TRANSPORT_SECRET_KEYS_LEN]).unwrap()
+    }
+
     fn party(seed: u8) -> LocalParty {
-        let endpoint = IdentitySecretKey::from_seed(&[seed.wrapping_add(100); 32]).public_key();
-        LocalParty::issue(
-            &IdentitySecretKey::from_seed(&[seed; 32]),
-            TransportSecretKey::from_bytes(&[seed ^ 0xA5; 32]).unwrap(),
-            EndpointEpoch::FIRST,
-            EndpointSet::single(OnionServiceKey::from_bytes(endpoint.as_bytes()).unwrap()),
-        )
-        .unwrap()
+        let (log, credential) = signed(seed);
+        LocalParty::new(transport(seed), credential, log).unwrap()
+    }
+
+    /// How one side holds the other in the sessions below.
+    #[derive(Clone, Copy)]
+    enum Holds {
+        Nothing,
+        Requested,
+        Accepted,
+    }
+
+    fn held(seed: u8) -> HeldIdentity {
+        let (log, credential) = signed(seed);
+        HeldIdentity::of_request(log, credential).unwrap()
+    }
+
+    fn record(holds: Holds, held: &mut HeldIdentity) -> PeerRecord<'_> {
+        match holds {
+            Holds::Nothing => PeerRecord::None,
+            Holds::Requested => PeerRecord::Requested(held),
+            Holds::Accepted => PeerRecord::Accepted(held),
+        }
+    }
+
+    /// A handshake of Alice, who dials, with Bob, each holding the other as
+    /// stated, up to the session on both sides (`docs/PROTOCOL.md` section
+    /// 4). Returns Alice's session, Bob's session and message 3.
+    fn handshake(
+        alice_holds: Holds,
+        bob_holds: Holds,
+    ) -> (
+        AuthenticatedSession,
+        AuthenticatedSession,
+        [u8; MESSAGE3_LEN],
+    ) {
+        let (alice, bob) = (party(1), party(2));
+        let (initiator, message_1) =
+            HandshakeInitiator::start(&alice, bob.credential(), now()).unwrap();
+        let StreamStart::Handshake(responder) = InboundStream::new(&bob, now())
+            .read_start(message_1.first_chunk().unwrap(), now())
+            .unwrap()
+        else {
+            panic!("message 1 was taken for a request");
+        };
+        let (waiting, message_2) = responder
+            .read_message_1(message_1.last_chunk().unwrap(), now())
+            .unwrap();
+        let mut bob_at_alice = held(2);
+        let OutboundAdmission::Granted {
+            handshake,
+            message_3,
+            ..
+        } = initiator
+            .read_message_2(&message_2, now())
+            .unwrap()
+            .admit(record(alice_holds, &mut bob_at_alice))
+            .unwrap()
+        else {
+            panic!("refused");
+        };
+        let message_3 = *message_3.as_bytes();
+        let (mut unconfirmed, message_4) = waiting.read_message_3(&message_3, now()).unwrap();
+        let mut log = handshake.read_message_4(&message_4, now()).unwrap();
+        let mut pages = Vec::new();
+        while let Some(frame) = log.next_frame().unwrap() {
+            pages.extend_from_slice(&frame);
+        }
+        let (at_alice, _) = log.finish(now()).unwrap();
+        let (mut used, claimed) = loop {
+            match unconfirmed.receive(&pages, now()).unwrap() {
+                (used, Confirmation::Confirmed(claimed)) => break (used, claimed),
+                (_, Confirmation::Waiting(next)) => unconfirmed = next,
+            }
+        };
+        let mut alice_at_bob = held(1);
+        let view = match bob_holds {
+            Holds::Nothing => RecordView::stranger(),
+            holds => record(holds, &mut alice_at_bob).view(),
+        };
+        let mut log = claimed.follow(view).unwrap();
+        while !log.is_complete() {
+            let (taken, _) = log.receive(&pages[used..], now()).unwrap();
+            used = used.checked_add(taken).unwrap();
+        }
+        assert_eq!(used, pages.len());
+        let Authentication::Peer(inbound) = log.authenticate().unwrap() else {
+            panic!("behind its log");
+        };
+        let InboundAdmission::Admitted {
+            session: at_bob, ..
+        } = inbound
+            .admit(record(bob_holds, &mut alice_at_bob), now())
+            .unwrap()
+        else {
+            panic!("ended");
+        };
+        (at_alice, at_bob, message_3)
     }
 
     /// A handshake between Alice and Bob, who hold each other as accepted
@@ -1219,40 +1794,26 @@ mod tests {
     fn sessions() -> (
         AuthenticatedSession,
         AuthenticatedSession,
-        [u8; HANDSHAKE_MSG3_LEN],
+        [u8; MESSAGE3_LEN],
     ) {
-        let (alice, bob) = (party(1), party(2));
-        let (initiator, message_1) = HandshakeInitiator::start(&alice, bob.card(), now()).unwrap();
-        let responder = HandshakeResponder::new(&bob, now()).unwrap();
-        let (waiting, message_2) = responder.read_message_1(&message_1, now()).unwrap();
-        let outbound = initiator.read_message_2(&message_2, now()).unwrap();
-        let OutboundAdmission::Granted {
-            session: at_alice,
-            message_3,
-            ..
-        } = outbound
-            .admit(PeerRecord::Accepted(&mut Credentials::new(
-                bob.card().clone(),
-            )))
-            .unwrap()
-        else {
-            panic!("refused");
-        };
-        let message_3 = *message_3.as_bytes();
-        let inbound = waiting.read_message_3(&message_3, now()).unwrap();
-        let (at_bob, _, _) = inbound
-            .admit(PeerRecord::Accepted(&mut Credentials::new(
-                alice.card().clone(),
-            )))
-            .unwrap();
-        (at_alice, at_bob, message_3)
+        handshake(Holds::Accepted, Holds::Accepted)
+    }
+
+    /// A link of `session` on `stream`, with nothing read yet.
+    fn link_of<S: AsyncRead + AsyncWrite + Unpin>(
+        stream: S,
+        session: AuthenticatedSession,
+        withdrawal: Withdrawal,
+        unknown_slot: Option<StrangerSlot>,
+    ) -> Link<S> {
+        Link::new(stream, session, withdrawal, unknown_slot, None, &[])
     }
 
     /// A stream that takes `room` bytes and then accepts nothing more, and
     /// never has anything to read. What it took is kept.
     struct Stalling {
         room: usize,
-        taken: std::sync::Arc<Mutex<Vec<u8>>>,
+        taken: Arc<Mutex<Vec<u8>>>,
     }
 
     impl AsyncWrite for Stalling {
@@ -1292,8 +1853,8 @@ mod tests {
         }
     }
 
-    fn stalling(room: usize) -> (Stalling, std::sync::Arc<Mutex<Vec<u8>>>) {
-        let taken = std::sync::Arc::new(Mutex::new(Vec::new()));
+    fn stalling(room: usize) -> (Stalling, Arc<Mutex<Vec<u8>>>) {
+        let taken = Arc::new(Mutex::new(Vec::new()));
         (
             Stalling {
                 room,
@@ -1320,21 +1881,20 @@ mod tests {
     }
 
     #[test]
-    fn message_3_is_not_written_once_the_session_is_withdrawn() {
+    fn message_3_is_not_written_once_the_dial_is_withdrawn() {
+        // Message 3 is written before the session exists, once message 2
+        // was admitted (`handshake`). A withdrawal that came first lets no
+        // byte of it out.
         run(async {
-            let (session, _, message_3) = sessions();
-            let (stream, taken) = stalling(usize::MAX);
-            let mut link = Link::new(stream, session, Withdrawal::new(), None, None);
-            link.withdrawal.withdraw();
+            let (_, _, message_3) = sessions();
+            let (mut stream, taken) = stalling(usize::MAX);
+            let withdrawal = Withdrawal::new();
+            withdrawal.withdraw();
             assert_eq!(
-                link.write_unless_withdrawn(&message_3).await,
+                write_handshake(&mut stream, &withdrawal, &message_3).await,
                 Err(LinkError::Withdrawn)
             );
             assert!(taken.lock().unwrap().is_empty());
-            assert_eq!(
-                link.session.state(),
-                monolith_protocol::SessionState::Closed
-            );
         });
     }
 
@@ -1344,80 +1904,27 @@ mod tests {
         // withdrawal ends the write; the 100 bytes it took before cannot
         // be called back, and nothing is written after them.
         run(async {
-            let (session, _, message_3) = sessions();
-            let (stream, taken) = stalling(100);
-            let mut link = Link::new(stream, session, Withdrawal::new(), None, None);
-            let withdrawal = link.withdrawal.clone();
-            let mut written = None;
-            let mut retired = false;
-            {
-                let write = link.write_unless_withdrawn(&message_3);
-                let retire = async {
+            let (_, _, message_3) = sessions();
+            let (mut stream, taken) = stalling(100);
+            let withdrawal = Withdrawal::new();
+            let retiring = withdrawal.clone();
+            let written = alongside(
+                write_handshake(&mut stream, &withdrawal, &message_3),
+                async move {
                     tokio::task::yield_now().await;
-                    withdrawal.withdraw();
-                };
-                let mut write = pin!(write);
-                let mut retire = pin!(retire);
-                poll_fn(|cx| {
-                    if written.is_none() {
-                        if let Poll::Ready(result) = write.as_mut().poll(cx) {
-                            written = Some(result);
-                        }
-                    }
-                    if !retired && retire.as_mut().poll(cx).is_ready() {
-                        retired = true;
-                    }
-                    if written.is_some() {
-                        Poll::Ready(())
-                    } else {
-                        Poll::Pending
-                    }
-                })
-                .await;
-            }
-            assert_eq!(written, Some(Err(LinkError::Withdrawn)));
+                    retiring.withdraw();
+                },
+            )
+            .await;
+            assert_eq!(written, Err(LinkError::Withdrawn));
             assert_eq!(taken.lock().unwrap().as_slice(), &message_3[..100]);
-            assert_eq!(
-                link.session.state(),
-                monolith_protocol::SessionState::Closed
-            );
         });
     }
 
-    /// How Bob holds Alice in the sessions below.
-    #[derive(Clone, Copy)]
-    enum BobHolds {
-        Nothing,
-        Accepted,
-    }
-
-    /// A handshake in which Alice holds Bob as requested and Bob holds
-    /// Alice as `bob_holds`. Returns Alice's and Bob's sessions.
-    fn unconfirmed(bob_holds: BobHolds) -> (AuthenticatedSession, AuthenticatedSession) {
-        let (alice, bob) = (party(1), party(2));
-        let (initiator, message_1) = HandshakeInitiator::start(&alice, bob.card(), now()).unwrap();
-        let responder = HandshakeResponder::new(&bob, now()).unwrap();
-        let (waiting, message_2) = responder.read_message_1(&message_1, now()).unwrap();
-        let outbound = initiator.read_message_2(&message_2, now()).unwrap();
-        let OutboundAdmission::Granted {
-            session: at_alice,
-            message_3,
-            ..
-        } = outbound
-            .admit(PeerRecord::Requested(&mut Credentials::new(
-                bob.card().clone(),
-            )))
-            .unwrap()
-        else {
-            panic!("refused");
-        };
-        let inbound = waiting.read_message_3(message_3.as_bytes(), now()).unwrap();
-        let mut held = Credentials::new(alice.card().clone());
-        let record = match bob_holds {
-            BobHolds::Nothing => PeerRecord::None,
-            BobHolds::Accepted => PeerRecord::Accepted(&mut held),
-        };
-        let (at_bob, _, _) = inbound.admit(record).unwrap();
+    /// Alice holds Bob as requested and Bob holds Alice as `bob_holds`.
+    /// Returns Alice's and Bob's sessions.
+    fn unconfirmed(bob_holds: Holds) -> (AuthenticatedSession, AuthenticatedSession) {
+        let (at_alice, at_bob, _) = handshake(Holds::Requested, bob_holds);
         (at_alice, at_bob)
     }
 
@@ -1466,7 +1973,7 @@ mod tests {
             let (mut alice, bob) = confirmed();
             let frame = alice.send(&chat(), now()).unwrap();
             let (mut peer_end, bob_end) = tokio::io::duplex(1 << 16);
-            let mut link = Link::new(bob_end, bob, Withdrawal::new(), None, None);
+            let mut link = link_of(bob_end, bob, Withdrawal::new(), None);
             let started = tokio::time::Instant::now();
             let peer = async {
                 for byte in &frame {
@@ -1504,10 +2011,10 @@ mod tests {
         run(async {
             let strangers =
                 crate::strangers::Strangers::new(monolith_protocol::limits::MAX_UNKNOWN_SESSIONS);
-            let (mut alice, bob) = unconfirmed(BobHolds::Nothing);
+            let (mut alice, bob) = unconfirmed(Holds::Nothing);
             let (mut peer_end, bob_end) = tokio::io::duplex(1 << 16);
             let slot = strangers.take();
-            let mut link = Link::new(bob_end, bob, Withdrawal::new(), slot, None);
+            let mut link = link_of(bob_end, bob, Withdrawal::new(), slot);
             assert!(link.holds_unknown_slot());
             let started = tokio::time::Instant::now();
             assert_eq!(link.receive().await.err(), Some(LinkError::TimedOut));
@@ -1530,8 +2037,8 @@ mod tests {
 
     /// Alice's contact request.
     fn request() -> Message {
-        Message::ContactRequest(Box::new(monolith_protocol::body::ContactRequest {
-            card: party(1).card().clone(),
+        Message::ContactRequest(Box::new(monolith_protocol::v1::body::ContactRequest {
+            card: party(1).card(),
             invitation: None,
             display_name: monolith_protocol::text::DisplayName::new("Alice").unwrap(),
             introduction: monolith_protocol::text::IntroductionText::new("hi").unwrap(),
@@ -1546,12 +2053,12 @@ mod tests {
         // request is not delivered, and the newcomer keeps the slot.
         run(async {
             let strangers = crate::strangers::Strangers::new(1);
-            let (mut alice, bob) = unconfirmed(BobHolds::Nothing);
+            let (mut alice, bob) = unconfirmed(Holds::Nothing);
             let frame = alice.send(&request(), now()).unwrap();
             let (mut peer_end, bob_end) = tokio::io::duplex(1 << 16);
             peer_end.write_all(&frame).await.unwrap();
-            let mut link = Link::new(bob_end, bob, Withdrawal::new(), strangers.take(), None);
-            let newcomer = std::sync::Arc::new(Mutex::new(None));
+            let mut link = link_of(bob_end, bob, Withdrawal::new(), strangers.take());
+            let newcomer = Arc::new(Mutex::new(None));
             link.hook = Some(Box::new({
                 let strangers = strangers.clone();
                 let newcomer = newcomer.clone();
@@ -1573,13 +2080,14 @@ mod tests {
         run(async {
             let strangers =
                 crate::strangers::Strangers::new(monolith_protocol::limits::MAX_UNKNOWN_SESSIONS);
-            let (mut alice, bob) = unconfirmed(BobHolds::Nothing);
+            let (mut alice, bob) = unconfirmed(Holds::Nothing);
             let frame = alice.send(&request(), now()).unwrap();
             let (mut peer_end, bob_end) = tokio::io::duplex(1 << 16);
             peer_end.write_all(&frame).await.unwrap();
-            let mut link = Link::new(bob_end, bob, Withdrawal::new(), strangers.take(), None);
+            let mut link = link_of(bob_end, bob, Withdrawal::new(), strangers.take());
             let started = tokio::time::Instant::now();
-            let received = link.receive().await.unwrap();
+            let arrived = link.receive().await.unwrap();
+            let received = &arrived.received;
             assert!(received.actions.contains(&Action::SendClose));
             assert_eq!(started.elapsed(), core::time::Duration::ZERO);
             assert_over(&link);
@@ -1609,8 +2117,9 @@ mod tests {
             let close = alice.close().unwrap();
             let (mut peer_end, bob_end) = tokio::io::duplex(1 << 16);
             peer_end.write_all(&close).await.unwrap();
-            let mut link = Link::new(bob_end, bob, Withdrawal::new(), strangers.take(), None);
-            let received = link.receive().await.unwrap();
+            let mut link = link_of(bob_end, bob, Withdrawal::new(), strangers.take());
+            let arrived = link.receive().await.unwrap();
+            let received = &arrived.received;
             assert_eq!(received.message, Message::Close);
             assert_over(&link);
             assert_eq!(
@@ -1626,13 +2135,13 @@ mod tests {
 
     #[test]
     fn a_withdrawal_ends_a_send_that_is_pending() {
-        // The stream takes 10 bytes of a chat frame and stalls. The key is
+        // The stream takes 10 bytes of a chat frame and stalls. The keys are
         // retired meanwhile: the write ends at once, nothing follows the
         // 10 bytes, not even a Close, and the link is over.
         run(async {
             let (_, bob) = confirmed();
             let (stream, taken) = stalling(10);
-            let mut link = Link::new(stream, bob, Withdrawal::new(), None, None);
+            let mut link = link_of(stream, bob, Withdrawal::new(), None);
             let withdrawal = link.withdrawal.clone();
             let started = tokio::time::Instant::now();
             let sent = alongside(link.send(&chat()), async {
@@ -1653,13 +2162,14 @@ mod tests {
         // Bob holds Alice as accepted. She sends a request and never her
         // ContactAccept: the session stays unconfirmed.
         run(async {
-            let (mut alice, bob) = unconfirmed(BobHolds::Accepted);
+            let (mut alice, bob) = unconfirmed(Holds::Accepted);
             let frame = alice.send(&request(), now()).unwrap();
             let (mut peer_end, bob_end) = tokio::io::duplex(1 << 16);
             peer_end.write_all(&frame).await.unwrap();
-            let mut link = Link::new(bob_end, bob, Withdrawal::new(), None, None);
+            let mut link = link_of(bob_end, bob, Withdrawal::new(), None);
             let started = tokio::time::Instant::now();
-            let received = link.receive().await.unwrap();
+            let arrived = link.receive().await.unwrap();
+            let received = &arrived.received;
             assert!(matches!(received.message, Message::ContactRequest(_)));
             assert_eq!(link.receive().await.err(), Some(LinkError::TimedOut));
             assert_eq!(
@@ -1747,7 +2257,7 @@ mod tests {
         run(async {
             let (_, bob) = confirmed();
             let stream = StuckShutdown { read_fails: false };
-            let mut link = Link::new(stream, bob, Withdrawal::new(), None, None);
+            let mut link = link_of(stream, bob, Withdrawal::new(), None);
             link.withdrawal.withdraw();
             let started = tokio::time::Instant::now();
             assert_eq!(link.receive().await.err(), Some(LinkError::Withdrawn));
@@ -1765,7 +2275,7 @@ mod tests {
         run(async {
             let (_, bob) = confirmed();
             let stream = StuckShutdown { read_fails: true };
-            let mut link = Link::new(stream, bob, Withdrawal::new(), None, None);
+            let mut link = link_of(stream, bob, Withdrawal::new(), None);
             let started = tokio::time::Instant::now();
             assert_eq!(link.receive().await.err(), Some(LinkError::Stream));
             assert_eq!(started.elapsed(), FRAME_WRITE_TIMEOUT);
@@ -1789,7 +2299,7 @@ mod tests {
             let (_, bob) = confirmed();
             let strangers =
                 crate::strangers::Strangers::new(monolith_protocol::limits::MAX_UNKNOWN_SESSIONS);
-            let mut link = Link::new(Broken, bob, Withdrawal::new(), strangers.take(), None);
+            let mut link = link_of(Broken, bob, Withdrawal::new(), strangers.take());
             assert_eq!(link.receive().await.err(), Some(LinkError::Stream));
             assert_over(&link);
             assert_eq!(
@@ -1811,7 +2321,7 @@ mod tests {
     fn a_write_error_ends_the_link() {
         run(async {
             let (bob, _) = confirmed();
-            let mut link = Link::new(Broken, bob, Withdrawal::new(), None, None);
+            let mut link = link_of(Broken, bob, Withdrawal::new(), None);
             assert_eq!(link.send(&chat()).await.err(), Some(LinkError::Stream));
             assert_over(&link);
             assert_eq!(
@@ -1827,7 +2337,7 @@ mod tests {
 
     #[test]
     fn a_withdrawal_at_the_moment_a_write_times_out_leaves_the_link_terminal() {
-        // The stream takes nothing. The key is retired exactly when the
+        // The stream takes nothing. The keys are retired exactly when the
         // write deadline passes. Either outcome may be reported, and the
         // link is over either way: nothing is delivered or sent afterwards.
         for retire_after in [
@@ -1838,7 +2348,7 @@ mod tests {
             run(async {
                 let (_, bob) = confirmed();
                 let (stream, taken) = stalling(0);
-                let mut link = Link::new(stream, bob, Withdrawal::new(), None, None);
+                let mut link = link_of(stream, bob, Withdrawal::new(), None);
                 let withdrawal = link.withdrawal.clone();
                 let sent = alongside(link.send(&chat()), async move {
                     tokio::time::sleep(retire_after).await;
@@ -1866,7 +2376,7 @@ mod tests {
     struct Trickling {
         at: usize,
         withdrawal: Withdrawal,
-        taken: std::sync::Arc<Mutex<Vec<u8>>>,
+        taken: Arc<Mutex<Vec<u8>>>,
     }
 
     impl AsyncWrite for Trickling {
@@ -1907,36 +2417,34 @@ mod tests {
 
     #[test]
     fn nothing_is_written_after_a_withdrawal_that_comes_between_two_writes() {
-        // The stream is always ready and takes a byte at a time; the key
-        // is retired right after byte `at`. Not one more byte follows, for
+        // The stream is always ready and takes a byte at a time; the keys
+        // are retired right after byte `at`. Not one more byte follows, for
         // message 3 and for a frame of the session.
         for at in [1, 2, 50] {
             run(async {
-                let (session, _, message_3) = sessions();
+                let (_, _, message_3) = sessions();
                 let withdrawal = Withdrawal::new();
-                let taken = std::sync::Arc::new(Mutex::new(Vec::new()));
-                let stream = Trickling {
+                let taken = Arc::new(Mutex::new(Vec::new()));
+                let mut stream = Trickling {
                     at,
                     withdrawal: withdrawal.clone(),
                     taken: taken.clone(),
                 };
-                let mut link = Link::new(stream, session, withdrawal, None, None);
                 assert_eq!(
-                    link.write_unless_withdrawn(&message_3).await,
+                    write_handshake(&mut stream, &withdrawal, &message_3).await,
                     Err(LinkError::Withdrawn)
                 );
                 assert_eq!(taken.lock().unwrap().as_slice(), &message_3[..at]);
-                assert_over(&link);
 
                 let (_, bob) = confirmed();
                 let withdrawal = Withdrawal::new();
-                let taken = std::sync::Arc::new(Mutex::new(Vec::new()));
+                let taken = Arc::new(Mutex::new(Vec::new()));
                 let stream = Trickling {
                     at,
                     withdrawal: withdrawal.clone(),
                     taken: taken.clone(),
                 };
-                let mut link = Link::new(stream, bob, withdrawal, None, None);
+                let mut link = link_of(stream, bob, withdrawal, None);
                 assert_eq!(link.send(&chat()).await, Err(LinkError::Withdrawn));
                 assert_eq!(taken.lock().unwrap().len(), at);
                 assert_over(&link);
@@ -1956,7 +2464,7 @@ mod tests {
             run(async {
                 let (_, bob) = confirmed();
                 let (stream, taken) = stalling(room);
-                let mut link = Link::new(stream, bob, Withdrawal::new(), None, None);
+                let mut link = link_of(stream, bob, Withdrawal::new(), None);
                 let message = chat();
                 {
                     let mut send = pin!(link.send(&message));
@@ -2027,14 +2535,13 @@ mod tests {
         // is over after that.
         run(async {
             let strangers = crate::strangers::Strangers::new(1);
-            let (mut alice, bob) = unconfirmed(BobHolds::Nothing);
+            let (mut alice, bob) = unconfirmed(Holds::Nothing);
             let frame = alice.send(&request(), now()).unwrap();
-            let mut link = Link::new(
+            let mut link = link_of(
                 Mute { input: frame },
                 bob,
                 Withdrawal::new(),
                 strangers.take(),
-                None,
             );
             {
                 let mut receiving = pin!(link.receive());
@@ -2043,7 +2550,8 @@ mod tests {
                 assert!(pending);
             }
             assert!(!link.is_over());
-            let received = link.receive().await.unwrap();
+            let arrived = link.receive().await.unwrap();
+            let received = &arrived.received;
             assert_eq!(received.message, request());
             assert!(received.actions.contains(&Action::ConsiderRequest));
             // The link ended before the message came back: the slot is free.
@@ -2055,9 +2563,8 @@ mod tests {
     }
 
     #[test]
-    fn only_a_card_that_did_not_answer_is_followed_by_the_next() {
+    fn only_a_credential_that_did_not_answer_is_followed_by_the_next() {
         use monolith_protocol::ProtocolError;
-        use monolith_tor::TorError;
         let unanswered = [
             LinkError::Stream,
             LinkError::TimedOut,
@@ -2065,7 +2572,7 @@ mod tests {
         ];
         for error in unanswered {
             assert!(tries_next(false, error), "{error:?}");
-            // Once message 2 authenticated the responder, the card
+            // Once message 2 authenticated the responder, the credential
             // answered, whatever ended the dial after it.
             assert!(!tries_next(true, error), "{error:?}");
         }
@@ -2081,6 +2588,9 @@ mod tests {
                 standing: Standing::Blocked,
                 change: None,
             }),
+            LinkError::Ended(Ended::Conflict),
+            LinkError::Behind,
+            LinkError::Fetch,
             LinkError::OtherSession,
             LinkError::Session(SessionError::Randomness),
             LinkError::Session(SessionError::LocalCard),

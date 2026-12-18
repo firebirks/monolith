@@ -25,13 +25,13 @@ use monolith_core::contacts::StoreError;
 use monolith_core::identity::Installation;
 use monolith_core::link::{Established, LinkError};
 use monolith_core::requests::Dropped;
-use monolith_protocol::body::Message;
-use monolith_protocol::card::ContactCard;
-use monolith_protocol::contact::{RecordKind, RequestMode};
+use monolith_protocol::contact::RequestMode;
 use monolith_protocol::limits::{
     MAX_PENDING_CONTACT_REQUESTS, MAX_PENDING_REQUESTS_PER_INVITATION, MAX_UNKNOWN_SESSIONS,
 };
 use monolith_protocol::text::DisplayName;
+use monolith_protocol::v1::body::Message;
+use monolith_protocol::v1::{Card, RecordKind};
 use monolith_storage::dir::{MemoryDir, VAULT, VaultDir};
 use monolith_storage::vault::{KdfParams, Passphrase};
 use monolith_tor::MockNetwork;
@@ -68,12 +68,8 @@ fn closed() -> View {
 /// `from` dials `card` of `to` and sends what its record of `to` makes it
 /// send first. Bob takes that message and applies it. Returns what `from`
 /// saw and what Bob decided about a request, which `from` cannot see.
-async fn session(
-    from: &Node,
-    to: &mut Node,
-    card: &ContactCard,
-) -> (View, Option<Result<(), Dropped>>) {
-    let (asking, answering) = dial_and_answer(from, card, to).await;
+async fn session(from: &Node, to: &mut Node, card: &Card) -> (View, Option<Result<(), Dropped>>) {
+    let (asking, answering) = dial_and_answer(from, card.identity(), to).await;
     let (mut asking, mut answering) = (asking.unwrap(), answering.unwrap());
     send_first(&mut asking, &from.identity).await;
     let received = answering.link.receive().await.unwrap();
@@ -82,11 +78,7 @@ async fn session(
 }
 
 /// `from` imports `card` of `to` and asks with it.
-async fn ask(
-    from: &Node,
-    to: &mut Node,
-    card: &ContactCard,
-) -> (View, Option<Result<(), Dropped>>) {
+async fn ask(from: &Node, to: &mut Node, card: &Card) -> (View, Option<Result<(), Dropped>>) {
     from.identity.import(card).await.unwrap();
     session(from, to, card).await
 }
@@ -99,17 +91,19 @@ enum Class {
     Blocked,
     Declined,
     Deleted,
-    StaleCard,
-    PendingKey,
+    StaleCredential,
+    ConflictingCredential,
+    PendingKeys,
 }
 
-const CLASSES: [Class; 6] = [
+const CLASSES: [Class; 7] = [
     Class::NoRecord,
     Class::Blocked,
     Class::Declined,
     Class::Deleted,
-    Class::StaleCard,
-    Class::PendingKey,
+    Class::StaleCredential,
+    Class::ConflictingCredential,
+    Class::PendingKeys,
 ];
 
 /// Makes the identity of `seed` a member of `class` at Bob, and returns a
@@ -146,15 +140,21 @@ async fn member(class: Class, network: &MockNetwork, bob: &mut Node, seed: u8) -
             bob.identity.delete(peer.identity.identity()).await.unwrap();
             peer
         }
-        Class::StaleCard => {
-            // Bob holds the identity at epoch 2; this node presents
-            // another key at epoch 1.
+        Class::StaleCredential => {
+            // Bob holds the identity at epoch 2; this node presents a
+            // credential of other keys at epoch 1.
             let newer = node_with(network, seed, seed, 2).await;
             befriend(&newer, bob).await;
             node_with(network, seed, seed.wrapping_add(100), 1).await
         }
-        Class::PendingKey => {
-            // A newer key that the identity never announced.
+        Class::ConflictingCredential => {
+            // Another credential of the epoch Bob holds, with other keys.
+            let held = node_with(network, seed, seed, 1).await;
+            befriend(&held, bob).await;
+            node_with(network, seed, seed.wrapping_add(100), 1).await
+        }
+        Class::PendingKeys => {
+            // Newer keys that the identity never announced.
             let older = node_with(network, seed, seed, 1).await;
             befriend(&older, bob).await;
             node_with(network, seed, seed.wrapping_add(100), 2).await
@@ -183,14 +183,15 @@ fn t_oracle_6_with_the_stranger_budget_full_every_non_contact_is_treated_alike()
             for seed in 20..20 + u8::try_from(MAX_UNKNOWN_SESSIONS).unwrap() {
                 let stranger = node(&network, seed).await;
                 stranger.identity.import(&bob_card).await.unwrap();
-                let (dialed, answered) = dial_and_answer(&stranger, &bob_card, &mut bob).await;
+                let (dialed, answered) =
+                    dial_and_answer(&stranger, bob_card.identity(), &mut bob).await;
                 // The node is kept with its link: closing its installation
                 // would withdraw the link.
                 held.push((dialed.unwrap(), answered.unwrap(), stranger));
             }
             assert_eq!(bob.identity.strangers().free(), 0, "{class:?}");
 
-            let (dialed, answered) = dial_and_answer(&peer, &bob_card, &mut bob).await;
+            let (dialed, answered) = dial_and_answer(&peer, bob_card.identity(), &mut bob).await;
             let (mut dialed, mut answered) = (dialed.unwrap(), answered.unwrap());
             let took_a_slot = answered.link.holds_unknown_slot();
             let (oldest_dialed, oldest_answered, _) = &mut held[0];
@@ -447,8 +448,9 @@ fn t_contact_3_a_request_after_a_deletion_is_from_an_unknown_identity() {
             .unwrap();
         let view = bob.identity.contact(alice.identity.identity()).unwrap();
         assert_eq!(view.kind, RecordKind::Accepted);
-        let held = view.credentials.unwrap();
-        assert!(held.retired().is_none() && held.pending_successor().is_none());
+        let held = view.held.unwrap();
+        let credentials = held.credentials();
+        assert!(credentials.retired().is_none() && credentials.pending_successor().is_none());
         assert!(!view.verified);
     });
 }
@@ -538,13 +540,18 @@ fn a_confirmation_is_for_a_contact_only() {
         let unknown = node(&network, 5).await;
         let state = common::state(&bob.installation);
         for peer in [&blocked, &declined, &unknown] {
-            let peers = peer.card();
             assert_eq!(
-                bob.identity.confirm_pending(&peers).await.err(),
+                bob.identity
+                    .confirm_pending(&peer.identity.credential())
+                    .await
+                    .err(),
                 Some(StoreError::NotFound)
             );
             assert_eq!(
-                bob.identity.confirm_dial(&peers).await.err(),
+                bob.identity
+                    .confirm_dial(peer.identity.identity(), &peer.identity.endpoint())
+                    .await
+                    .err(),
                 Some(StoreError::NotFound)
             );
         }

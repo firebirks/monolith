@@ -84,11 +84,10 @@ Risks, recorded so that they are not forgotten:
   `x25519-dalek` 3 and `chacha20poly1305` 0.11 are three months old. They
   have had less use than the previous generation.
 - No public audit of these major versions is known.
-- The crypto resolver that comes with `snow` 0.10 depends on the previous
-  generation. Monolith does not use it: the session crate supplies the
-  primitives to `snow` from the current generation, for the reasons in
-  ADR 0002, F-R1. Avoiding a second copy of these crates was not the
-  reason, and it is a consequence.
+- Until Stage 3 of Protocol v1 the classical session used `snow` 0.10,
+  whose own crypto resolver depends on the previous generation. Monolith
+  never used that resolver: the session crate supplied the primitives from
+  the current generation (ADR 0002, F-R1). Stage 3 removed `snow`.
 
 Features that stay off unless a decision record asks for them and says
 why: `legacy_compatibility` (verification rules that accept encodings
@@ -101,7 +100,13 @@ Production dependencies of the library crates and of the `monolith`
 binary. Phase 3 added `tokio` and `hmac` for the Tor adapter; Phase 4 added
 `argon2`, `hkdf`, `rustix` and `unicode-normalization` for the vault.
 Stage 2 of Monolith Protocol v1 added `ml-kem` and `ml-dsa` (ADR 0015) and
-moved `sha3` to 0.12, the release those two build on.
+moved `sha3` to 0.12, the release those two build on. Stage 3 removed
+`snow` with the classical session: the hybrid handshake of Protocol v1 is
+an engine of `monolith-session` over the primitives below (ADR 0016), and
+no Noise library is in the tree. The research laboratory
+`research/pq-lab`, which is not part of Monolith and is not built with it,
+still uses `snow` to write the classical Noise vectors the engine is
+checked against (`crates/monolith-session/src/v1/snow_vectors.rs`).
 Phase 6 added the desktop client; its crates are listed under "Desktop
 client" below, and none of them is a dependency of the library crates of
 the core or of the `monolith` binary.
@@ -110,12 +115,11 @@ the core or of the `monolith` binary.
 
 | Crate | Version | Licence | MSRV | Used for | Features |
 | --- | --- | --- | --- | --- | --- |
-| `ed25519-dalek` | 3.0.0, pinned exactly | BSD-3-Clause | 1.85 | identity signatures, key validation | `fast`, `zeroize`; no default features |
-| `sha2` | 0.11.0 | MIT OR Apache-2.0 | 1.85 | identity fingerprint; the hash of HKDF for the vault payload key | `zeroize`; no default features |
+| `ed25519-dalek` | 3.0.0, pinned exactly | BSD-3-Clause | 1.85 | the Ed25519 half of the composite signature of Protocol v1; key validation of Onion Service keys | `fast`, `zeroize`; no default features |
+| `sha2` | 0.11.0 | MIT OR Apache-2.0 | 1.85 | the labelled hashes of Protocol v1 (identity, key states, commitments, card check bytes); the hash of the hybrid handshake, of its HKDF and of HMAC; the hash of HKDF for the vault payload key | `zeroize`; no default features |
 | `subtle` | 2.6.1 | BSD-3-Clause | not declared | constant-time comparison of invitation capabilities | no default features |
-| `snow` | 0.10.3, pinned exactly (0.10.0 until Stage 2.1) | Apache-2.0 OR MIT | 1.87 | the Noise state machine of the session handshake and transport | none; no default features |
-| `x25519-dalek` | 3.0.0, pinned exactly | BSD-3-Clause | 1.85 | X25519 for the session handshake | `static_secrets`, `zeroize`; no default features |
-| `chacha20poly1305` | 0.11.0, pinned exactly | Apache-2.0 OR MIT | 1.85 | the session cipher; the cipher states of the Protocol v1 handshake engine and the sealed fetch answer; XChaCha20-Poly1305 of the vault | `zeroize`; no default features |
+| `x25519-dalek` | 3.0.0, pinned exactly | BSD-3-Clause | 1.85 | X25519, the classical half of the hybrid handshake | `static_secrets`, `zeroize`; no default features |
+| `chacha20poly1305` | 0.11.0, pinned exactly | Apache-2.0 OR MIT | 1.85 | the cipher states of the Protocol v1 handshake engine and of its sessions; the sealed fetch answer; XChaCha20-Poly1305 of the vault | `zeroize`; no default features |
 | `getrandom` | 0.3.4 | MIT OR Apache-2.0 | 1.63 | the random source of the operating system | none; no default features |
 | `zeroize` | 1.9.0 | Apache-2.0 OR MIT | 1.85 | erasing key bytes on their way into a key type, and invitation capabilities | none; no default features. `monolith-identity` (the recovery kit's text and secret buffers) and the desktop crates add `alloc`. |
 | `sha3` | 0.12.0 | MIT OR Apache-2.0 | 1.85 | the checksum of an onion address | none; no default features |
@@ -164,7 +168,8 @@ the core or of the `monolith` binary.
   `oid`.
 - Advisories: RUSTSEC-2021-0100, fixed long before 0.10.
 - Unsafe: 50 lines, in the CPU-specific compression back ends.
-- Also the hash of the session handshake: `Noise_XK_25519_ChaChaPoly_SHA256`.
+- Also the hash of the hybrid handshake:
+  `Noise_hybridXK_25519+MLKEM1024_ChaChaPoly_SHA256`.
 
 `subtle`
 
@@ -186,51 +191,6 @@ the core or of the `monolith` binary.
 - What it gives is a best-effort software property: no early exit and a
   barrier against the optimizer restoring one. It is not a guarantee that
   timing side channels are impossible on every compiler and processor.
-
-`snow`
-
-- The Noise Protocol Framework in Rust: handshake state, symmetric state
-  and cipher states. Monolith uses one pattern, `XK`, with one suite.
-- Maintained by one person, as a "reasonable-effort" project. 0.10.0 was
-  released on 2025-07-19; 0.10.3 is the newest release of that line
-  (2026-12-17).
-- It leaves the product in Stage 3 of Protocol v1, with the classical
-  session. Until then 0.10.3 replaces 0.10.0 for RUSTSEC-2026-0626 (below).
-  The source of the two releases was compared: a failed handshake message
-  now restores the cipher key and nonce and the remote keys with the hash;
-  the lengths of the keys given to the builder and of the output buffers
-  are checked; a transport message can carry associated data, which
-  Monolith does not use; BLAKE3 is a new option, off. The traits the
-  resolver implements are the same, and so is every byte on the wire: the
-  recorded handshakes reproduce. To restore it, the handshake state keeps
-  a second copy of the cipher key, which `snow` does not clear, as it does
-  not clear the chaining key (TOB-SNOW-8).
-- Features: none. Every default feature is off. In particular the stock
-  crypto resolver (`default-resolver-crypto`) is not compiled, so none of
-  the cryptographic crates `snow` would bring is in the tree, and neither
-  is `ring`. The primitives come from the resolver in `monolith-session`.
-- Review: Trail of Bits, January 2024, for AgileBits, on an earlier
-  commit. Ten findings; eight were fixed. Two remain open. TOB-SNOW-8:
-  key material is not cleared. TOB-SNOW-2: an ephemeral key in a
-  pre-message is not mixed into the key; the XK pattern has no ephemeral
-  pre-message and Monolith uses no pre-shared key, so it does not apply.
-  Monolith's own composition, which is the resolver and the binding to
-  identities, was not part of that review and has had no external review
-  at all.
-- Advisories: RUSTSEC-2024-0011. A message that failed authentication
-  still advanced the receiving nonce of the transport state, so that
-  someone who could inject bytes could stop delivery. Fixed in 0.9.5 and
-  not applicable to 0.10. In Monolith a frame that fails authentication
-  ends the session in any case.
-- Unsafe: none; the crate forbids it.
-- What it does not do, and Monolith does around it: it checks nothing
-  about a public key and accepts an all-zero Diffie-Hellman result; it
-  clears no memory. The first is enforced in the resolver
-  (`PROTOCOL.md` section 10.2). The second is reduced by the resolver's
-  key types and otherwise stated as a limit (`CRYPTOGRAPHY.md` section 8).
-- The test hook `fixed_ephemeral_key_for_testing_only` of its builder is
-  not called anywhere in Monolith. Fixed ephemeral keys for tests come
-  from the resolver's random source in test and fuzz builds.
 
 `x25519-dalek`
 
@@ -534,9 +494,6 @@ of the password-hash string format, which Monolith does not use; `argon2`
 depends on it unconditionally. `linux-raw-sys` holds the generated
 constants and structures of the Linux system call interface for `rustix`.
 
-`snow` itself brings `subtle`, which was in the tree already, and
-`rustc_version` for its build script.
-
 Build-time only: `proc-macro2`, `quote`, `syn`, `unicode-ident` (for
 `curve25519-dalek-derive`), `rustc_version`, `semver` (build script of
 `curve25519-dalek`).
@@ -806,7 +763,8 @@ Advisories ignored, to be reviewed on 2027-01-15:
   0.10, need Rust 1.87, which was above the minimum Rust version then.
   Resolved on 2026-12-17 (Stage 2.1): with the minimum at 1.87,
   `Cargo.lock` and the lock file of the fuzz project take 0.10.3, and the
-  exception is removed from `deny.toml` and `.cargo/audit.toml`.
+  exception is removed from `deny.toml` and `.cargo/audit.toml`. Stage 3
+  removed `snow` from both lock files.
 
 Yanked releases replaced in Phase 8 (found by the final verification):
 `async-executor` 1.14.0 by 1.14.1 and `clipboard-win` 5.4.1 by 5.4.3,
@@ -871,7 +829,7 @@ Run on the dependency set above; the date is in each row.
 | `cargo deny check` (advisories, bans, licences, sources) | passes with the repository policy, no warning (2026-10-14; again on 2026-10-19 with the three exceptions of that day; again on 2026-11-11 with `rustix` 1.1.6, which 1.1.5 failed) |
 | `cargo tree -d` | in the core, one pair: `rand_core` 0.9.5 and 0.10.1; in the desktop, the second versions of its window stack; see below (2026-10-14) |
 | Build and tests with Rust 1.85.1 | pass; after the Phase 6 changes to `Cargo.lock` the workspace was built with 1.85.1 on Windows (2026-10-14); after P9-B0 built and tested with 1.85.1 on Linux (2026-11-11) |
-| Highest declared MSRV in the tree | 1.87 (`ctutils`, `ml-kem`, `ml-dsa`, `module-lattice`, `snow`), then 1.85 (the dalek crates, the other RustCrypto crates, `zeroize`, `proptest`; for the desktop `egui`, `eframe`, `zbus`, `zbus_xml`, `webbrowser`, `image`, `unicode-segmentation` and others) (2026-12-17) |
+| Highest declared MSRV in the tree | 1.87 (`ctutils`, `ml-kem`, `ml-dsa`, `module-lattice`; `snow` until Stage 3), then 1.85 (the dalek crates, the other RustCrypto crates, `zeroize`, `proptest`; for the desktop `egui`, `eframe`, `zbus`, `zbus_xml`, `webbrowser`, `image`, `unicode-segmentation` and others) (2026-12-17) |
 
 The highest declared MSRV equals the project's. A later release of any of
 these crates may need a newer compiler; the resolver will then keep the

@@ -85,9 +85,14 @@ pub(crate) fn message_representative(ctx: &[u8], message: &[u8]) -> Option<Vec<u
 /// A composite public key whose Ed25519 component is a valid key (section
 /// 10.1). Every string of 1952 bytes is an ML-DSA-65 public key (section
 /// 10.4), so the ML-DSA-65 component needs no check.
+///
+/// The bytes are kept on the heap, as those of a signature and of an
+/// ML-KEM-1024 key are: values that hold them, events and credentials,
+/// stay small enough to be moved and held across the waits of a session
+/// without large stack frames.
 #[derive(Clone)]
 pub struct CompositePublicKey {
-    bytes: [u8; COMPOSITE_PUBLIC_KEY_LEN],
+    bytes: Box<[u8; COMPOSITE_PUBLIC_KEY_LEN]>,
     ed25519: Ed25519VerifyingKey,
 }
 
@@ -99,13 +104,13 @@ impl CompositePublicKey {
             .ok_or(IdentityError::InvalidKey)?;
         let ed25519 = decode_key(ed)?;
         Ok(Self {
-            bytes: *bytes,
+            bytes: Box::new(*bytes),
             ed25519,
         })
     }
 
     /// The encoding: the ML-DSA-65 key, then the Ed25519 key.
-    pub const fn as_bytes(&self) -> &[u8; COMPOSITE_PUBLIC_KEY_LEN] {
+    pub fn as_bytes(&self) -> &[u8; COMPOSITE_PUBLIC_KEY_LEN] {
         &self.bytes
     }
 
@@ -133,7 +138,7 @@ impl CompositePublicKey {
     /// The commitment to this key as the rotation keys of a kit:
     /// `H("MONOLITH-V1-NEXT-KEYS", suite, key)` (section 16.1).
     pub fn commitment(&self) -> [u8; 32] {
-        labelled_hash(label::NEXT_KEYS, &[&[SUITE], &self.bytes])
+        labelled_hash(label::NEXT_KEYS, &[&[SUITE], self.bytes.as_slice()])
     }
 
     /// Verifies a composite signature over `message` under `context`.
@@ -207,16 +212,16 @@ impl fmt::Debug for CompositePublicKey {
 /// protocol identifies anything by the bytes of a signature or compares
 /// signatures (section 10.5). The type has no equality for that reason.
 #[derive(Clone)]
-pub struct CompositeSignature([u8; COMPOSITE_SIGNATURE_LEN]);
+pub struct CompositeSignature(Box<[u8; COMPOSITE_SIGNATURE_LEN]>);
 
 impl CompositeSignature {
     /// Wraps 3373 bytes.
-    pub const fn from_bytes(bytes: [u8; COMPOSITE_SIGNATURE_LEN]) -> Self {
-        Self(bytes)
+    pub fn from_bytes(bytes: [u8; COMPOSITE_SIGNATURE_LEN]) -> Self {
+        Self(Box::new(bytes))
     }
 
     /// The encoding: the ML-DSA-65 signature, then the Ed25519 signature.
-    pub const fn as_bytes(&self) -> &[u8; COMPOSITE_SIGNATURE_LEN] {
+    pub fn as_bytes(&self) -> &[u8; COMPOSITE_SIGNATURE_LEN] {
         &self.0
     }
 
@@ -279,7 +284,7 @@ impl CompositeSecretKey {
         xi.zeroize();
         let ed25519 = Ed25519SigningKey::from_bytes(ed_secret);
 
-        let mut bytes = [0_u8; COMPOSITE_PUBLIC_KEY_LEN];
+        let mut bytes = Box::new([0_u8; COMPOSITE_PUBLIC_KEY_LEN]);
         let (pq_out, ed_out) = bytes.split_at_mut(MLDSA65_PUBLIC_KEY_LEN);
         pq_out.copy_from_slice(signature_keypair(&mldsa).encode().as_slice());
         ed_out.copy_from_slice(ed25519.verifying_key().as_bytes());
@@ -352,7 +357,7 @@ impl CompositeSecretKey {
             .map_err(|_| IdentityError::SigningFailed)?;
         let ed = self.ed25519.sign(&m);
 
-        let mut out = [0_u8; COMPOSITE_SIGNATURE_LEN];
+        let mut out = Box::new([0_u8; COMPOSITE_SIGNATURE_LEN]);
         let (pq_out, ed_out) = out.split_at_mut(MLDSA65_SIGNATURE_LEN);
         pq_out.copy_from_slice(pq.encode().as_slice());
         ed_out.copy_from_slice(&ed.to_bytes());

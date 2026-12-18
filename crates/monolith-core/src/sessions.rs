@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use monolith_identity::IdentityPublicKey;
+use monolith_identity::v1::Identity;
 use monolith_protocol::duplicate::{self, Contender, Initiator, ProbeOutcome, Resolution};
 use monolith_protocol::limits::PING_NONCE_LEN;
 use monolith_storage::record::ContactId;
@@ -117,7 +117,7 @@ pub(crate) enum Registration {
 
 /// The sessions of every contact record of one local identity.
 pub(crate) struct SessionManager {
-    local: IdentityPublicKey,
+    local: Identity,
     records: Mutex<HashMap<ContactId, Contenders>>,
     serials: AtomicU64,
     /// Turns over whenever the sessions of a record change.
@@ -143,7 +143,7 @@ fn nonce() -> [u8; PING_NONCE_LEN] {
 }
 
 impl SessionManager {
-    pub(crate) fn new(local: IdentityPublicKey) -> Self {
+    pub(crate) fn new(local: Identity) -> Self {
         Self {
             local,
             records: Mutex::new(HashMap::new()),
@@ -184,7 +184,7 @@ impl SessionManager {
     pub(crate) fn register(
         &self,
         contact: ContactId,
-        remote: &IdentityPublicKey,
+        remote: &Identity,
         serial: u64,
         initiator: Initiator,
         control: Arc<SessionControl>,
@@ -420,11 +420,10 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
-    use monolith_identity::IdentitySecretKey;
     use monolith_storage::record::RECORD_ID_LEN;
 
-    fn key(seed: u8) -> IdentityPublicKey {
-        IdentitySecretKey::from_seed(&[seed; 32]).public_key()
+    fn key(seed: u8) -> Identity {
+        Identity::from_bytes([seed; 32])
     }
 
     fn record() -> ContactId {
@@ -432,7 +431,7 @@ mod tests {
     }
 
     /// Two keys and which one is smaller.
-    fn pair() -> (IdentityPublicKey, IdentityPublicKey) {
+    fn pair() -> (Identity, Identity) {
         let (one, other) = (key(1), key(2));
         if one < other {
             (one, other)
@@ -443,11 +442,11 @@ mod tests {
 
     struct Side {
         manager: SessionManager,
-        remote: IdentityPublicKey,
+        remote: Identity,
     }
 
     impl Side {
-        fn new(local: IdentityPublicKey, remote: IdentityPublicKey) -> Self {
+        fn new(local: Identity, remote: Identity) -> Self {
             Self {
                 manager: SessionManager::new(local),
                 remote,

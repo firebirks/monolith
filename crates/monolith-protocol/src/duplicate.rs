@@ -20,7 +20,7 @@
 
 use core::cmp::Ordering;
 
-use monolith_identity::IdentityPublicKey;
+use monolith_identity::v1::Identity;
 
 use crate::ProtocolError;
 
@@ -81,8 +81,8 @@ pub enum Resolution {
 /// Fails if the two identities are equal. A session with oneself is rejected
 /// long before this point, so that is an internal error, not a peer's doing.
 pub fn resolve(
-    local: &IdentityPublicKey,
-    remote: &IdentityPublicKey,
+    local: &Identity,
+    remote: &Identity,
     older: Contender,
     newer: Contender,
 ) -> Result<Resolution, ProtocolError> {
@@ -132,8 +132,8 @@ pub const fn after_probe(older_answered: bool) -> ProbeOutcome {
 /// Returns the side whose sessions are preferred: the one with the smaller
 /// identity key, compared as 32-byte strings.
 pub fn preferred_initiator(
-    local: &IdentityPublicKey,
-    remote: &IdentityPublicKey,
+    local: &Identity,
+    remote: &Identity,
 ) -> Result<Initiator, ProtocolError> {
     match local.cmp(remote) {
         Ordering::Less => Ok(Initiator::Local),
@@ -145,10 +145,8 @@ pub fn preferred_initiator(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use monolith_identity::IdentitySecretKey;
-
-    fn identity(seed: u8) -> IdentityPublicKey {
-        IdentitySecretKey::from_seed(&[seed; 32]).public_key()
+    fn identity(seed: u8) -> Identity {
+        Identity::from_bytes([seed; 32])
     }
 
     fn current(initiator: Initiator) -> Contender {
@@ -163,7 +161,7 @@ mod tests {
     }
 
     /// Two identities, the first with the smaller key.
-    fn ordered_pair() -> (IdentityPublicKey, IdentityPublicKey) {
+    fn ordered_pair() -> (Identity, Identity) {
         let a = identity(1);
         let b = identity(2);
         if a < b { (a, b) } else { (b, a) }
@@ -172,8 +170,8 @@ mod tests {
     /// The session a side keeps, named from the point of view of the side
     /// with the smaller key: true if it is the session that side initiated.
     fn kept_is_small_initiated(
-        local: &IdentityPublicKey,
-        remote: &IdentityPublicKey,
+        local: &Identity,
+        remote: &Identity,
         older: Initiator,
         newer: Initiator,
         local_is_small: bool,

@@ -403,10 +403,10 @@ fn a_handle_of_one_identity_names_nothing_of_another() {
     }
 }
 
-/// The card of R in `docs/PROTOCOL.md` section 16.1: a valid card without
-/// an invitation, as Monolith shared before its own card was an
-/// invitation, of an identity outside this installation.
-const PLAIN_CARD: &str = "MONOLITH1:AHLVVGABQKYQVN6VJP7NHSLEA45A5YLS6PNKMIZFV4BBU2HXA5IRVBJA6AEYSMFHKR2IW7O4WQ7POWQNX45A2JRYDL2OXJFJR2VJWTTKAAAAAAAAAAAACAMBHF3Q5KD5C5PVNI2UM3BUY7WMZOGYVENU5Y32EXPWB5NY7SNTSQAN4L47JWL3SCBZOLLAFXTZ6JK2RASOSQAL43SXXBA7ALY33GZ4R6QTXCN2RKXEPYRJ4PSJ34NEEL2XOAWXID2XQRJPDV3EHRZSDSKMAM";
+/// The card of the responder of `docs/vectors/protocol-v1.txt`: a valid
+/// card without an invitation, as Monolith shared before its own card was
+/// an invitation, of an identity outside this installation.
+const PLAIN_CARD: &str = "MONOLITH1:AEAQUAKQE3XI25P6J2OQDMXM64FDKYZ7K2ROCMLKMQQCE2QEBLKNSQZRDL6PHN4DGKFXAURT7TJPW5BTKSZFDGK76XAELUNSETVAMXXVT26EWMUI4RGCG2GMY7XDMHEZGJXU7DMVLQRQCVDFYNETUSZQFE2PSAAAAAAAAAAAAEBSBEU5NVXC5UM6K5RXEQ5NLQW53OZM64F7PQOYBOIVFADWS5UWWKG3AAPJOEUM";
 
 #[test]
 fn a_contact_added_says_whether_its_card_was_an_invitation() {

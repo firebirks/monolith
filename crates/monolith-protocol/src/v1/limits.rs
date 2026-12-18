@@ -1,5 +1,5 @@
-//! The sizes and counts of Monolith Protocol v1 that differ from the
-//! classical ones of [`crate::limits`] or have no counterpart there
+//! The sizes, counts and deadlines of Monolith Protocol v1 that are not
+//! shared with the rest of the workspace through [`crate::limits`]
 //! (`docs/RESOURCE_LIMITS.md`).
 
 use core::time::Duration;

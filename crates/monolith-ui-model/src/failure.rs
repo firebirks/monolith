@@ -19,8 +19,9 @@ pub enum Failure {
     Damaged,
     /// The profile was saved by a newer version of Monolith.
     NewerProfile,
-    /// The message store belongs to another vault.
-    MessageStoreMismatch,
+    /// The profile was made by an earlier, unreleased build, which used
+    /// another protocol.
+    EarlierProfile,
     /// The disk failed.
     Disk,
     /// The text breaks the rules of a message or a name.
@@ -133,9 +134,9 @@ impl Failure {
                 "This profile was saved by a newer version of Monolith, which this version \
                  cannot open. Nothing was changed. Open it with that version or a later one."
             }
-            Self::MessageStoreMismatch => {
-                "The saved messages belong to a different profile. Nothing was changed. Keep \
-                 the profile folder: it holds the only copy of your identities. To start a new \
+            Self::EarlierProfile => {
+                "This profile was made by an earlier test build of Monolith, which used another \
+                 protocol. This version cannot open it. Nothing was changed. To start a new \
                  profile, move the folder elsewhere and start Monolith again."
             }
             Self::Disk => {
@@ -223,7 +224,7 @@ mod tests {
     fn a_failure_that_stops_the_user_says_what_to_do_next() {
         assert!(Failure::Disk.message().contains("then try again"));
         assert!(
-            Failure::MessageStoreMismatch
+            Failure::EarlierProfile
                 .message()
                 .contains("move the folder elsewhere and start Monolith again")
         );
@@ -238,11 +239,7 @@ mod tests {
 
     #[test]
     fn a_profile_that_does_not_open_is_kept_as_the_only_copy() {
-        for failure in [
-            Failure::RecoveryNeeded,
-            Failure::Damaged,
-            Failure::MessageStoreMismatch,
-        ] {
+        for failure in [Failure::RecoveryNeeded, Failure::Damaged] {
             assert!(
                 failure.message().contains(
                     "Keep the profile folder: it holds the only copy of your identities."

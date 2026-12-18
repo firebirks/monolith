@@ -3,19 +3,20 @@
 //!
 //! The store is the authority for everything a remote identity is to the
 //! local one: no record, declined, blocked, requested or accepted; for a
-//! contact its credentials (`monolith_protocol::credential::Credentials`),
-//! the card the user confirmed for dialing, the verification mark and the
-//! local alias; and the sessions that were admitted as the contact's.
-//! Every card of a known identity is judged by `contact::decide`, whatever
-//! path it took: an admission, an announcement, an import, a confirmation.
+//! contact what is held of the identity (`monolith_protocol::v1::HeldIdentity`:
+//! its log, a conflict mark, its credentials, a card waiting for its fetch,
+//! the head of a log not kept), the endpoint the user confirmed for dialing,
+//! the verification mark and the local alias; and the sessions that were
+//! admitted as the contact's. Every log and every credential of a known
+//! identity is judged by `HeldIdentity`, whatever path it took: an
+//! admission, the pages of an initiator, a fetch, an announcement, an
+//! import, a confirmation.
 //!
 //! Serialization. Each remote identity has one slot with its own lock.
-//! Every operation on that identity (admission, import, confirmation,
-//! announcement, acceptance, block, unblock, deletion, decline, the
-//! confirmation of a dial card) takes that lock, does its work on memory,
-//! and lets go; nothing waits while it holds it. So the operations on one
-//! identity happen in one order, the order in which they took the lock,
-//! and operations on different identities do not wait for each other.
+//! Every operation on that identity takes that lock, does its work on
+//! memory, and lets go; nothing waits while it holds it. So the operations
+//! on one identity happen in one order, the order in which they took the
+//! lock, and operations on different identities do not wait for each other.
 //!
 //! A second lock guards the map from identities to slots. It is taken
 //! before the lock of a slot, held until that lock is taken, and never
@@ -23,14 +24,24 @@
 //! that is taken out of the map, which needs both, cannot be found and
 //! locked afterwards. An identity without a slot is decided on while the
 //! map lock is held, so that a slot made for it comes before or after
-//! that decision, never during it.
+//! that decision, never during it. The count of the vault's room
+//! ([`crate::quota`]) is a lock of its own, taken last.
 //!
 //! Withdrawal. After every change of a slot, every session that was
 //! admitted as the contact's and no longer stands for it is withdrawn in
-//! the same step: its key was retired, or the record is no longer a
-//! contact's (blocked, deleted). That is one rule for every transition
-//! (S49). A session admitted with another standing is on the path of a
-//! stranger and is left to it (`docs/PROTOCOL.md` section 12.1).
+//! the same step: its credential is not under the head of the log held any
+//! more, its transport keys were retired, the record is in conflict, the
+//! identity abandoned, a longer log was not kept, or the record is no
+//! longer a contact's (blocked, deleted). That is one rule for every
+//! transition (S49). A session admitted with another standing is on the
+//! path of a stranger and is left to it (`docs/PROTOCOL.md` section 12.1).
+//!
+//! Room. A change that makes a record larger asks [`Quota`] first. A peer
+//! may not take the room kept for the user (P14). A longer log that does
+//! not fit, by the quota of a contact or by the room left, is not kept: the
+//! record keeps the head of that log as not kept, inside the room it was
+//! given, and opens no session until it holds a log that reaches it
+//! (`docs/RESOURCE_LIMITS.md` section 14.4).
 //!
 //! Durability. A change is stamped with a generation of the installation
 //! in the same step ([`crate::persist`]). Functions that change something
@@ -41,21 +52,31 @@ use core::fmt;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Instant;
 
-use monolith_identity::IdentityPublicKey;
+use monolith_identity::OnionServiceKey;
+use monolith_identity::v1::{Identity, KeyLog, Offer};
 use monolith_protocol::ProtocolError;
-use monolith_protocol::card::ContactCard;
-use monolith_protocol::contact::{self, Context, Decision, RecordKind, Refusal};
-use monolith_protocol::credential::{CardRelation, CredentialChange, Credentials};
 use monolith_protocol::limits::{MAX_BLOCKED_IDENTITIES, MAX_CONTACTS, MAX_DECLINED_IDENTITIES};
-use monolith_protocol::session::PeerRecord;
 use monolith_protocol::text::DisplayName;
-use monolith_session::{Admitted, InboundPeer, OutboundAdmission, OutboundPeer, SessionError};
-use monolith_storage::record::{ContactId, StoredContact};
+use monolith_protocol::v1::body::EndpointUpdate;
+use monolith_protocol::v1::limits::MAX_STORED_EVENTS_PER_CONTACT;
+use monolith_protocol::v1::{
+    ActiveCredential, Card, CardImport, CredentialChange, Ended, Finding, HeldIdentity, Holding,
+    LogChange, LogPage, PeerRecord, RecordKind, RecordView, V1Error, VerifiedCredential,
+};
+use monolith_session::SessionError;
+use monolith_session::v1::{
+    Fetched, InboundAdmission, InboundPeer, OutboundAdmission, OutboundPeer,
+};
+use monolith_storage::record::ContactId;
+use monolith_storage::v1::{LISTED_ACCOUNTED_LEN, StoredContact, contact_accounted_len};
 
-use crate::identity::RotationId;
+use crate::dialplan::{self, Plan};
+use crate::identity::ChangeId;
 use crate::link::{Owner, Withdrawal};
 use crate::persist::Durability;
+use crate::quota::{By, Quota};
 
 /// Why an operation on the contact store was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,17 +88,23 @@ pub enum StoreError {
     Blocked,
     /// The card is one of the local identity.
     OwnIdentity,
-    /// A limit of `docs/RESOURCE_LIMITS.md` section 5 is reached.
+    /// A limit of `docs/RESOURCE_LIMITS.md` section 5 is reached, or the
+    /// vault has no room for the change (section 14.4).
     Full,
-    /// The card is not the one the operation needs: not the pending
-    /// successor for a confirmation, not the active card for a dial
-    /// confirmation.
-    NotThatCard,
+    /// The credential or the endpoint is not the one the operation needs:
+    /// not the pending successor for a confirmation, not the endpoint of the
+    /// active credential for a dial confirmation.
+    NotThatCredential,
     /// The session the operation came from no longer stands for the
     /// contact.
     Withdrawn,
     /// A card or a stored record is invalid.
     Protocol(ProtocolError),
+    /// What is held of the identity refused the change: it is in conflict,
+    /// abandoned, or a longer log of it was not kept, or the log or the
+    /// credential does not fit what is held (`docs/PROTOCOL.md` section
+    /// 11.6).
+    Record(V1Error),
     /// The change could not be made durable.
     Commit(crate::persist::CommitError),
     /// The installation failed earlier and refuses every change.
@@ -87,6 +114,14 @@ pub enum StoreError {
     OtherIdentity,
     /// What arrived on a session was applied already: it counts once.
     AlreadyApplied,
+    /// The local identity cannot do this now: it is restoring from a backup
+    /// and signs nothing, it holds no recovery kit, or it is abandoned
+    /// (`docs/PROTOCOL.md` sections 16.4 and 19.3).
+    NotNow,
+    /// The recovery kit given is not the one the head of the local
+    /// identity's log commits to: of another state, or of another identity
+    /// (`docs/IDENTITY_LIFECYCLE.md` sections 5.2 and 6.3).
+    WrongKit,
 }
 
 impl fmt::Display for StoreError {
@@ -96,13 +131,16 @@ impl fmt::Display for StoreError {
             Self::Blocked => f.write_str("identity is blocked"),
             Self::OwnIdentity => f.write_str("card of the local identity"),
             Self::Full => f.write_str("limit reached"),
-            Self::NotThatCard => f.write_str("not the card this needs"),
+            Self::NotThatCredential => f.write_str("not the credential this needs"),
             Self::Withdrawn => f.write_str("session withdrawn"),
             Self::Protocol(error) => write!(f, "{error}"),
+            Self::Record(error) => write!(f, "{error}"),
             Self::Commit(error) => write!(f, "{error}"),
             Self::Failed => f.write_str("storage failed; restart needed"),
             Self::OtherIdentity => f.write_str("session of another local identity"),
             Self::AlreadyApplied => f.write_str("applied already"),
+            Self::NotNow => f.write_str("not possible for this identity now"),
+            Self::WrongKit => f.write_str("not the recovery kit of this identity"),
         }
     }
 }
@@ -112,6 +150,12 @@ impl core::error::Error for StoreError {}
 impl From<ProtocolError> for StoreError {
     fn from(error: ProtocolError) -> Self {
         Self::Protocol(error)
+    }
+}
+
+impl From<V1Error> for StoreError {
+    fn from(error: V1Error) -> Self {
+        Self::Record(error)
     }
 }
 
@@ -134,27 +178,28 @@ struct ContactRecord {
     /// queue) is bound to it, and to no other record of the identity.
     id: ContactId,
     kind: RecordKind,
-    credentials: Credentials,
-    /// The card the user confirmed for dialing (`docs/PROTOCOL.md` section
-    /// 11.4, dialing). Kept apart from the credentials: confirming where to
-    /// connect never changes which key stands for the contact.
-    dial: ContactCard,
+    held: HeldIdentity,
+    /// The endpoint the user confirmed for dialing (`docs/PROTOCOL.md`
+    /// section 11.4, dialing). Kept apart from the credentials: confirming
+    /// where to connect never changes which keys stand for the contact.
+    dial: OnionServiceKey,
     verified: bool,
     alias: Option<DisplayName>,
-    /// The local rotation whose successor was sent to this contact on a
-    /// confirmed session of the old key. It counts only for that rotation.
-    announced: Option<RotationId>,
-    /// The local rotation whose new key this contact confirmed a session
-    /// with. It counts only for that rotation.
-    promoted: Option<RotationId>,
+    /// The local change of transport keys whose credential was sent to this
+    /// contact on a confirmed session of the old keys. It counts only for
+    /// that change.
+    announced: Option<ChangeId>,
+    /// The local change of transport keys whose new keys this contact
+    /// confirmed a session with. It counts only for that change.
+    promoted: Option<ChangeId>,
 }
 
-/// Which step of a local rotation a contact made.
+/// Which step of a local change of transport keys a contact made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Progress {
-    /// It was sent the successor.
+    /// It was sent the new credential.
     Announced,
-    /// It confirmed a session with the new key.
+    /// It confirmed a session with the new keys.
     Promoted,
 }
 
@@ -177,31 +222,22 @@ impl Record {
         }
     }
 
-    fn credentials(&self) -> Option<&Credentials> {
+    /// Returns true if a session whose peer authenticated with `credential`
+    /// stands for a requested or accepted contact.
+    fn stands(&self, credential: &VerifiedCredential) -> bool {
         match self {
-            Self::Contact(contact) => Some(&contact.credentials),
-            Self::None | Self::Declined | Self::Blocked => None,
+            Self::Contact(contact) => contact.held.stands(credential),
+            Self::None | Self::Declined | Self::Blocked => false,
         }
     }
 
-    /// The record as the session logic takes it.
-    fn peer_record(&mut self) -> PeerRecord<'_> {
+    /// What the record counts against the room of the vault.
+    fn accounted(&self) -> usize {
         match self {
-            Self::None => PeerRecord::None,
-            Self::Declined => PeerRecord::Declined,
-            Self::Blocked => PeerRecord::Blocked,
-            Self::Contact(contact) => match contact.kind {
-                RecordKind::Accepted => PeerRecord::Accepted(&mut contact.credentials),
-                _ => PeerRecord::Requested(&mut contact.credentials),
-            },
+            Self::None => 0,
+            Self::Declined | Self::Blocked => LISTED_ACCOUNTED_LEN,
+            Self::Contact(contact) => contact_accounted_len(&contact.held, contact.alias.as_ref()),
         }
-    }
-
-    /// Returns true if a session whose peer is `card` stands for a
-    /// requested or accepted contact.
-    fn stands(&self, card: &ContactCard) -> bool {
-        self.credentials()
-            .is_some_and(|credentials| credentials.authorizes(card))
     }
 }
 
@@ -209,29 +245,41 @@ impl Record {
 #[derive(Debug)]
 struct Tracked {
     withdrawal: Withdrawal,
-    card: ContactCard,
+    credential: VerifiedCredential,
 }
 
 #[derive(Debug)]
 struct Entry {
     record: Record,
     sessions: Vec<Tracked>,
+    /// The last handshake with the active credential of the contact did
+    /// not prove its keys: it is fetched again before it is dialed
+    /// (`docs/PROTOCOL.md` section 4.4, initiator check 2). Not kept.
+    refetch: bool,
 }
 
 impl Entry {
-    /// Returns true if the session of `card` and `withdrawal` stands for
-    /// this very record: it was admitted as the contact's here (a session
-    /// of an earlier record, made again since, is not tracked here), it
-    /// was not withdrawn, its link has not ended (whether or not the
-    /// record has forgotten it yet), and its card still stands.
-    fn stands_for(&self, card: &ContactCard, withdrawal: &Withdrawal) -> bool {
+    const fn empty() -> Self {
+        Self {
+            record: Record::None,
+            sessions: Vec::new(),
+            refetch: false,
+        }
+    }
+
+    /// Returns true if the session of `credential` and `withdrawal` stands
+    /// for this very record: it was admitted as the contact's here (a
+    /// session of an earlier record, made again since, is not tracked
+    /// here), it was not withdrawn, its link has not ended (whether or not
+    /// the record has forgotten it yet), and its credential still stands.
+    fn stands_for(&self, credential: &VerifiedCredential, withdrawal: &Withdrawal) -> bool {
         !withdrawal.is_withdrawn()
             && !withdrawal.is_ended()
             && self
                 .sessions
                 .iter()
                 .any(|session| session.withdrawal.same_link(withdrawal))
-            && self.record.stands(card)
+            && self.record.stands(credential)
     }
 
     /// Withdraws every session admitted as the contact's that no longer
@@ -242,12 +290,16 @@ impl Entry {
             if tracked.withdrawal.is_ended() {
                 return false;
             }
-            if record.stands(&tracked.card) {
+            if record.stands(&tracked.credential) {
                 return true;
             }
             tracked.withdrawal.withdraw();
             false
         });
+    }
+
+    fn is_empty(&self) -> bool {
+        self.record == Record::None && self.sessions.is_empty()
     }
 }
 
@@ -274,22 +326,60 @@ struct Counts {
     contacts: usize,
     blocked: usize,
     /// Declined identities, oldest first.
-    declined: VecDeque<IdentityPublicKey>,
+    declined: VecDeque<Identity>,
 }
 
-/// What a card did to a contact when the user imported it.
+/// What a change a peer caused did to a contact's record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kept {
+    /// It was kept.
+    Yes,
+    /// A longer log did not fit: its head was marked as not kept, and
+    /// the rest of the change was dropped.
+    Marked,
+    /// Nothing changed: the change did not fit.
+    Refused,
+}
+
+/// What a card did when the user imported it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImportOutcome {
     /// The identity had no record, or was declined: it is now a requested
-    /// contact with this card.
+    /// contact held by this card, whose credential is fetched before it is
+    /// dialed.
     Created,
-    /// The card was judged against the contact's credentials.
-    Evaluated {
-        /// What the card is.
-        relation: Option<CardRelation>,
-        /// What it did.
-        change: CredentialChange,
-    },
+    /// The card states what is held or something older; nothing has to be
+    /// fetched.
+    Judged(CredentialChange),
+    /// The card may be newer than what is held: it is kept, and judged once
+    /// its credential has been fetched with it.
+    ToFetch,
+}
+
+/// What a fetch did to a contact.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FetchResult {
+    /// The log was taken, and the credential did this.
+    Fetched(LogChange, Option<CredentialChange>),
+    /// The log goes further than the vault has room for: its head was
+    /// recorded as not kept, and the contact opens no session until it
+    /// holds it (`docs/RESOURCE_LIMITS.md` section 14.4).
+    NotKept,
+}
+
+/// What an EndpointUpdate or a LogPage did to a contact.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Announced {
+    /// What the page did to the log held.
+    pub log: Option<LogChange>,
+    /// What the credential of an EndpointUpdate did.
+    pub credential: Option<CredentialChange>,
+    /// The page goes further than the log held from a later event than its
+    /// last: a LogRequest for the events from this sequence number is due
+    /// (`docs/PROTOCOL.md` section 17.3).
+    pub ask: Option<u64>,
+    /// The log did not fit and was not kept.
+    pub not_kept: bool,
 }
 
 /// What the store holds about one remote identity, for a front end or a
@@ -298,20 +388,20 @@ pub enum ImportOutcome {
 pub struct ContactView {
     /// The kind of record.
     pub kind: RecordKind,
-    /// For a contact: its credentials.
-    pub credentials: Option<Credentials>,
-    /// For a contact: the card confirmed for dialing.
-    pub dial: Option<ContactCard>,
+    /// For a contact: what is held of the identity.
+    pub held: Option<HeldIdentity>,
+    /// For a contact: the endpoint confirmed for dialing.
+    pub dial: Option<OnionServiceKey>,
     /// The fingerprint was verified out of band.
     pub verified: bool,
     /// The local alias.
     pub alias: Option<DisplayName>,
-    /// The successor of the local rotation in progress was announced to
-    /// this contact. What was announced in an earlier rotation does not
-    /// count.
+    /// The credential of the local change of transport keys in progress was
+    /// announced to this contact. What was announced in an earlier change
+    /// does not count.
     pub successor_announced: bool,
-    /// This contact confirmed a session with the new key of the local
-    /// rotation in progress.
+    /// This contact confirmed a session with the new keys of the local
+    /// change in progress.
     pub successor_promoted: bool,
     /// Sessions admitted as the contact's that are still open.
     pub sessions: usize,
@@ -319,15 +409,16 @@ pub struct ContactView {
 
 /// The contact store of one local identity.
 pub(crate) struct ContactStore {
-    local: IdentityPublicKey,
-    slots: Mutex<HashMap<IdentityPublicKey, Arc<Slot>>>,
+    local: Identity,
+    slots: Mutex<HashMap<Identity, Arc<Slot>>>,
     counts: Mutex<Counts>,
     durability: Arc<Durability>,
+    quota: Arc<Quota>,
     /// The local identity was deleted: the store refuses everything.
     closed: AtomicBool,
     /// What the withdrawal of every session this store admits is bound
     /// to, so that the store applies what arrives on its own sessions
-    /// only. One per store: a store made again for the same keys has
+    /// only. One per store: a store made again for the same identity has
     /// another.
     owner: Arc<Owner>,
     /// The number of the next contact record this store makes.
@@ -337,7 +428,7 @@ pub(crate) struct ContactStore {
     /// there.
     #[cfg(test)]
     #[allow(clippy::type_complexity)]
-    hooks: Mutex<HashMap<&'static str, Box<dyn FnMut(&IdentityPublicKey) -> bool + Send>>>,
+    hooks: Mutex<HashMap<&'static str, Box<dyn FnMut(&Identity) -> bool + Send>>>,
 }
 
 impl fmt::Debug for ContactStore {
@@ -347,12 +438,13 @@ impl fmt::Debug for ContactStore {
 }
 
 impl ContactStore {
-    pub(crate) fn new(local: IdentityPublicKey, durability: Arc<Durability>) -> Self {
+    pub(crate) fn new(local: Identity, durability: Arc<Durability>, quota: Arc<Quota>) -> Self {
         Self {
             local,
             slots: Mutex::new(HashMap::new()),
             counts: Mutex::new(Counts::default()),
             durability,
+            quota,
             closed: AtomicBool::new(false),
             instances: AtomicU64::new(0),
             owner: Arc::new(Owner),
@@ -364,7 +456,7 @@ impl ContactStore {
     /// Runs the step a test placed at `point`. It is taken out while it
     /// runs, so that it may call the store, and put back unless it is done.
     #[cfg(test)]
-    fn run_hook(&self, point: &'static str, identity: &IdentityPublicKey) {
+    fn run_hook(&self, point: &'static str, identity: &Identity) {
         let step = lock(&self.hooks).remove(point);
         if let Some(mut step) = step {
             if !step(identity) {
@@ -380,7 +472,7 @@ impl ContactStore {
 
     /// The durable identifier of the contact record `identity` has now, if
     /// it is a requested or accepted contact.
-    pub(crate) fn contact_id(&self, identity: &IdentityPublicKey) -> Option<ContactId> {
+    pub(crate) fn contact_id(&self, identity: &Identity) -> Option<ContactId> {
         self.with_entry(identity, false, |entry| match entry {
             Some(Entry {
                 record: Record::Contact(contact),
@@ -391,18 +483,18 @@ impl ContactStore {
     }
 
     /// The durable identifier of the contact record that the session of
-    /// `card` and `withdrawal` stands for: read under the lock of the
+    /// `credential` and `withdrawal` stands for: read under the lock of the
     /// contact, in the step that finds the session admitted as that very
-    /// record's, not withdrawn, its link not ended and its card still
+    /// record's, not withdrawn, its link not ended and its credential still
     /// standing. `None` for any other session.
     pub(crate) fn standing_contact(
         &self,
-        card: &ContactCard,
+        credential: &VerifiedCredential,
         withdrawal: &Withdrawal,
     ) -> Option<ContactId> {
-        self.with_entry(card.identity(), false, |entry| {
+        self.with_entry(credential.identity(), false, |entry| {
             let entry = entry?;
-            if !entry.stands_for(card, withdrawal) {
+            if !entry.stands_for(credential, withdrawal) {
                 return None;
             }
             match &entry.record {
@@ -412,21 +504,9 @@ impl ContactStore {
         })
     }
 
-    /// Returns true if `card` states the transport key of the active
-    /// credential of the contact record of its identity.
-    pub(crate) fn is_active_key(&self, card: &ContactCard) -> bool {
-        self.with_entry(card.identity(), false, |entry| match entry {
-            Some(Entry {
-                record: Record::Contact(contact),
-                ..
-            }) => contact.credentials.active().transport() == card.transport(),
-            _ => false,
-        })
-    }
-
     /// Every requested or accepted contact, with the durable identifier of
     /// its record.
-    pub(crate) fn contact_ids(&self) -> Vec<(ContactId, IdentityPublicKey)> {
+    pub(crate) fn contact_ids(&self) -> Vec<(ContactId, Identity)> {
         let slots = lock(&self.slots);
         let mut records = Vec::new();
         for (identity, slot) in slots.iter() {
@@ -438,7 +518,7 @@ impl ContactStore {
     }
 
     /// Which contact the record of `identity` is now, if it is one.
-    pub(crate) fn contact_instance(&self, identity: &IdentityPublicKey) -> Option<u64> {
+    pub(crate) fn contact_instance(&self, identity: &Identity) -> Option<u64> {
         self.with_entry(identity, false, |entry| match entry {
             Some(Entry {
                 record: Record::Contact(contact),
@@ -448,61 +528,61 @@ impl ContactStore {
         })
     }
 
-    /// Records that the successor of `rotation` was sent to the contact
-    /// `instance` on the session of `card` and `withdrawal`, if all of them
-    /// still hold: the record of the identity is that very contact, and the
-    /// session was admitted as its own and still stands for it. Returns
-    /// the generation the mark depends on, or `None` if it was not made: a
-    /// completion for a contact that was deleted, blocked or made again, or
-    /// on a session withdrawn meanwhile, counts for nothing. The caller
-    /// holds the keys of the identity, with `rotation` in progress.
+    /// Records that the credential of the local change `change` was sent to
+    /// the contact `instance` on the session of `credential` and
+    /// `withdrawal`, if all of them still hold: the record of the identity
+    /// is that very contact, and the session was admitted as its own and
+    /// still stands for it. Returns the generation the mark depends on, or
+    /// `None` if it was not made: a completion for a contact that was
+    /// deleted, blocked or made again, or on a session withdrawn meanwhile,
+    /// counts for nothing. The caller holds the keys of the identity, with
+    /// `change` in progress.
     pub(crate) fn mark_announced_on(
         &self,
-        card: &ContactCard,
+        credential: &VerifiedCredential,
         withdrawal: &Withdrawal,
         instance: u64,
-        rotation: RotationId,
+        change: ChangeId,
     ) -> Result<Option<u64>, StoreError> {
         self.mark_on(
-            card,
+            credential,
             withdrawal,
             Some(instance),
-            rotation,
+            change,
             Progress::Announced,
         )
     }
 
-    /// Records that the contact confirmed the new key of `rotation` on the
-    /// session of `card` and `withdrawal`, made with that key, if the
-    /// session was admitted as the own of the contact the record of the
-    /// identity is now and still stands for it. Read and marked in one
-    /// step: a confirmation does not count for a contact deleted, blocked
-    /// or made again after its session was admitted. Returns `None` if the
-    /// mark was not made. The caller holds the keys of the identity, with
-    /// `rotation` in progress.
+    /// Records that the contact confirmed the new keys of `change` on the
+    /// session of `credential` and `withdrawal`, made with those keys, if
+    /// the session was admitted as the own of the contact the record of the
+    /// identity is now and still stands for it. Returns `None` if the mark
+    /// was not made. The caller holds the keys of the identity, with
+    /// `change` in progress.
     pub(crate) fn mark_promoted_on(
         &self,
-        card: &ContactCard,
+        credential: &VerifiedCredential,
         withdrawal: &Withdrawal,
-        rotation: RotationId,
+        change: ChangeId,
     ) -> Result<Option<u64>, StoreError> {
-        self.mark_on(card, withdrawal, None, rotation, Progress::Promoted)
+        self.mark_on(credential, withdrawal, None, change, Progress::Promoted)
     }
 
-    /// Marks `progress` of `rotation` at the contact `instance` (any, if
-    /// `None`) while the session of `card` and `withdrawal` stands for it.
+    /// Marks `progress` of `change` at the contact `instance` (any, if
+    /// `None`) while the session of `credential` and `withdrawal` stands
+    /// for it.
     fn mark_on(
         &self,
-        card: &ContactCard,
+        credential: &VerifiedCredential,
         withdrawal: &Withdrawal,
         instance: Option<u64>,
-        rotation: RotationId,
+        change: ChangeId,
         progress: Progress,
     ) -> Result<Option<u64>, StoreError> {
         self.check_failed()?;
-        Ok(self.with_entry(card.identity(), false, |entry| {
+        Ok(self.with_entry(credential.identity(), false, |entry| {
             let entry = entry?;
-            let stands = entry.stands_for(card, withdrawal);
+            let stands = entry.stands_for(credential, withdrawal);
             let Record::Contact(contact) = &mut entry.record else {
                 return None;
             };
@@ -513,8 +593,8 @@ impl ContactStore {
                 Progress::Announced => &mut contact.announced,
                 Progress::Promoted => &mut contact.promoted,
             };
-            if *mark != Some(rotation) {
-                *mark = Some(rotation);
+            if *mark != Some(change) {
+                *mark = Some(change);
                 self.durability.bump();
             }
             Some(self.depends())
@@ -526,21 +606,22 @@ impl ContactStore {
         withdrawal.admitted_by(&self.owner)
     }
 
-    /// Rebuilds a store from the vault. The records were validated when
-    /// the payload was read.
+    /// Rebuilds a store from the vault. The records were verified when the
+    /// payload was read; the room they take was counted then.
     pub(crate) fn load(
-        local: IdentityPublicKey,
+        local: Identity,
         durability: Arc<Durability>,
-        rotation: Option<RotationId>,
+        quota: Arc<Quota>,
+        change: Option<ChangeId>,
         contacts: Vec<StoredContact>,
-        blocked: &[IdentityPublicKey],
-        declined: &[IdentityPublicKey],
+        blocked: &[Identity],
+        declined: &[Identity],
     ) -> Result<Self, StoreError> {
-        let store = Self::new(local, durability);
+        let store = Self::new(local, durability, quota);
         {
             let mut slots = lock(&store.slots);
             let mut counts = lock(&store.counts);
-            let mut insert = |identity: IdentityPublicKey, record: Record| {
+            let mut insert = |identity: Identity, record: Record| {
                 if identity == local || slots.contains_key(&identity) {
                     return Err(StoreError::Protocol(ProtocolError::InvalidValue));
                 }
@@ -548,34 +629,27 @@ impl ContactStore {
                     identity,
                     Arc::new(Slot(Mutex::new(Entry {
                         record,
-                        sessions: Vec::new(),
+                        ..Entry::empty()
                     }))),
                 );
                 Ok(())
             };
             for stored in contacts {
-                let identity = *stored.credentials.identity();
-                // A record read from a vault of version 1 has no identifier
-                // yet; it gets one now, and the vault is written with it
-                // before anything refers to it.
-                let id = match stored.id {
-                    Some(id) => id,
-                    None => new_contact_id()?,
-                };
+                let identity = *stored.held.identity();
                 insert(
                     identity,
                     Record::Contact(Box::new(ContactRecord {
                         instance: store.next_instance(),
-                        id,
+                        id: stored.id,
                         kind: stored.kind,
-                        credentials: stored.credentials,
+                        held: stored.held,
                         dial: stored.dial,
                         verified: stored.verified,
                         alias: stored.alias,
-                        // The marks stored are those of the rotation stored
+                        // The marks stored are those of the change stored
                         // with them, read back with it.
-                        announced: rotation.filter(|_| stored.successor_announced),
-                        promoted: rotation.filter(|_| stored.successor_promoted),
+                        announced: change.filter(|_| stored.announced),
+                        promoted: change.filter(|_| stored.promoted),
                     })),
                 )?;
                 counts.contacts = counts.contacts.saturating_add(1);
@@ -610,9 +684,19 @@ impl ContactStore {
     /// it admitted as a contact's is withdrawn. The flag is set before the
     /// sessions are withdrawn, so an operation that passed its check
     /// earlier and admits afterwards is refused when it waits for
-    /// durability (`LocalIdentity::wait_durable`).
+    /// durability (`LocalIdentity::wait_durable`). The room its records
+    /// took is given back.
     pub(crate) fn close(&self) {
-        self.closed.store(true, Ordering::SeqCst);
+        if self.closed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let slots = lock(&self.slots);
+        let held: usize = slots
+            .values()
+            .map(|slot| lock(&slot.0).record.accounted())
+            .fold(0, usize::saturating_add);
+        drop(slots);
+        self.quota.change(held, 0, By::User);
         self.withdraw_all();
     }
 
@@ -622,7 +706,7 @@ impl ContactStore {
     /// record is left empty, with no session, is taken out afterwards.
     fn with_entry<R>(
         &self,
-        identity: &IdentityPublicKey,
+        identity: &Identity,
         create: bool,
         operation: impl FnOnce(Option<&mut Entry>) -> R,
     ) -> R {
@@ -630,10 +714,7 @@ impl ContactStore {
         let slot = match slots.get(identity) {
             Some(slot) => slot.clone(),
             None if create => {
-                let slot = Arc::new(Slot(Mutex::new(Entry {
-                    record: Record::None,
-                    sessions: Vec::new(),
-                })));
+                let slot = Arc::new(Slot(Mutex::new(Entry::empty())));
                 slots.insert(*identity, slot.clone());
                 slot
             }
@@ -642,7 +723,7 @@ impl ContactStore {
         let mut entry = lock(&slot.0);
         drop(slots);
         let result = operation(Some(&mut entry));
-        let empty = entry.record == Record::None && entry.sessions.is_empty();
+        let empty = entry.is_empty();
         drop(entry);
         if empty {
             let mut slots = lock(&self.slots);
@@ -651,7 +732,7 @@ impl ContactStore {
                 .is_some_and(|held| Arc::ptr_eq(held, &slot))
             {
                 let entry = lock(&slot.0);
-                if entry.record == Record::None && entry.sessions.is_empty() {
+                if entry.is_empty() {
                     drop(entry);
                     slots.remove(identity);
                 }
@@ -665,28 +746,150 @@ impl ContactStore {
         self.durability.applied()
     }
 
+    /// Replaces `record` with `next` if the room of the vault allows a
+    /// change `by` to: what the records count changes in the same step.
+    /// Returns false, and changes nothing, if it does not.
+    fn replace_record(&self, record: &mut Record, next: Record, by: By) -> bool {
+        if !self.quota.change(record.accounted(), next.accounted(), by) {
+            return false;
+        }
+        *record = next;
+        true
+    }
+
+    /// Makes a change a peer caused to what is held of a contact on a
+    /// copy, and keeps it if it fits: the log within the quota of a contact,
+    /// the record within the room a peer may use. A log that went further
+    /// than the log held and does not fit is not kept: the record keeps its
+    /// head as not kept, inside the room it was given, and nothing else of
+    /// the change. A change that grew nothing but the credentials and does
+    /// not fit is dropped whole.
+    fn peer_change<T>(
+        &self,
+        contact: &mut ContactRecord,
+        change: impl FnOnce(&mut HeldIdentity) -> T,
+    ) -> (T, Kept) {
+        let mut next = contact.held.clone();
+        let result = change(&mut next);
+        let before = contact_accounted_len(&contact.held, contact.alias.as_ref());
+        let after = contact_accounted_len(&next, contact.alias.as_ref());
+        let fits = next
+            .log()
+            .is_none_or(|log| log.count() <= MAX_STORED_EVENTS_PER_CONTACT);
+        if fits && self.quota.change(before, after, By::Peer) {
+            contact.held = next;
+            return (result, Kept::Yes);
+        }
+        let held = contact.held.log().map_or(0, KeyLog::count);
+        match next.log().filter(|log| log.count() > held) {
+            Some(longer) => {
+                // The mark takes the room every contact counts for it.
+                let marked = contact.held.mark_not_kept(longer).is_ok();
+                (result, if marked { Kept::Marked } else { Kept::Refused })
+            }
+            None => (result, Kept::Refused),
+        }
+    }
+
+    /// What follows a change of an entry in the same step: the generation
+    /// if the record changed, and the withdrawal of every session that no
+    /// longer stands.
+    fn changed(&self, entry: &mut Entry, before: &Record) {
+        if entry.record != *before {
+            self.durability.bump();
+        }
+        entry.reconcile();
+    }
+
+    /// What is held of `identity` now, for the pages of its log that an
+    /// inbound connection is about to bring.
+    pub(crate) fn record_view(&self, identity: &Identity) -> RecordView {
+        self.with_entry(identity, false, |entry| match entry {
+            Some(Entry {
+                record: Record::Contact(contact),
+                ..
+            }) => PeerRecord::Accepted(&mut contact.held).view(),
+            _ => PeerRecord::None.view(),
+        })
+    }
+
+    /// Records what the pages of an initiator proved about `identity`, at
+    /// once: whatever becomes of the connection, a second history marks the
+    /// record in conflict and an abandonment ends it (section 4.7). Nothing
+    /// is kept of an identity that is not held. Returns the generation it
+    /// depends on.
+    pub(crate) fn record_finding(&self, identity: &Identity, finding: &Finding) -> u64 {
+        self.with_entry(identity, false, |entry| {
+            let Some(entry) = entry else {
+                return self.depends();
+            };
+            let before = entry.record.clone();
+            if let Record::Contact(contact) = &mut entry.record {
+                match finding {
+                    Finding::Conflict(evidence) => {
+                        // Inside the room the contact counts.
+                        let _ = contact.held.mark_conflict(evidence);
+                    }
+                    Finding::Abandoned(log) => {
+                        let _ = self.peer_change(contact, |held| held.take_log(log));
+                    }
+                }
+            }
+            self.changed(entry, &before);
+            self.depends()
+        })
+    }
+
     /// Admits the initiator of an inbound session: the record of its
-    /// identity as it is now, the card it presented, one step. A session
-    /// admitted as a contact's is tracked with its withdrawal. Returns the
-    /// admission and the generation it depends on.
+    /// identity as it is now, its log and the credential it authenticated
+    /// with, one step. A session admitted as a contact's is tracked with
+    /// its withdrawal. Returns the admission and the generation it depends
+    /// on. A log or a credential that the vault has no room for opens no
+    /// session.
     pub(crate) fn admit_inbound(
         &self,
         peer: InboundPeer,
         withdrawal: &Withdrawal,
-    ) -> Result<(Admitted, u64), SessionError> {
+        now: Instant,
+    ) -> Result<(InboundAdmission, u64), SessionError> {
         self.check_failed().map_err(|_| SessionError::Internal)?;
         withdrawal.bind(&self.owner);
-        let identity = *peer.card().identity();
-        let card = peer.card().clone();
-        let admitted = self.with_entry(&identity, false, |entry| match entry {
-            None => peer.admit(PeerRecord::None),
-            Some(entry) => {
-                let before = entry.record.clone();
-                let admitted = peer.admit(entry.record.peer_record());
-                let admitted = self.kept_on_error(entry, &before, admitted)?;
-                self.after_admission(entry, &before, &card, admitted.1.standing, withdrawal);
-                Ok(admitted)
+        let identity = *peer.credential().identity();
+        let credential = peer.credential().clone();
+        let admitted = self.with_entry(&identity, false, |entry| {
+            let Some(entry) = entry else {
+                return peer.admit(PeerRecord::None, now);
+            };
+            let before = entry.record.clone();
+            let admitted = match &mut entry.record {
+                Record::None => peer.admit(PeerRecord::None, now),
+                Record::Declined => peer.admit(PeerRecord::Declined, now),
+                Record::Blocked => peer.admit(PeerRecord::Blocked, now),
+                Record::Contact(contact) => {
+                    let kind = contact.kind;
+                    let (admitted, kept) =
+                        self.peer_change(contact, |held| peer.admit(record_of(kind, held), now));
+                    match kept {
+                        Kept::Yes => admitted,
+                        // The session is dropped unused: nothing was sent.
+                        // A change that did not fit at all opens no session
+                        // either, as when its log was not kept.
+                        Kept::Marked | Kept::Refused => {
+                            admitted.map(|_| InboundAdmission::Ended(Ended::NotKept))
+                        }
+                    }
+                }
+            };
+            if let Ok(InboundAdmission::Admitted { admission, .. }) = &admitted {
+                if admission.standing.is_contact() && entry.record.stands(&credential) {
+                    entry.sessions.push(Tracked {
+                        withdrawal: withdrawal.clone(),
+                        credential: credential.clone(),
+                    });
+                }
             }
+            self.changed(entry, &before);
+            admitted
         })?;
         Ok((admitted, self.depends()))
     }
@@ -694,89 +897,195 @@ impl ContactStore {
     /// Admits the responder of an outbound session the same way. Message
     /// 3 is in the result only if the responder may learn the local
     /// identity.
-    pub(crate) fn admit_outbound(
+    pub(crate) fn admit_outbound<'k>(
         &self,
-        peer: OutboundPeer,
+        peer: OutboundPeer<'k>,
         withdrawal: &Withdrawal,
-    ) -> Result<(OutboundAdmission, u64), SessionError> {
+    ) -> Result<(OutboundAdmission<'k>, u64), SessionError> {
         self.check_failed().map_err(|_| SessionError::Internal)?;
         withdrawal.bind(&self.owner);
-        let identity = *peer.card().identity();
-        let card = peer.card().clone();
-        let admitted = self.with_entry(&identity, false, |entry| match entry {
-            None => peer.admit(PeerRecord::None),
-            Some(entry) => {
-                let before = entry.record.clone();
-                let admitted = peer.admit(entry.record.peer_record());
-                let admitted = self.kept_on_error(entry, &before, admitted)?;
-                let standing = match &admitted {
-                    OutboundAdmission::Granted { admission, .. }
-                    | OutboundAdmission::Refused(admission) => admission.standing,
-                };
-                self.after_admission(entry, &before, &card, standing, withdrawal);
-                Ok(admitted)
+        let credential = peer.credential().clone();
+        let identity = *credential.identity();
+        let admitted = self.with_entry(&identity, false, |entry| {
+            let Some(entry) = entry else {
+                return peer.admit(PeerRecord::None);
+            };
+            let before = entry.record.clone();
+            let admitted = match &mut entry.record {
+                Record::None => peer.admit(PeerRecord::None),
+                Record::Declined => peer.admit(PeerRecord::Declined),
+                Record::Blocked => peer.admit(PeerRecord::Blocked),
+                Record::Contact(contact) => {
+                    let kind = contact.kind;
+                    let (admitted, kept) =
+                        self.peer_change(contact, |held| peer.admit(record_of(kind, held)));
+                    match kept {
+                        Kept::Yes => admitted,
+                        Kept::Marked | Kept::Refused => {
+                            admitted.map(|_| OutboundAdmission::Ended(Ended::NotKept))
+                        }
+                    }
+                }
+            };
+            if let Ok(OutboundAdmission::Granted { admission, .. }) = &admitted {
+                if admission.standing.is_contact() && entry.record.stands(&credential) {
+                    entry.sessions.push(Tracked {
+                        withdrawal: withdrawal.clone(),
+                        credential: credential.clone(),
+                    });
+                }
             }
+            self.changed(entry, &before);
+            admitted
         })?;
         Ok((admitted, self.depends()))
     }
 
-    /// An admission that failed after it changed the record (no path does
-    /// today: what fails after the credentials changed is internal) keeps
-    /// the change as any other: stamped, so that the write under way or the
-    /// next one holds it (nothing waits for it here), and with the sessions
-    /// that no longer stand withdrawn.
-    fn kept_on_error<T>(
-        &self,
-        entry: &mut Entry,
-        before: &Record,
-        admitted: Result<T, SessionError>,
-    ) -> Result<T, SessionError> {
-        if admitted.is_err() && entry.record != *before {
-            self.durability.bump();
-            entry.reconcile();
-        }
-        admitted
+    /// What to do to reach `identity`: `None` unless it is a requested or
+    /// accepted contact.
+    pub(crate) fn plan(&self, identity: &Identity) -> Option<Plan> {
+        self.with_entry(identity, false, |entry| {
+            let entry = entry?;
+            let refetch = entry.refetch;
+            match &entry.record {
+                Record::Contact(contact) => {
+                    Some(dialplan::plan(&contact.held, &contact.dial, refetch))
+                }
+                Record::None | Record::Declined | Record::Blocked => None,
+            }
+        })
     }
 
-    /// What follows an admission in the same step: the generation if the
-    /// record changed, the session tracked if it is a contact's, and the
-    /// withdrawal of every session that no longer stands.
-    fn after_admission(
-        &self,
-        entry: &mut Entry,
-        before: &Record,
-        card: &ContactCard,
-        standing: monolith_protocol::session::Standing,
-        withdrawal: &Withdrawal,
-    ) {
-        if entry.record != *before {
-            self.durability.bump();
-        }
-        if standing.is_contact_record() && entry.record.stands(card) {
-            entry.sessions.push(Tracked {
-                withdrawal: withdrawal.clone(),
-                card: card.clone(),
+    /// The handshake with `credential` did not prove its keys (section 4.4,
+    /// initiator check 2): if it is still the active credential of the
+    /// contact, it is fetched again before it is dialed.
+    pub(crate) fn mark_refetch(&self, credential: &VerifiedCredential) {
+        self.with_entry(credential.identity(), false, |entry| {
+            if let Some(entry) = entry {
+                if let Record::Contact(contact) = &entry.record {
+                    let active = contact.held.credentials().active().credential();
+                    if active.is_some_and(|active| active == credential) {
+                        entry.refetch = true;
+                    }
+                }
+            }
+        });
+    }
+
+    /// Returns true if `credential` states the active transport keys of its
+    /// contact.
+    pub(crate) fn is_active(&self, credential: &VerifiedCredential) -> bool {
+        self.with_entry(credential.identity(), false, |entry| match entry {
+            Some(Entry {
+                record: Record::Contact(contact),
+                ..
+            }) => contact
+                .held
+                .credentials()
+                .active()
+                .credential()
+                .is_some_and(|active| {
+                    active.transport_commitment() == credential.transport_commitment()
+                }),
+            _ => false,
+        })
+    }
+
+    /// The log a fetch for `identity` starts from: the log held, if any.
+    pub(crate) fn held_log(&self, identity: &Identity) -> Option<KeyLog> {
+        self.with_entry(identity, false, |entry| match entry {
+            Some(Entry {
+                record: Record::Contact(contact),
+                ..
+            }) => contact.held.log().cloned(),
+            _ => None,
+        })
+    }
+
+    /// A fetch with `card` ended with the whole log of the identity and its
+    /// credential (section 18.4): both are judged with the record as it is
+    /// now. A card the user imported and that waits for this fetch is
+    /// confirmed for dialing by it when its credential becomes the active
+    /// one.
+    pub(crate) fn fetched(&self, fetched: &Fetched) -> Result<(FetchResult, u64), StoreError> {
+        self.check_failed()?;
+        let card = fetched.card();
+        self.with_entry(card.identity(), false, |entry| {
+            let entry = entry.ok_or(StoreError::NotFound)?;
+            let before = entry.record.clone();
+            let Record::Contact(contact) = &mut entry.record else {
+                return Err(StoreError::NotFound);
+            };
+            let holding = holding_of(contact.kind);
+            let import = contact.held.imported_card() == Some(card)
+                || matches!(contact.held.credentials().active(),
+                    ActiveCredential::Card(held) if **held == *card);
+            let (result, kept) = self.peer_change(contact, |held| {
+                held.fetched(holding, card, fetched.log(), Some(fetched.credential()))
             });
-        }
-        entry.reconcile();
+            let result = match kept {
+                Kept::Yes => {
+                    let (log, change) = result?;
+                    if import
+                        && matches!(
+                            change,
+                            Some(CredentialChange::Advanced | CredentialChange::Unchanged)
+                        )
+                    {
+                        contact.dial = *fetched.credential().endpoint();
+                    }
+                    FetchResult::Fetched(log, change)
+                }
+                Kept::Marked => FetchResult::NotKept,
+                Kept::Refused => {
+                    result?;
+                    return Err(StoreError::Full);
+                }
+            };
+            entry.refetch = false;
+            self.changed(entry, &before);
+            Ok((result, self.depends()))
+        })
     }
 
-    /// Applies `decision`, made for `entry`, to it.
-    fn apply(&self, entry: &mut Entry, decision: &Decision) {
-        if let (Record::Contact(contact), Some(next)) =
-            (&mut entry.record, decision.next_credentials())
-        {
-            contact.credentials = next.clone();
-        }
+    /// A fetch for `identity` ended with a log and no credential: the
+    /// identity is abandoned (`abandoned`), or a connection carried what it
+    /// could and the next one goes on from `log` (section 17.4). What it
+    /// proved is kept; a first contact keeps nothing of an identity that
+    /// ended.
+    pub(crate) fn fetch_progress(&self, identity: &Identity, log: &KeyLog, abandoned: bool) -> u64 {
+        self.with_entry(identity, false, |entry| {
+            let Some(entry) = entry else {
+                return self.depends();
+            };
+            let before = entry.record.clone();
+            if let Record::Contact(contact) = &mut entry.record {
+                if !(abandoned && contact.held.log().is_none()) {
+                    let _ = self.peer_change(contact, |held| held.keep_progress(log));
+                }
+            }
+            self.changed(entry, &before);
+            self.depends()
+        })
+    }
+
+    /// A fetch for `identity` showed that it signed two histories.
+    pub(crate) fn fetch_conflict(
+        &self,
+        identity: &Identity,
+        evidence: &monolith_identity::v1::SecondHistory,
+    ) -> u64 {
+        self.record_finding(identity, &Finding::Conflict(evidence.clone()))
     }
 
     /// The user imported `card`. For an identity without a record, or a
-    /// declined one, it makes a requested contact with the card, which is
-    /// also its card for dialing. For a contact the card is judged by
-    /// `contact::decide`: for a requested contact it is the user's choice
-    /// of the card to use, for an accepted one never a key change. A card
-    /// that changes the active card is confirmed for dialing by the import.
-    pub(crate) fn import(&self, card: &ContactCard) -> Result<(ImportOutcome, u64), StoreError> {
+    /// declined one, it makes a requested contact held by the card, whose
+    /// endpoint it confirms for dialing. For a contact the card is judged
+    /// by `HeldIdentity::import`: for a requested contact it is the user's
+    /// choice of the card to use, for an accepted one never a change of
+    /// keys; a card that may be newer is kept until its credential is
+    /// fetched.
+    pub(crate) fn import(&self, card: &Card) -> Result<(ImportOutcome, u64), StoreError> {
         self.check_failed()?;
         if card.identity() == &self.local {
             return Err(StoreError::OwnIdentity);
@@ -785,96 +1094,108 @@ impl ContactStore {
         let id = new_contact_id()?;
         self.with_entry(card.identity(), true, |entry| {
             let entry = entry.ok_or(StoreError::NotFound)?;
-            let kind = entry.record.kind();
-            let decision =
-                match contact::decide(kind, entry.record.credentials(), card, Context::Import)? {
-                    Ok(decision) => decision,
-                    Err(Refusal::Blocked) => return Err(StoreError::Blocked),
-                };
-            let outcome = if decision.before == decision.after {
-                self.apply(entry, &decision);
-                if decision.updates_active_card() {
-                    if let Record::Contact(contact) = &mut entry.record {
-                        contact.dial = contact.credentials.active().clone();
+            let before = entry.record.clone();
+            let outcome = match &mut entry.record {
+                Record::Blocked => return Err(StoreError::Blocked),
+                Record::Contact(contact) => {
+                    let replaced = matches!(
+                        contact.held.credentials().active(),
+                        ActiveCredential::Card(_)
+                    );
+                    let mut next = contact.held.clone();
+                    let imported = next.import(card, holding_of(contact.kind))?;
+                    let after = contact_accounted_len(&next, contact.alias.as_ref());
+                    let counted = contact_accounted_len(&contact.held, contact.alias.as_ref());
+                    if !self.quota.change(counted, after, By::Peer) {
+                        return Err(StoreError::Full);
+                    }
+                    contact.held = next;
+                    match imported {
+                        CardImport::Judged(change) => ImportOutcome::Judged(change),
+                        CardImport::ToFetch => {
+                            // A card that took the place of one whose
+                            // credential never arrived is the one dialed.
+                            if replaced {
+                                contact.dial = *card.endpoint();
+                            }
+                            ImportOutcome::ToFetch
+                        }
                     }
                 }
-                ImportOutcome::Evaluated {
-                    relation: decision.relation(),
-                    change: decision.change().unwrap_or(CredentialChange::Unchanged),
+                Record::None | Record::Declined => {
+                    let declined = entry.record == Record::Declined;
+                    let mut counts = lock(&self.counts);
+                    if counts.contacts >= MAX_CONTACTS {
+                        return Err(StoreError::Full);
+                    }
+                    let next = Record::Contact(Box::new(ContactRecord {
+                        instance: self.next_instance(),
+                        id,
+                        kind: RecordKind::Requested,
+                        held: HeldIdentity::of_card(card),
+                        dial: *card.endpoint(),
+                        verified: false,
+                        alias: None,
+                        announced: None,
+                        promoted: None,
+                    }));
+                    if !self.replace_record(&mut entry.record, next, By::Peer) {
+                        return Err(StoreError::Full);
+                    }
+                    counts.contacts = counts.contacts.saturating_add(1);
+                    if declined {
+                        counts.declined.retain(|held| held != card.identity());
+                    }
+                    ImportOutcome::Created
                 }
-            } else {
-                let credentials = decision
-                    .next_credentials()
-                    .cloned()
-                    .ok_or(StoreError::Protocol(ProtocolError::InvalidValue))?;
-                let mut counts = lock(&self.counts);
-                if counts.contacts >= MAX_CONTACTS {
-                    return Err(StoreError::Full);
-                }
-                counts.contacts = counts.contacts.saturating_add(1);
-                if kind == RecordKind::Declined {
-                    counts.declined.retain(|held| held != card.identity());
-                }
-                drop(counts);
-                entry.record = Record::Contact(Box::new(ContactRecord {
-                    instance: self.next_instance(),
-                    id,
-                    kind: decision.after,
-                    credentials,
-                    dial: card.clone(),
-                    verified: false,
-                    alias: None,
-                    announced: None,
-                    promoted: None,
-                }));
-                ImportOutcome::Created
             };
-            if decision.changes_state() {
-                self.durability.bump();
-            }
-            entry.reconcile();
+            entry.refetch = false;
+            self.changed(entry, &before);
             Ok((outcome, self.depends()))
         })
     }
 
-    /// The user confirmed `card`, shown as the pending successor of the
-    /// contact: it takes over, the previous key is retired, its sessions
-    /// are withdrawn, and the card is confirmed for dialing.
-    pub(crate) fn confirm_pending(&self, card: &ContactCard) -> Result<u64, StoreError> {
+    /// The user confirmed `credential`, shown as the pending successor of
+    /// the contact: it takes over, the previous keys are retired, their
+    /// sessions are withdrawn, and its endpoint is confirmed for dialing.
+    pub(crate) fn confirm_pending(
+        &self,
+        credential: &VerifiedCredential,
+    ) -> Result<u64, StoreError> {
         self.check_failed()?;
-        self.with_entry(card.identity(), false, |entry| {
+        self.with_entry(credential.identity(), false, |entry| {
             let entry = entry.ok_or(StoreError::NotFound)?;
-            // Only a contact has a pending successor to confirm.
-            if !entry.record.kind().is_contact() {
+            let before = entry.record.clone();
+            let Record::Contact(contact) = &mut entry.record else {
                 return Err(StoreError::NotFound);
+            };
+            if contact.held.credentials().pending_successor() != Some(credential) {
+                return Err(StoreError::NotThatCredential);
             }
-            let decision = contact::decide(
-                entry.record.kind(),
-                entry.record.credentials(),
-                card,
-                Context::Confirmation,
-            )
-            .map_err(|error| match error {
-                ProtocolError::InvalidValue => StoreError::NotThatCard,
-                other => StoreError::Protocol(other),
-            })?
-            .map_err(|_| StoreError::Blocked)?;
-            self.apply(entry, &decision);
-            if let Record::Contact(contact) = &mut entry.record {
-                contact.dial = card.clone();
+            let mut next = contact.held.clone();
+            next.confirm(credential)?;
+            let counted = contact_accounted_len(&contact.held, contact.alias.as_ref());
+            let after = contact_accounted_len(&next, contact.alias.as_ref());
+            if !self.quota.change(counted, after, By::User) {
+                return Err(StoreError::Full);
             }
-            self.durability.bump();
-            entry.reconcile();
+            contact.held = next;
+            contact.dial = *credential.endpoint();
+            self.changed(entry, &before);
             Ok(self.depends())
         })
     }
 
-    /// The user confirmed `card` for dialing. It has to be the active card
-    /// of the contact: confirming where to connect never changes which key
-    /// stands for it.
-    pub(crate) fn confirm_dial(&self, card: &ContactCard) -> Result<u64, StoreError> {
+    /// The user confirmed `endpoint` for dialing `identity`. It has to be
+    /// the endpoint of the active credential of the contact: confirming
+    /// where to connect never changes which keys stand for it.
+    pub(crate) fn confirm_dial(
+        &self,
+        identity: &Identity,
+        endpoint: &OnionServiceKey,
+    ) -> Result<u64, StoreError> {
         self.check_failed()?;
-        self.with_entry(card.identity(), false, |entry| {
+        self.with_entry(identity, false, |entry| {
             let Some(Entry {
                 record: Record::Contact(contact),
                 ..
@@ -882,11 +1203,11 @@ impl ContactStore {
             else {
                 return Err(StoreError::NotFound);
             };
-            if contact.credentials.relation(card)? != CardRelation::Same {
-                return Err(StoreError::NotThatCard);
+            if contact.held.credentials().active().endpoint() != endpoint {
+                return Err(StoreError::NotThatCredential);
             }
-            if contact.dial != *card {
-                contact.dial = card.clone();
+            if contact.dial != *endpoint {
+                contact.dial = *endpoint;
                 self.durability.bump();
             }
             Ok(self.depends())
@@ -895,7 +1216,7 @@ impl ContactStore {
 
     /// Blocks `identity`: whatever it was, it is blocked now, and every
     /// session admitted as its contact's is withdrawn in the same step.
-    pub(crate) fn block(&self, identity: &IdentityPublicKey) -> Result<u64, StoreError> {
+    pub(crate) fn block(&self, identity: &Identity) -> Result<u64, StoreError> {
         self.check_failed()?;
         if identity == &self.local {
             return Err(StoreError::OwnIdentity);
@@ -905,65 +1226,70 @@ impl ContactStore {
             if entry.record == Record::Blocked {
                 return Ok(self.depends());
             }
+            let before = entry.record.clone();
             let mut counts = lock(&self.counts);
             if counts.blocked >= MAX_BLOCKED_IDENTITIES {
                 return Err(StoreError::Full);
             }
+            if !self.replace_record(&mut entry.record, Record::Blocked, By::User) {
+                return Err(StoreError::Full);
+            }
             counts.blocked = counts.blocked.saturating_add(1);
-            match entry.record {
+            match before {
                 Record::Contact(_) => counts.contacts = counts.contacts.saturating_sub(1),
                 Record::Declined => counts.declined.retain(|held| held != identity),
                 Record::None | Record::Blocked => {}
             }
             drop(counts);
-            entry.record = Record::Blocked;
-            self.durability.bump();
-            entry.reconcile();
+            entry.refetch = false;
+            self.changed(entry, &before);
             Ok(self.depends())
         })
     }
 
     /// Unblocks `identity`: it has no record afterwards.
-    pub(crate) fn unblock(&self, identity: &IdentityPublicKey) -> Result<u64, StoreError> {
+    pub(crate) fn unblock(&self, identity: &Identity) -> Result<u64, StoreError> {
         self.check_failed()?;
         self.with_entry(identity, false, |entry| {
             let entry = entry.ok_or(StoreError::NotFound)?;
             if entry.record != Record::Blocked {
                 return Err(StoreError::NotFound);
             }
+            let before = entry.record.clone();
             let mut counts = lock(&self.counts);
+            self.replace_record(&mut entry.record, Record::None, By::User);
             counts.blocked = counts.blocked.saturating_sub(1);
             drop(counts);
-            entry.record = Record::None;
-            self.durability.bump();
-            entry.reconcile();
+            self.changed(entry, &before);
             Ok(self.depends())
         })
     }
 
     /// Deletes the contact `identity`: it has no record afterwards, and
     /// every session admitted as its contact's is withdrawn in the same
-    /// step. A later card of the identity is a new contact.
-    pub(crate) fn delete(&self, identity: &IdentityPublicKey) -> Result<u64, StoreError> {
+    /// step. A later card of the identity is a new contact. This is how the
+    /// user ends a record in conflict or of an abandoned identity.
+    pub(crate) fn delete(&self, identity: &Identity) -> Result<u64, StoreError> {
         self.check_failed()?;
         self.with_entry(identity, false, |entry| {
             let entry = entry.ok_or(StoreError::NotFound)?;
             if !matches!(entry.record, Record::Contact(_)) {
                 return Err(StoreError::NotFound);
             }
+            let before = entry.record.clone();
             let mut counts = lock(&self.counts);
+            self.replace_record(&mut entry.record, Record::None, By::User);
             counts.contacts = counts.contacts.saturating_sub(1);
             drop(counts);
-            entry.record = Record::None;
-            self.durability.bump();
-            entry.reconcile();
+            entry.refetch = false;
+            self.changed(entry, &before);
             Ok(self.depends())
         })
     }
 
     /// Declines `identity`, which has no record. When the list is full the
     /// oldest entry is dropped.
-    pub(crate) fn decline(&self, identity: &IdentityPublicKey) -> Result<u64, StoreError> {
+    pub(crate) fn decline(&self, identity: &Identity) -> Result<u64, StoreError> {
         self.check_failed()?;
         // Two slots change, the new entry and the oldest one it pushes out,
         // in one step under the lock of the map, which a snapshot holds
@@ -973,10 +1299,7 @@ impl ContactStore {
         let slot = match slots.get(identity) {
             Some(slot) => slot.clone(),
             None => {
-                let slot = Arc::new(Slot(Mutex::new(Entry {
-                    record: Record::None,
-                    sessions: Vec::new(),
-                })));
+                let slot = Arc::new(Slot(Mutex::new(Entry::empty())));
                 slots.insert(*identity, slot.clone());
                 slot
             }
@@ -987,8 +1310,20 @@ impl ContactStore {
                 return Err(StoreError::NotFound);
             }
             let mut counts = lock(&self.counts);
+            let full = counts.declined.len() >= MAX_DECLINED_IDENTITIES;
+            // A full list makes room for the new entry itself.
+            let by = if full { 0 } else { LISTED_ACCOUNTED_LEN };
+            if !self.quota.change(0, by, By::User) {
+                drop(counts);
+                let empty = entry.is_empty();
+                drop(entry);
+                if empty {
+                    slots.remove(identity);
+                }
+                return Err(StoreError::Full);
+            }
             counts.declined.push_back(*identity);
-            let dropped = if counts.declined.len() > MAX_DECLINED_IDENTITIES {
+            let dropped = if full {
                 counts.declined.pop_front()
             } else {
                 None
@@ -1016,41 +1351,55 @@ impl ContactStore {
         Ok(self.depends())
     }
 
-    /// The user accepted the request of the identity of `card`: it becomes
-    /// an accepted contact with that card. Fails for a blocked identity
-    /// and leaves an existing contact as it is.
-    pub(crate) fn accept_request(&self, card: &ContactCard) -> Result<u64, StoreError> {
+    /// The user accepted the request of the identity of `credential`, with
+    /// the log its session brought: it becomes an accepted contact held by
+    /// both, at the endpoint of the credential. Fails for a blocked
+    /// identity, and with [`StoreError::Full`] for a log the vault has no
+    /// room for, and leaves an existing contact as it is.
+    pub(crate) fn accept_request(
+        &self,
+        credential: &VerifiedCredential,
+        log: &KeyLog,
+    ) -> Result<u64, StoreError> {
         self.check_failed()?;
-        if card.identity() == &self.local {
+        if credential.identity() == &self.local {
             return Err(StoreError::OwnIdentity);
         }
+        let held = HeldIdentity::of_request(log.clone(), credential.clone())?;
+        if log.count() > MAX_STORED_EVENTS_PER_CONTACT {
+            return Err(StoreError::Full);
+        }
         let id = new_contact_id()?;
-        self.with_entry(card.identity(), true, |entry| {
+        self.with_entry(credential.identity(), true, |entry| {
             let entry = entry.ok_or(StoreError::NotFound)?;
             match entry.record {
                 Record::Blocked => return Err(StoreError::Blocked),
                 Record::Contact(_) => return Ok(self.depends()),
                 Record::None | Record::Declined => {}
             }
+            let before = entry.record.clone();
             let mut counts = lock(&self.counts);
             if counts.contacts >= MAX_CONTACTS {
                 return Err(StoreError::Full);
             }
-            counts.contacts = counts.contacts.saturating_add(1);
-            counts.declined.retain(|held| held != card.identity());
-            drop(counts);
-            entry.record = Record::Contact(Box::new(ContactRecord {
+            let next = Record::Contact(Box::new(ContactRecord {
                 instance: self.next_instance(),
                 id,
                 kind: RecordKind::Accepted,
-                credentials: Credentials::new(card.clone()),
-                dial: card.clone(),
+                held,
+                dial: *credential.endpoint(),
                 verified: false,
                 alias: None,
                 announced: None,
                 promoted: None,
             }));
-            self.durability.bump();
+            if !self.replace_record(&mut entry.record, next, By::Peer) {
+                return Err(StoreError::Full);
+            }
+            counts.contacts = counts.contacts.saturating_add(1);
+            counts.declined.retain(|held| held != credential.identity());
+            drop(counts);
+            self.changed(entry, &before);
             Ok(self.depends())
         })
     }
@@ -1061,7 +1410,7 @@ impl ContactStore {
     /// again since.
     pub(crate) fn mark_accepted(
         &self,
-        session: &ContactCard,
+        session: &VerifiedCredential,
         withdrawal: &Withdrawal,
     ) -> Result<u64, StoreError> {
         self.check_failed()?;
@@ -1080,46 +1429,90 @@ impl ContactStore {
         })
     }
 
-    /// An EndpointUpdate with `card` arrived on a session whose peer is
-    /// `session`. Applied only while the session stands for the record it
-    /// was admitted for; `contact::decide` judges the card, and only a
-    /// session of the active
-    /// key carries continuity.
+    /// An EndpointUpdate arrived on the session whose peer authenticated
+    /// with `session` (section 8.8), or a LogPage that answers a LogRequest
+    /// (`update` is `None`). Applied only while the session stands for the
+    /// record it was admitted for. The page is offered to the log held
+    /// first: a longer log is taken, a second history marks the record in
+    /// conflict, a page that starts after the log held asks for the events
+    /// in between. Then the credential of an update is verified under the
+    /// log held and judged; only a session of the active keys carries
+    /// continuity. Every session that no longer stands, this one included
+    /// after a rotation, is withdrawn in the same step.
     pub(crate) fn announce(
         &self,
-        session: &ContactCard,
-        card: &ContactCard,
+        session: &VerifiedCredential,
+        page: &LogPage,
+        update: Option<&EndpointUpdate>,
         withdrawal: &Withdrawal,
-    ) -> Result<(CredentialChange, u64), StoreError> {
+    ) -> Result<(Announced, u64), StoreError> {
         self.check_failed()?;
         self.with_entry(session.identity(), false, |entry| {
             let entry = entry.ok_or(StoreError::Withdrawn)?;
             if !entry.stands_for(session, withdrawal) {
                 return Err(StoreError::Withdrawn);
             }
-            let decision = contact::decide(
-                entry.record.kind(),
-                entry.record.credentials(),
-                card,
-                Context::Announcement(session),
-            )?
-            .map_err(|_| StoreError::Blocked)?;
-            self.apply(entry, &decision);
-            if decision.changes_state() {
-                self.durability.bump();
+            let before = entry.record.clone();
+            let Record::Contact(contact) = &mut entry.record else {
+                return Err(StoreError::Withdrawn);
+            };
+            let mut announced = Announced {
+                log: None,
+                credential: None,
+                ask: None,
+                not_kept: false,
+            };
+            let held = contact.held.log().ok_or(StoreError::Withdrawn)?.clone();
+            match held.offer(page.events()) {
+                Ok(Offer::Held) => {}
+                Ok(Offer::Ask(from)) => announced.ask = Some(from),
+                Ok(Offer::Longer(longer)) => {
+                    let (taken, kept) = self.peer_change(contact, |next| next.take_log(&longer));
+                    match kept {
+                        Kept::Yes => announced.log = Some(taken?),
+                        Kept::Marked => announced.not_kept = true,
+                        Kept::Refused => {
+                            taken?;
+                            self.changed(entry, &before);
+                            return Err(StoreError::Full);
+                        }
+                    }
+                }
+                Ok(Offer::SecondHistory(evidence)) => {
+                    announced.log = Some(contact.held.mark_conflict(&evidence)?);
+                }
+                Err(_) => return Err(StoreError::Protocol(ProtocolError::InvalidValue)),
             }
-            entry.reconcile();
-            Ok((
-                decision.change().unwrap_or(CredentialChange::NoContinuity),
-                self.depends(),
-            ))
+            if let (Some(update), None, false) = (update, announced.ask, announced.not_kept) {
+                if contact.held.ended().is_none() {
+                    let log = contact.held.log().ok_or(StoreError::Withdrawn)?;
+                    let credential = update.credential();
+                    let state = log
+                        .position(credential.key_state())
+                        .and_then(|sequence| log.state_at(sequence))
+                        .ok_or(StoreError::Record(V1Error::UnknownKeyState))?;
+                    let verified = credential.verify_under(&state)?;
+                    let (change, kept) =
+                        self.peer_change(contact, |next| next.announced(session, &verified));
+                    match kept {
+                        Kept::Yes => announced.credential = Some(change?),
+                        Kept::Marked | Kept::Refused => {
+                            change?;
+                            self.changed(entry, &before);
+                            return Err(StoreError::Full);
+                        }
+                    }
+                }
+            }
+            self.changed(entry, &before);
+            Ok((announced, self.depends()))
         })
     }
 
     /// Marks the verification of a contact.
     pub(crate) fn set_verified(
         &self,
-        identity: &IdentityPublicKey,
+        identity: &Identity,
         verified: bool,
     ) -> Result<u64, StoreError> {
         self.check_failed()?;
@@ -1145,7 +1538,7 @@ impl ContactStore {
     /// [`StoreError::NotFound`] and keeps its own name.
     pub(crate) fn set_alias(
         &self,
-        identity: &IdentityPublicKey,
+        identity: &Identity,
         record: ContactId,
         alias: Option<DisplayName>,
     ) -> Result<u64, StoreError> {
@@ -1162,6 +1555,11 @@ impl ContactStore {
                 return Err(StoreError::NotFound);
             }
             if contact.alias != alias {
+                let counted = contact_accounted_len(&contact.held, contact.alias.as_ref());
+                let after = contact_accounted_len(&contact.held, alias.as_ref());
+                if !self.quota.change(counted, after, By::User) {
+                    return Err(StoreError::Full);
+                }
                 contact.alias = alias;
                 self.durability.bump();
             }
@@ -1173,7 +1571,7 @@ impl ContactStore {
     /// `identity`, looked up as [`Self::set_alias`] does.
     pub(crate) fn set_record_verified(
         &self,
-        identity: &IdentityPublicKey,
+        identity: &Identity,
         record: ContactId,
         verified: bool,
     ) -> Result<u64, StoreError> {
@@ -1197,15 +1595,15 @@ impl ContactStore {
         })
     }
 
-    /// Records the progress of the local rotation `rotation` at a contact:
-    /// its successor was sent to it, or it confirmed the new key. The
-    /// caller holds the keys of the identity, so that `rotation` is the
-    /// one in progress while the mark is made.
+    /// Records the progress of the local change `change` at a contact: its
+    /// credential was sent to it, or it confirmed the new keys. The caller
+    /// holds the keys of the identity, so that `change` is the one in
+    /// progress while the mark is made.
     #[cfg(test)]
-    pub(crate) fn mark_rotation(
+    pub(crate) fn mark_change(
         &self,
-        identity: &IdentityPublicKey,
-        rotation: RotationId,
+        identity: &Identity,
+        change: ChangeId,
         progress: Progress,
     ) -> Result<u64, StoreError> {
         self.check_failed()?;
@@ -1221,54 +1619,62 @@ impl ContactStore {
                 Progress::Announced => &mut contact.announced,
                 Progress::Promoted => &mut contact.promoted,
             };
-            if *mark != Some(rotation) {
-                *mark = Some(rotation);
+            if *mark != Some(change) {
+                *mark = Some(change);
                 self.durability.bump();
             }
             Ok(self.depends())
         })
     }
 
-    /// Returns true if `condition` holds for the marks of `rotation` at
-    /// every accepted contact, read in one cut through the store: the lock
-    /// of the map is held while every slot is read, so a contact accepted
-    /// meanwhile is either seen or accepted after the answer.
-    pub(crate) fn every_accepted(&self, rotation: RotationId, progress: Progress) -> bool {
+    /// Returns true if `progress` of `change` holds at every accepted
+    /// contact that can still take it, read in one cut through the store:
+    /// the lock of the map is held while every slot is read, so a contact
+    /// accepted meanwhile is either seen or accepted after the answer. A
+    /// record that opens no session (in conflict, abandoned, a log not
+    /// kept) never will, and is not waited for.
+    pub(crate) fn every_accepted(&self, change: ChangeId, progress: Progress) -> bool {
         let slots = lock(&self.slots);
         slots.values().all(|slot| match &lock(&slot.0).record {
-            Record::Contact(contact) if contact.kind == RecordKind::Accepted => {
+            Record::Contact(contact)
+                if contact.kind == RecordKind::Accepted && contact.held.ended().is_none() =>
+            {
                 let mark = match progress {
                     Progress::Announced => contact.announced,
                     Progress::Promoted => contact.promoted,
                 };
-                mark == Some(rotation)
+                mark == Some(change)
             }
             _ => true,
         })
     }
 
-    /// Returns true if the session whose peer is `card`, admitted with
-    /// `withdrawal`, still stands for the contact it was admitted for.
-    pub(crate) fn session_stands(&self, card: &ContactCard, withdrawal: &Withdrawal) -> bool {
-        self.with_entry(card.identity(), false, |entry| {
-            entry.is_some_and(|entry| entry.stands_for(card, withdrawal))
+    /// Returns true if the session whose peer authenticated with
+    /// `credential`, admitted with `withdrawal`, still stands for the
+    /// contact it was admitted for.
+    pub(crate) fn session_stands(
+        &self,
+        credential: &VerifiedCredential,
+        withdrawal: &Withdrawal,
+    ) -> bool {
+        self.with_entry(credential.identity(), false, |entry| {
+            entry.is_some_and(|entry| entry.stands_for(credential, withdrawal))
         })
     }
 
     /// The kind of record of `identity` now.
-    pub(crate) fn kind(&self, identity: &IdentityPublicKey) -> RecordKind {
+    pub(crate) fn kind(&self, identity: &Identity) -> RecordKind {
         self.with_entry(identity, false, |entry| {
             entry.map_or(RecordKind::None, |entry| entry.record.kind())
         })
     }
 
     /// A copy of what is held about `identity`, or `None` without a record,
-    /// with the progress of the local rotation `rotation`, the one in
-    /// progress.
+    /// with the progress of the local change `change`, the one in progress.
     pub(crate) fn view(
         &self,
-        identity: &IdentityPublicKey,
-        rotation: Option<RotationId>,
+        identity: &Identity,
+        change: Option<ChangeId>,
     ) -> Option<ContactView> {
         self.with_entry(identity, false, |entry| {
             let entry = entry?;
@@ -1277,17 +1683,17 @@ impl ContactStore {
             Some(match &entry.record {
                 Record::Contact(contact) => ContactView {
                     kind: contact.kind,
-                    credentials: Some(contact.credentials.clone()),
-                    dial: Some(contact.dial.clone()),
+                    held: Some(contact.held.clone()),
+                    dial: Some(contact.dial),
                     verified: contact.verified,
                     alias: contact.alias.clone(),
-                    successor_announced: rotation.is_some() && contact.announced == rotation,
-                    successor_promoted: rotation.is_some() && contact.promoted == rotation,
+                    successor_announced: change.is_some() && contact.announced == change,
+                    successor_promoted: change.is_some() && contact.promoted == change,
                     sessions,
                 },
                 other => ContactView {
                     kind: other.kind(),
-                    credentials: None,
+                    held: None,
                     dial: None,
                     verified: false,
                     alias: None,
@@ -1300,23 +1706,41 @@ impl ContactStore {
     }
 
     /// Every remote identity with a record.
-    pub(crate) fn identities(&self) -> Vec<IdentityPublicKey> {
-        let mut identities: Vec<IdentityPublicKey> = lock(&self.slots).keys().copied().collect();
-        identities.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+    pub(crate) fn identities(&self) -> Vec<Identity> {
+        let mut identities: Vec<Identity> = lock(&self.slots).keys().copied().collect();
+        identities.sort();
         identities
     }
 
-    /// Every blocked identity, in the order of their keys.
-    pub(crate) fn blocked(&self) -> Vec<IdentityPublicKey> {
+    /// Every blocked identity, in the order of their bytes.
+    pub(crate) fn blocked(&self) -> Vec<Identity> {
         let slots = lock(&self.slots);
-        let mut blocked: Vec<IdentityPublicKey> = slots
+        let mut blocked: Vec<Identity> = slots
             .iter()
             .filter(|(_, slot)| lock(&slot.0).record == Record::Blocked)
             .map(|(identity, _)| *identity)
             .collect();
         drop(slots);
-        blocked.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+        blocked.sort();
         blocked
+    }
+
+    /// Every requested or accepted contact whose record still opens
+    /// sessions: those the local identity's own events are carried to
+    /// (`docs/PROTOCOL.md` section 16.4).
+    pub(crate) fn reachable(&self) -> Vec<Identity> {
+        let slots = lock(&self.slots);
+        let mut reachable: Vec<Identity> = slots
+            .iter()
+            .filter(|(_, slot)| match &lock(&slot.0).record {
+                Record::Contact(contact) => contact.held.ended().is_none(),
+                Record::None | Record::Declined | Record::Blocked => false,
+            })
+            .map(|(identity, _)| *identity)
+            .collect();
+        drop(slots);
+        reachable.sort();
+        reachable
     }
 
     /// Withdraws every session of every contact: the installation failed
@@ -1332,16 +1756,12 @@ impl ContactStore {
     }
 
     /// The records to store: contacts, blocked, declined (oldest first),
-    /// with the progress of the local rotation `rotation`, the one stored
-    /// with them. Progress of another rotation is not stored.
+    /// with the progress of the local change `change`, the one stored with
+    /// them. Progress of another change is not stored.
     pub(crate) fn snapshot(
         &self,
-        rotation: Option<RotationId>,
-    ) -> (
-        Vec<StoredContact>,
-        Vec<IdentityPublicKey>,
-        Vec<IdentityPublicKey>,
-    ) {
+        change: Option<ChangeId>,
+    ) -> (Vec<StoredContact>, Vec<Identity>, Vec<Identity>) {
         // One cut through the store: the lock of the map is held while
         // every slot is read. An operation that holds a slot when the
         // snapshot begins ends before that slot is read, and one that comes
@@ -1357,14 +1777,14 @@ impl ContactStore {
             let entry = lock(&slot.0);
             match &entry.record {
                 Record::Contact(contact) => contacts.push(StoredContact {
-                    id: Some(contact.id),
+                    id: contact.id,
                     kind: contact.kind,
-                    credentials: contact.credentials.clone(),
-                    dial: contact.dial.clone(),
+                    held: contact.held.clone(),
+                    dial: contact.dial,
                     verified: contact.verified,
                     alias: contact.alias.clone(),
-                    successor_announced: rotation.is_some() && contact.announced == rotation,
-                    successor_promoted: rotation.is_some() && contact.promoted == rotation,
+                    announced: change.is_some() && contact.announced == change,
+                    promoted: change.is_some() && contact.promoted == change,
                 }),
                 Record::Blocked => blocked.push(identity),
                 Record::Declined => declined.push(identity),
@@ -1376,7 +1796,7 @@ impl ContactStore {
         }
         // Declined in the order of the list; what the list holds and what
         // the slots say agree, since both change in one step.
-        let order: HashMap<IdentityPublicKey, usize> = lock(&self.counts)
+        let order: HashMap<Identity, usize> = lock(&self.counts)
             .declined
             .iter()
             .enumerate()
@@ -1384,14 +1804,25 @@ impl ContactStore {
             .collect();
         drop(slots);
         declined.sort_by_key(|identity| order.get(identity).copied().unwrap_or(usize::MAX));
-        contacts.sort_by(|a, b| {
-            a.credentials
-                .identity()
-                .as_bytes()
-                .cmp(b.credentials.identity().as_bytes())
-        });
-        blocked.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+        contacts.sort_by(|a, b| a.held.identity().cmp(b.held.identity()));
+        blocked.sort();
         (contacts, blocked, declined)
+    }
+}
+
+/// The record as the session logic takes it.
+fn record_of(kind: RecordKind, held: &mut HeldIdentity) -> PeerRecord<'_> {
+    match kind {
+        RecordKind::Accepted => PeerRecord::Accepted(held),
+        _ => PeerRecord::Requested(held),
+    }
+}
+
+/// How an import or a fetch holds the identity of a contact of `kind`.
+const fn holding_of(kind: RecordKind) -> Holding {
+    match kind {
+        RecordKind::Accepted => Holding::Accepted,
+        _ => Holding::Requested,
     }
 }
 
@@ -1404,44 +1835,86 @@ mod tests {
         clippy::cast_possible_truncation
     )]
 
+    use std::sync::LazyLock;
     use std::sync::atomic::AtomicUsize;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
-    use monolith_identity::{EndpointEpoch, IdentitySecretKey, OnionServiceKey};
-    use monolith_protocol::card::EndpointSet;
-    use monolith_session::{LocalParty, TransportSecretKey};
+    use monolith_identity::EndpointEpoch;
+    use monolith_identity::v1::{
+        COMPOSITE_SECRET_KEY_LEN, CompositeSecretKey, KIT_SECRET_LEN, KeyEvent, RecoveryKit, SUITE,
+        label, labelled_hash,
+    };
+    use monolith_protocol::v1::{Card, Credential, ENDPOINT_ONION_V3};
+    use monolith_session::v1::{TRANSPORT_SECRET_KEYS_LEN, TransportSecretKeys};
 
     use super::*;
 
     /// A step placed at a point of the store (`ContactStore::hooks`).
-    type SlotHook = Box<dyn FnMut(&IdentityPublicKey) -> bool + Send>;
+    type SlotHook = Box<dyn FnMut(&Identity) -> bool + Send>;
 
-    fn seed(n: u32, salt: u8) -> [u8; 32] {
-        let mut seed = [salt; 32];
-        seed[..4].copy_from_slice(&n.to_be_bytes());
-        seed
+    fn store() -> Arc<ContactStore> {
+        Arc::new(ContactStore::new(
+            id(0),
+            Durability::new(),
+            Arc::new(Quota::new(0)),
+        ))
     }
 
-    fn id(n: u32) -> IdentityPublicKey {
-        IdentitySecretKey::from_seed(&seed(n, 1)).public_key()
+    /// The identity number `n`, of no log: a claim, as a card makes it.
+    fn id(n: u32) -> Identity {
+        let mut bytes = [1_u8; 32];
+        bytes[..4].copy_from_slice(&n.to_be_bytes());
+        Identity::from_bytes(bytes)
     }
 
-    fn card(n: u32) -> ContactCard {
-        let endpoint = OnionServiceKey::from_bytes(
-            IdentitySecretKey::from_seed(&seed(n, 2))
-                .public_key()
-                .as_bytes(),
-        )
-        .unwrap();
-        LocalParty::issue(
-            &IdentitySecretKey::from_seed(&seed(n, 1)),
-            TransportSecretKey::from_bytes(&seed(n, 3)).unwrap(),
-            EndpointEpoch::FIRST,
-            EndpointSet::single(endpoint),
-        )
-        .unwrap()
-        .card()
-        .clone()
+    fn endpoint() -> OnionServiceKey {
+        let key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]).verifying_key();
+        OnionServiceKey::from_bytes(key.as_bytes()).unwrap()
+    }
+
+    /// A card of the identity number `n`, with its check bytes
+    /// (`docs/PROTOCOL.md` section 11.2). A card is a claim, not signed:
+    /// the store holds it as a requested contact until its credential is
+    /// fetched.
+    fn card(n: u32) -> Card {
+        let mut bytes = vec![0x01, SUITE];
+        bytes.extend_from_slice(id(n).as_bytes());
+        bytes.extend_from_slice(&[2; 32]);
+        bytes.extend_from_slice(&[3; 32]);
+        bytes.extend_from_slice(&1_u64.to_be_bytes());
+        bytes.extend_from_slice(&ENDPOINT_ONION_V3);
+        bytes.extend_from_slice(endpoint().as_bytes());
+        bytes.push(0);
+        let check = labelled_hash(label::CARD_CHECK, &[&bytes]);
+        bytes.extend_from_slice(&check[..4]);
+        Card::decode(&bytes).unwrap()
+    }
+
+    /// The log and a credential of the identity of `seed`, made once.
+    fn signed(seed: u8) -> (KeyLog, VerifiedCredential) {
+        static MADE: LazyLock<Mutex<HashMap<u8, (KeyLog, VerifiedCredential)>>> =
+            LazyLock::new(Mutex::default);
+        lock(&MADE)
+            .entry(seed)
+            .or_insert_with(|| {
+                let authority =
+                    CompositeSecretKey::from_seed(&[seed; COMPOSITE_SECRET_KEY_LEN]).unwrap();
+                let kit = RecoveryKit::from_secret(&[seed; KIT_SECRET_LEN]).unwrap();
+                let log =
+                    KeyLog::of_inception(KeyEvent::inception(&authority, &kit).unwrap()).unwrap();
+                let keys =
+                    TransportSecretKeys::from_seed(&[seed; TRANSPORT_SECRET_KEYS_LEN]).unwrap();
+                let credential = Credential::issue(
+                    log.head(),
+                    &authority,
+                    EndpointEpoch::FIRST,
+                    keys.public_keys(),
+                    &endpoint(),
+                )
+                .unwrap();
+                (log, credential)
+            })
+            .clone()
     }
 
     #[test]
@@ -1454,7 +1927,7 @@ mod tests {
         // not, an operation does run there, a decline of the full list
         // that takes a new slot and pushes the oldest out, and the cut the
         // snapshot returns can show it.
-        let store = Arc::new(ContactStore::new(id(0), Durability::new()));
+        let store = store();
         for n in 0..MAX_DECLINED_IDENTITIES as u32 {
             store.decline(&id(10_000 + n)).unwrap();
         }
@@ -1463,7 +1936,7 @@ mod tests {
             let store = Arc::downgrade(&store);
             let free_at = free_at.clone();
             let mut reads = 0_usize;
-            move |_: &IdentityPublicKey| {
+            move |_: &Identity| {
                 reads += 1;
                 if let Some(store) = store.upgrade() {
                     let free = store.slots.try_lock().is_ok();
@@ -1491,7 +1964,7 @@ mod tests {
         // pushes the oldest declined identity out. Between the two, a
         // snapshot is taken if it can be: it must see the list full, not
         // one over the bound, which the vault refuses to read.
-        let store = Arc::new(ContactStore::new(id(0), Durability::new()));
+        let store = store();
         for n in 0..MAX_DECLINED_IDENTITIES as u32 {
             store.decline(&id(10_000 + n)).unwrap();
         }
@@ -1499,7 +1972,7 @@ mod tests {
         let step: SlotHook = Box::new({
             let store = Arc::downgrade(&store);
             let seen = seen.clone();
-            move |_: &IdentityPublicKey| {
+            move |_: &Identity| {
                 if let Some(store) = store.upgrade() {
                     let free = store.slots.try_lock().is_ok();
                     if free {
@@ -1522,48 +1995,51 @@ mod tests {
     }
 
     #[test]
-    fn the_progress_of_a_rotation_counts_only_for_that_rotation() {
-        let store = ContactStore::new(id(0), Durability::new());
-        store.accept_request(&card(1)).unwrap();
-        store.accept_request(&card(2)).unwrap();
-        let (first, second) = (RotationId::for_test(7, 0), RotationId::for_test(7, 1));
+    fn the_progress_of_a_change_counts_only_for_that_change() {
+        let store = store();
+        let (first_log, first) = signed(1);
+        let (second_log, second_contact) = signed(2);
+        store.accept_request(&first, &first_log).unwrap();
+        store.accept_request(&second_contact, &second_log).unwrap();
+        let (one, two) = (*first.identity(), *second_contact.identity());
+        let (first, second) = (ChangeId::for_test(7, 0), ChangeId::for_test(7, 1));
         for progress in [Progress::Announced, Progress::Promoted] {
-            store.mark_rotation(&id(1), first, progress).unwrap();
-            store.mark_rotation(&id(2), first, progress).unwrap();
+            store.mark_change(&one, first, progress).unwrap();
+            store.mark_change(&two, first, progress).unwrap();
             assert!(store.every_accepted(first, progress));
             assert!(!store.every_accepted(second, progress));
-            // One contact made the step again for the second rotation.
-            store.mark_rotation(&id(1), second, progress).unwrap();
+            // One contact made the step again for the second change.
+            store.mark_change(&one, second, progress).unwrap();
             assert!(!store.every_accepted(second, progress));
-            let marked = |rotation, contact: u32| {
-                let view = store.view(&id(contact), Some(rotation)).unwrap();
+            let marked = |change, contact: &Identity| {
+                let view = store.view(contact, Some(change)).unwrap();
                 match progress {
                     Progress::Announced => view.successor_announced,
                     Progress::Promoted => view.successor_promoted,
                 }
             };
-            assert!(marked(second, 1));
-            assert!(!marked(second, 2));
-            assert!(!marked(first, 1));
-            // Stored with the second rotation: only what was done for it.
+            assert!(marked(second, &one));
+            assert!(!marked(second, &two));
+            assert!(!marked(first, &one));
+            // Stored with the second change: only what was done for it.
             let (held, _, _) = store.snapshot(Some(second));
-            let stored = |contact: u32| {
+            let stored = |contact: &Identity| {
                 let record = held
                     .iter()
-                    .find(|record| record.credentials.identity() == &id(contact))
+                    .find(|record| record.held.identity() == contact)
                     .unwrap();
                 match progress {
-                    Progress::Announced => record.successor_announced,
-                    Progress::Promoted => record.successor_promoted,
+                    Progress::Announced => record.announced,
+                    Progress::Promoted => record.promoted,
                 }
             };
-            assert!(stored(1));
-            assert!(!stored(2));
-            // Without a rotation nothing is marked.
+            assert!(stored(&one));
+            assert!(!stored(&two));
+            // Without a change nothing is marked.
             let (held, _, _) = store.snapshot(None);
             assert!(
                 held.iter()
-                    .all(|record| !record.successor_announced && !record.successor_promoted)
+                    .all(|record| !record.announced && !record.promoted)
             );
         }
     }
@@ -1630,8 +2106,8 @@ mod tests {
         // while snapshots are taken on another. A snapshot sees every
         // operation whole, so it never holds more contacts or declined
         // identities than the bounds, which the vault refuses to read.
-        let store = Arc::new(ContactStore::new(id(0), Durability::new()));
-        let cards: Vec<ContactCard> = (1..=MAX_CONTACTS as u32 + 1).map(card).collect();
+        let store = store();
+        let cards: Vec<Card> = (1..=MAX_CONTACTS as u32 + 1).map(card).collect();
         for card in &cards[..MAX_CONTACTS] {
             store.import(card).unwrap();
         }
@@ -1665,7 +2141,7 @@ mod tests {
         );
 
         // A full declined list: each decline pushes the oldest out.
-        let store = Arc::new(ContactStore::new(id(0), Durability::new()));
+        let store = self::store();
         for n in 0..MAX_DECLINED_IDENTITIES as u32 {
             store.decline(&id(10_000 + n)).unwrap();
         }

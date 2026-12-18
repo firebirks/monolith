@@ -30,12 +30,12 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use monolith_protocol::body::Message;
 use monolith_protocol::limits::{
     FILE_PROGRESS_CHUNKS, FILE_PROGRESS_INTERVAL, FILE_WINDOW_CHUNKS, MAX_ENDED_TRANSFER_IDS,
     MAX_FILE_CHUNK_LEN, TRANSFER_ID_LEN,
 };
 use monolith_protocol::text::Filename;
+use monolith_protocol::v1::body::Message;
 use monolith_storage::transfers::Direction;
 use tokio::time::Instant;
 

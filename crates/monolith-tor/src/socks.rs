@@ -225,11 +225,11 @@ async fn read_two<S: AsyncRead + Unpin>(stream: &mut S) -> Result<[u8; 2], TorEr
 #[cfg(test)]
 mod tests {
     use super::*;
-    use monolith_identity::{IdentitySecretKey, OnionServiceKey};
+    use monolith_identity::OnionServiceKey;
     use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
 
     fn target() -> ServiceId {
-        let key = IdentitySecretKey::from_seed(&[9; 32]).public_key();
+        let key = ed25519_dalek::SigningKey::from_bytes(&[9; 32]).verifying_key();
         ServiceId::from_key(&OnionServiceKey::from_bytes(key.as_bytes()).unwrap())
     }
 

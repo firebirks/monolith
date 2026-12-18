@@ -153,6 +153,19 @@ impl VaultDir for EphemeralDir {
         file.whole().map(Some)
     }
 
+    fn read_start(&self, name: &str, len: usize) -> Result<Option<Vec<u8>>, StorageError> {
+        let Some(file) = self.file(name) else {
+            return Ok(None);
+        };
+        let file = lock(&file);
+        let len = file
+            .len
+            .min(u64::try_from(len).map_err(|_| StorageError::TooLarge)?);
+        let mut bytes = vec![0_u8; usize::try_from(len).map_err(|_| StorageError::TooLarge)?];
+        file.read(0, &mut bytes)?;
+        Ok(Some(bytes))
+    }
+
     fn write_new(&self, name: &str, bytes: &[u8]) -> Result<(), StorageError> {
         let mut file = File::default();
         file.write(0, bytes)?;

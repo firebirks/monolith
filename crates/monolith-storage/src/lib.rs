@@ -8,8 +8,12 @@
 //! - [`vault`]: the vault file of `docs/STORAGE.md` section 3: Argon2id,
 //!   a wrapped random vault key, XChaCha20-Poly1305 over the payload with
 //!   the whole header as associated data, and the atomic replace.
-//! - [`record`]: what the payload holds, one set of records per local
-//!   identity.
+//! - [`v1`]: what the payload holds, one set of records per local
+//!   identity, with the logs of the identities and their contacts.
+//! - [`record`]: the durable identifiers of identities and contact
+//!   records.
+//! - [`kits`]: the file of the recovery kits that wait for the user's
+//!   confirmation, beside the vault.
 //! - [`dir`]: the directory of a vault, on disk with its lock and its
 //!   permission checks, or in memory with a model of what a crash leaves.
 //! - [`messages`]: the message store file of
@@ -128,6 +132,12 @@ pub enum StorageError {
     Full,
     /// Another process holds the file, for the moment or for good.
     Busy,
+    /// The data directory holds the vault of a build of the classical
+    /// protocol (format version 1), recognized by the first ten bytes of
+    /// its file (`docs/DESIGN_QUESTIONS.md`, PQ-17). Nothing further was
+    /// read, and nothing was changed or removed: such a profile cannot be
+    /// used by this build.
+    ClassicalProfile,
 }
 
 impl fmt::Display for StorageError {
@@ -150,6 +160,7 @@ impl fmt::Display for StorageError {
             Self::Internal => "internal storage error",
             Self::Full => "no space left",
             Self::Busy => "file held by another process",
+            Self::ClassicalProfile => "profile of an earlier, unreleased build; it cannot be used",
         })
     }
 }

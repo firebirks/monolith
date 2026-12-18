@@ -8,34 +8,33 @@ not a member of the main workspace: it needs a nightly toolchain and has
 its own lock file.
 
 Every target calls the same sans-IO code the application uses; there is no
-test-only parsing path. The three session targets run real handshakes and
-real encryption. So that an input behaves the same way twice, they run the
-handshake with fixed ephemeral keys. The functions that allow this exist in
-`monolith-session` only when it is compiled with `--cfg fuzzing`, which
-`cargo fuzz` sets, and in that crate's own tests.
+test-only parsing path. The targets of the handshake and the fetch, and
+`session_frames`, run real hybrid handshakes and real encryption. So that
+an input behaves the same way twice, they run the handshake with the
+recorded randomness of `docs/vectors/handshake-v1.txt`. The functions that
+allow this exist in `monolith-session` only when it is compiled with
+`--cfg fuzzing`, which `cargo fuzz` sets, and in that crate's own tests.
+Protocol v1 is the only protocol: there is no target for a classical
+format.
 
 ## Targets
 
 | Target | Input | Property |
 | --- | --- | --- |
 | `base32` | text | fails, or decodes to bytes that encode back to the same text |
-| `contact_card` | bytes | fails, or decodes to a card that encodes to the same bytes and whose signature verifies |
-| `contact_card_text` | text | fails, or parses to a card whose canonical text parses to the same card |
-| `message_body` | type selector, body | fails, or decodes to a message that encodes to the same bytes |
-| `frame_plaintext` | state selector, mode, then a plaintext or the parts of one | fails, or yields a message type legal in that state and a body that re-encode to the input; an undamaged frame is accepted exactly when its type is legal in the state |
+| `message_body` | type selector, for a LogPage the sequence number it is due at, body | fails, or decodes to a message that encodes to the same bytes |
+| `frame_plaintext` | state selector (with whether a page is due), mode, then a plaintext or the parts of one | fails, or yields a message type that may arrive in that state and a body that re-encode to the input; an undamaged frame is accepted exactly when its type may arrive and its length is one the state takes |
 | `frame_stream` | state, piece size, mode, then a byte stream or records to build one from | fails, or yields payloads of legal length; never holds more than one frame; undamaged frames all come out again |
 | `text_fields` | bytes | every validator accepts exactly what the rules of PROTOCOL.md section 9 accept, written out a second time in the target, and keeps accepted text byte for byte; save names are single safe path components |
-| `session_sequence` | progress and direction, standing, events | no application data before confirmation; no backward transition; a card that does not belong to the authenticated peer is always a violation; nothing is sent that `may_send` forbids; identities that are not contacts look alike, a contact with a stale card or a pending key among them |
-| `credential_sequence` | events: admission, announcement on a session of a chosen key, confirmation, import, replacement, each with one of 72 cards of one identity | the invariants of the credentials hold and every state is one `Credentials::restore` accepts; the active epoch never goes down; before each event the card has the same relation whatever its source, and evaluating it changes nothing; the active key changes exactly on a promotion, and only by a proven authorized successor, a confirmed pending card or a replacement; a promotion retires the previous key; what changes nothing leaves the state as it was; an announcement on a session of another key changes nothing; the standing is a contact's exactly for the active key or a promoted one |
-| `contact_store` | operations of the user on three remote identities: import, confirm a pending card, confirm a dial card, block, unblock, delete, mark verified, each with one of 40 cards of that identity | the store of a local identity returns and holds exactly what a model built on `contact::decide` alone returns and holds; the credentials keep their invariants; a contact's active epoch never goes down while it stays a contact; a promotion retires the previous key; the dial card is always one of the contact |
+| `session_sequence` | progress and direction, standing, events: messages carrying the credential of the handshake, a later one of the peer, one of another identity or one of the peer with other keys, and close, block, remove, stream closed, a LogRequest sent | no application data before confirmation; no backward transition; the session keeps the credential it was authenticated with; a request whose card does not state that credential, or an update of another identity, is always a violation; nothing is sent that `may_send` forbids; no session asks to restore the local log; identities that are not contacts look alike, a contact with a stale credential or a pending successor among them |
+| `credential_sequence` | events: a handshake, an announcement on a session of chosen keys, a confirmation, a fetch, an import for an accepted or a requested contact, each with one of 72 credentials of the responder of the vectors under the head of its log | the invariants of the credentials hold and every state is one `Credentials::restore` accepts under that log; the active epoch never goes down; before each event the credential has the same relation whatever its source, and evaluating it changes nothing; the active keys change exactly on a promotion, and only by a proven authorized successor, a confirmed pending one or an import for a requested contact; a promotion retires the previous keys; only the very pending credential is confirmed; what changes nothing leaves the state as it was; an announcement on a session of other keys changes nothing |
+| `contact_store` | operations of the user on three remote identities: import, confirm an endpoint for dialing, block, unblock, delete, mark verified, each with one of 80 cards of that identity | the store of a local identity returns and holds exactly what a model built on `HeldIdentity` alone returns and holds; a record held by a card holds no credential and no log; the endpoint dialed is always one the identity stated; the verification mark does not outlive its record |
 | `vault_payload` | the plaintext payload of a vault | fails, or decodes to contents within every limit whose encoding, followed by the zero padding, is the input, and which decode again to the same contents |
 | `message_store` | the plaintext payload of a message store | fails, or decodes to contents within every limit of `RESOURCE_LIMITS.md` section 5, in increasing order of identity, conversation and sequence, whose encoding with the zero padding is the input and decodes to the same contents; the state loaded from them encodes to the same contents, with the length it accounts for |
 | `transfer_sequence` | four-byte operations on the transfers of two local identities with two contact records each, both ways: offers of the user and of the peer, the user's acceptances, rejections, cancellations and removals, the peer's acceptances, completions (right digest or not), rejections and cancellations, staged bytes, verified completions, failures, hours or days passing, contacts blocked or deleted, identities removed, restarts through the encoded store | every transfer listed belongs to its identity; statuses move only along the table of ADR 0013, each with its authority (received after an acceptance and a verified completion, completed after a completion with the staged digest, expired only after the offer timeout, and so on), written in the target; bytes within the size, all of them when received or completed; pending and active transfers and waiting offers within the limits of a contact; a removed transfer not listed again while its record lasts; a restart lists the same transfers with the same statuses |
 | `transfer_store` | the plaintext payload of a transfer store | fails, or decodes to records that keep every rule of ADR 0014 (at most `MAX_TRANSFER_RECORDS`, each with the flags, reason, blob, digest and deadline its direction and state allow, no two with one key or one blob), whose encoding with the zero padding is the input and decodes to the same records |
 | `message_sequence` | operations on two local identities with two contact records each: queue, queue naming another peer, receive, acknowledge, delete a conversation, remove an identity, restart through the encoded payload | the message state holds and returns exactly what a model written in the target holds and returns; the head of every queue is its oldest queued message; the encoding has the length the state accounts for; a delivered message never becomes queued again while its conversation lives |
-| `handshake_responder` | record and piece size, mode, then a stream or the damage to apply to the genuine one | a session exists only after the two genuine messages of an initiator; the reply is made only to a first message that verifies; the handshake takes no record and ends the same way under each; the genuine messages are always accepted, and other accepted ones are judged by what they prove, not compared with the stored transcript; afterwards every message has exactly the actions its record (none, blocked, requested or accepted) allows: a stranger or a blocked identity gets a Close and nothing else, a requested contact is marked accepted once, and nothing is delivered before the session is confirmed |
-| `handshake_initiator` | piece size, mode, then a stream or the damage to apply to the genuine one | the third message, which carries the initiator's identity, is made only for a second message that Noise accepts, and always for the genuine one; the session is one with the identity that was dialed or there is none; no comparison with the stored transcript |
-| `session_frames` | piece size, then operations: send, deliver, deliver part of a frame, change a byte, drop, repeat, inject, close, block, remove the contact, lose the stream, withdraw, let time pass, expire at the next deadline | a message is delivered only if the peer sent it, once and in order; nothing is delivered from a direction that was interfered with, or after the age limit and its grace; a violation occurs only there; from the age limit on nothing but Close is sent; every way of ending a session sends the same Close; a begun frame that does not complete within `FRAME_READ_TIMEOUT` of its first byte, or no complete frame for `IDLE_TIMEOUT`, ends the session without a Close, the age limit with one; a session that expired or failed stays over |
+| `session_frames` | piece size, then operations: send, deliver, deliver part of a frame, change a byte, drop, repeat, inject, close, block, remove the contact, lose the stream, withdraw, let time pass, expire at the next deadline | on two sessions connected by a hybrid handshake: a message is delivered only if the peer sent it, once and in order; nothing is delivered from a direction that was interfered with, or after the age limit and its grace; a violation occurs only there; from the age limit on nothing but Close is sent; every way of ending a session sends the same Close; a begun frame that does not complete within `FRAME_READ_TIMEOUT` of its first byte, or no complete frame for `IDLE_TIMEOUT`, ends the session without a Close, the age limit with one; a session that expired or failed stays over |
 | `tor_control_reply` | piece size, then bytes from a control endpoint | the parser keeps every line, line count and reply size limit, an error is final, every reply has one status code and is never an event; each interpretation (PROTOCOLINFO, AUTHCHALLENGE, GETINFO, ADD_ONION) is consistent, and a private key appears only in the new-key form; 64 arbitrary key bytes never add a line to `ADD_ONION` |
 | `socks_reply` | bytes from a SOCKS proxy after a CONNECT | a reply is complete exactly when its address type's bytes have arrived, never longer than `MAX_SOCKS_REPLY_LEN`; shorter prefixes are incomplete, not wrong; an error stays an error whatever follows |
 | `ui_present` | selector byte (expand, preview limit, no local name), then text | no panic; no invisible or direction-changing character reaches the output as itself, only as its `<U+XXXX>` mark (the class is written out in the target from `PROTOCOL.md` section 9); a text of at most 16 characters comes out exactly as the rules say; an unexpanded message is a prefix of the expanded one, holds fewer lines than `MAX_RENDERED_MESSAGE_LINES` and is collapsed exactly when lines were left out; a preview is one line within its limit, is the line itself when nothing is cut and ends in an ellipsis when something is; `sendable` agrees with a second statement (not only white space, at most `MAX_MESSAGE_BYTES`); the name helpers return the local name or the fallback built from the first group of the fingerprint |
@@ -55,13 +54,14 @@ sized by the input, and without an unbounded loop.
 
 The text a user imports as a contact or invitation card in the desktop
 client (pasted, or read from a file) goes to the same parser as every other
-card, so `contact_card_text` covers that boundary and the desktop has no
-target of its own for it. The drawing code (egui) is not fuzzed.
+card, so `v1_card` covers that boundary and the desktop has no target of
+its own for it. The drawing code (egui) is not fuzzed.
 
-Four targets have a second input mode. Random bytes almost never form a
-padded frame, and never a handshake message, so in that mode the target
-builds valid input and then damages one byte if the input says so. The
-first lines of each target file describe its input layout.
+`frame_plaintext` and `frame_stream` have a second input mode. Random
+bytes almost never form a padded frame, so in that mode the target builds
+valid input and then damages one byte if the input says so. The handshake
+and fetch targets damage the recorded messages in the same way. The first
+lines of each target file describe its input layout.
 
 Four Protocol v1 targets build their input too: `v1_key_event` and
 `v1_credential` from a recipe, which they sign with the keys of the
@@ -71,27 +71,28 @@ rules that are checked with or after one were not reached.
 
 ## Seeds
 
-`seeds/<target>/` holds valid inputs for each target: signed contact cards
-in both forms, one body and one frame of every message type, streams of
-frames, text samples, event sequences for the session logic, the genuine
-messages of a handshake with encrypted frames behind them, and operation
-lists for the frame target. Without them the fuzzer cannot get past a
-signature check, a padding check or an authentication tag.
+`seeds/<target>/` holds valid inputs for each target: the events, pages,
+kits, cards, credentials and fetch messages of the vectors, one body and
+one frame of every message type, streams of frames, text samples, event
+sequences for the session logic and the credentials, the recorded messages
+of a handshake, and operation lists for the frame and store targets.
+Without them the fuzzer cannot get past a signature check, a padding check
+or an authentication tag.
 
 The seeds are generated, not written by hand. Tests build them from
 fixed values and fail if a committed seed is not what the current code
-produces: `fuzz_seeds` in `monolith-protocol` for the first nine targets,
-`seeds` in `monolith-session` for the three session targets, `fuzz_seeds`
-in `monolith-tor` for the two Tor targets, `fuzz_seeds` in
-`monolith-storage` for `vault_payload` (payloads of version 1 and 2),
-`message_store` and `transfer_store`, `fuzz_seeds` in `monolith-core` for `contact_store`,
-`message_sequence` and `transfer_sequence`, and `fuzz_seeds` in `monolith-ui-model` for
-`ui_present` and `ui_model_sequence`, and `v1::seeds` in
-`monolith-session` for the eight Protocol v1 targets, from the vectors of
-`docs/vectors/`. After a format change:
+produces: `fuzz_seeds` in `monolith-protocol` for `base32`,
+`message_body`, `frame_plaintext`, `frame_stream`, `text_fields`,
+`session_sequence` and `credential_sequence`; `v1::seeds` in
+`monolith-session` for the eight `v1_` targets, from the vectors of
+`docs/vectors/`, and for `session_frames`; `fuzz_seeds` in `monolith-tor`
+for the two Tor targets; `fuzz_seeds` in `monolith-storage` for
+`vault_payload`, `message_store` and `transfer_store`; `fuzz_seeds` in
+`monolith-core` for `contact_store`, `message_sequence` and
+`transfer_sequence`; and `fuzz_seeds` in `monolith-ui-model` for
+`ui_present` and `ui_model_sequence`. After a format change:
 
     MONOLITH_WRITE_FUZZ_SEEDS=1 cargo test -p monolith-protocol --test fuzz_seeds
-    MONOLITH_WRITE_FUZZ_SEEDS=1 cargo test -p monolith-session seeds
     MONOLITH_WRITE_FUZZ_SEEDS=1 cargo test -p monolith-session v1::seeds
     MONOLITH_WRITE_FUZZ_SEEDS=1 cargo test -p monolith-tor --test fuzz_seeds
     MONOLITH_WRITE_FUZZ_SEEDS=1 cargo test -p monolith-storage --test fuzz_seeds
@@ -121,6 +122,17 @@ instrumentation and without fuzzing, as CI does:
     bash tests/fuzz-seeds.sh
 
 ## Status
+
+Stage 3 removed the classical protocol, and with it `contact_card` and
+`contact_card_text` (whose boundary `v1_card` covers), `handshake_responder`
+and `handshake_initiator` (`v1_handshake_responder` and
+`v1_handshake_initiator`) and their fixtures, `session_fixtures.rs`
+(`v1_fixtures.rs`). `message_body`, `frame_plaintext`, `frame_stream`,
+`session_sequence`, `credential_sequence`, `contact_store` and
+`session_frames` were written again for Protocol v1, and `vault_payload`
+and `message_sequence` follow its identities. Twenty-six targets remain.
+How each was run in Stage 3 is recorded in `docs/STAGE3_INTEGRATION.md`;
+the runs of the paragraphs below were of the targets as they were then.
 
 Stage 2.1 changed these targets on 2026-12-17: `v1_log_page` and `v1_fetch`
 build pages of every shape, `v1_key_event` and `v1_credential` build and
@@ -169,8 +181,9 @@ address sanitizer, without a failure and without an artifact:
 The machine ran other work at the same time, which changes the number of
 executions, not the outcome.
 
-The twenty-two targets of the classical protocol build (`fuzz_targets/session_fixtures.rs` holds
-fixtures they share and is not one); Phase 4 added `vault_payload` and
+Before Stage 3 there were twenty-two targets of the classical protocol
+(`fuzz_targets/session_fixtures.rs`, now removed, held fixtures they
+shared); Phase 4 added `vault_payload` and
 `contact_store` and extended `credential_sequence`, Phase 5 added
 `message_store` and `message_sequence`, and Phase 6 `ui_present` and
 `ui_model_sequence`. Phase 7 added none: `ui_present` now covers the

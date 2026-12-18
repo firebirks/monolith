@@ -29,17 +29,17 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use monolith_identity::{Fingerprint, IdentityPublicKey};
+use monolith_identity::v1::Identity;
 use monolith_protocol::ProtocolError;
-use monolith_protocol::SessionState;
-use monolith_protocol::body::{ContactRequest, Message, MessageId};
-use monolith_protocol::card::ContactCard;
+use monolith_protocol::body::MessageId;
 use monolith_protocol::limits::{
     DUPLICATE_PROBE_TIMEOUT, LOCAL_TOR_RETRY_MAX, MAX_UI_EVENTS, MESSAGE_ACK_TIMEOUT,
     PING_NONCE_LEN, PONG_TIMEOUT, RECONNECT_RESET_AFTER, SESSION_LINGER, STARTUP_DIAL_SPREAD,
 };
-use monolith_protocol::session::Action;
 use monolith_protocol::text::{ChatText, DisplayName, IntroductionText};
+use monolith_protocol::v1::body::{ContactRequest, Message};
+use monolith_protocol::v1::session::Action;
+use monolith_protocol::v1::{Card, SessionState};
 use monolith_storage::message_records::EntryKind;
 use monolith_tor::{KeySource, OnionService, TorBackend, TorError};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -59,7 +59,7 @@ mod transfer;
 
 pub use crate::blobs::SaveReader;
 use crate::identity::{Installation, InstallationError, LocalIdentity, MessageError};
-use crate::link::{Established, Link, LinkError, answer, dial_plan};
+use crate::link::{Established, Link, LinkError, answer, dial};
 use crate::messages::{Receipt, Refusal};
 use crate::rates::{ContactRates, Kind};
 use crate::requests::{InvitationId, RequestId};
@@ -312,7 +312,7 @@ fn send_error(error: MessageError) -> SendError {
 
 fn store_error(error: StoreError) -> CommandError {
     match error {
-        StoreError::NotFound | StoreError::NotThatCard => CommandError::UnknownContact,
+        StoreError::NotFound | StoreError::NotThatCredential => CommandError::UnknownContact,
         StoreError::Blocked => CommandError::Blocked,
         StoreError::OwnIdentity => CommandError::OwnIdentity,
         StoreError::Full => CommandError::Full,
@@ -721,7 +721,7 @@ impl<B: TorBackend + 'static> Inner<B> {
                         // A contact that opens sessions above its rate has
                         // this one closed once it is admitted.
                         let session = established.link.session();
-                        if session.standing().is_contact_record()
+                        if session.standing().is_contact()
                             && !lock(&runtime.rates).session(*session.peer(), Instant::now())
                         {
                             let _ = established.link.close().await;
@@ -743,7 +743,7 @@ impl<B: TorBackend + 'static> Inner<B> {
         self: &Arc<Self>,
         runtime: &Arc<IdentityRuntime>,
         contact: ContactId,
-        peer: IdentityPublicKey,
+        peer: Identity,
         delay: Duration,
     ) {
         if self.stopping() || !lock(&runtime.schedulers).insert(contact) {
@@ -771,7 +771,7 @@ impl<B: TorBackend + 'static> Inner<B> {
         &self,
         runtime: &IdentityRuntime,
         contact: &ContactId,
-        peer: &IdentityPublicKey,
+        peer: &Identity,
     ) -> bool {
         !self.stopping()
             && !self.halted(&runtime.identity)
@@ -807,7 +807,7 @@ impl<B: TorBackend + 'static> Inner<B> {
         self: &Arc<Self>,
         runtime: &Arc<IdentityRuntime>,
         contact: ContactId,
-        peer: IdentityPublicKey,
+        peer: Identity,
         first: Duration,
     ) {
         let identity = runtime.identity.clone();
@@ -896,7 +896,10 @@ impl<B: TorBackend + 'static> Inner<B> {
             let Some(plan) = identity.dial_plan(&peer) else {
                 return;
             };
-            if plan.cards.is_empty() {
+            // Nothing to fetch or dial: no credential states the endpoint
+            // the user confirmed, or the record opens no session (a
+            // conflict, an abandonment, a log not kept) until it changes.
+            if plan.plan.is_empty() {
                 let retry_in = backoff.delay(jitter());
                 if identity.next_queued(&contact).is_some() {
                     self.emit(Event::DeliveryDeferred {
@@ -914,15 +917,13 @@ impl<B: TorBackend + 'static> Inner<B> {
             // asks for nothing more.
             lock(&runtime.hurried).remove(&contact);
             let dialed = {
-                // The successor first and the active key if it does not
-                // answer; no further card once the attempt is over.
-                let mut dialing = pin!(dial_plan(
-                    &self.backend,
-                    &self.budgets,
-                    &identity,
-                    &plan.cards,
-                    || !over(),
-                ));
+                // A fetch first if the record needs one, then the successor
+                // and the active credential if it does not answer; no
+                // further one once the attempt is over.
+                let mut dialing =
+                    pin!(dial(&self.backend, &self.budgets, &identity, &peer, || {
+                        !over()
+                    },));
                 let mut cut = pin!(wait_until(
                     None,
                     &mut shutdown,
@@ -1292,7 +1293,7 @@ impl<B: TorBackend + 'static> Inner<B> {
                                     running.serial,
                                     nonce,
                                     false,
-                                    identity.is_active_key(link.session().peer_card()),
+                                    identity.is_active_credential(link.session().peer_credential()),
                                 );
                             }
                         }
@@ -1436,18 +1437,35 @@ impl<B: TorBackend + 'static> Inner<B> {
         {
             running.files.peer_closed = true;
         }
-        // What the contact store has to see (Phase 4): an acceptance, a
-        // request of a stranger, a new card, the confirmation of a session
-        // of a new local key.
+        // What the contact store has to see: an acceptance, a request of a
+        // stranger, an EndpointUpdate or the LogPage that answers a
+        // LogRequest, the confirmation of a session of new local keys, a
+        // page of the identity's own log while it restores.
         let store_sees = actions.iter().any(|action| {
             matches!(
                 action,
-                Action::MarkAccepted | Action::ConsiderRequest | Action::Confirmed
+                Action::MarkAccepted
+                    | Action::ConsiderRequest
+                    | Action::Confirmed
+                    | Action::Restore
             )
         }) || (actions.contains(&Action::Deliver)
-            && matches!(received.message, Message::EndpointUpdate(_)));
+            && matches!(
+                received.message,
+                Message::EndpointUpdate(_) | Message::LogPage(_)
+            ));
         if store_sees {
             if let Ok(applied) = identity.apply(arrived).await {
+                // A page that goes further than the log held from a later
+                // event asks for the events in between; the credential of
+                // an update waits for them (section 8.8). A session that
+                // asked as often as it may asks no more.
+                if let Some(from) = applied.announced.and_then(|announced| announced.ask) {
+                    match link.ask_log(arrived, from).await {
+                        Err(LinkError::Session(monolith_session::SessionError::NotPermitted)) => {}
+                        asked => asked?,
+                    }
+                }
                 if applied.accepted {
                     if let Some(contact) = identity.record_of(link.session_ref()) {
                         self.emit(Event::ContactAccepted {
@@ -1466,6 +1484,14 @@ impl<B: TorBackend + 'static> Inner<B> {
         }
         if actions.contains(&Action::SendContactAccept) {
             link.send(&Message::ContactAccept).await?;
+        }
+        for action in actions {
+            if let Action::SendLogPage(from) = action {
+                // The local log as the party of this session presents it.
+                if let Some(log) = identity.presented_log(link.session().local_card()) {
+                    link.send_log_page(*from, &log).await?;
+                }
+            }
         }
         if actions.contains(&Action::Confirmed) {
             self.confirmed(runtime, link, running).await?;
@@ -1512,7 +1538,7 @@ impl<B: TorBackend + 'static> Inner<B> {
                             running.serial,
                             probe,
                             true,
-                            identity.is_active_key(link.session().peer_card()),
+                            identity.is_active_credential(link.session().peer_credential()),
                         );
                     }
                     Ok(())
@@ -1525,9 +1551,13 @@ impl<B: TorBackend + 'static> Inner<B> {
             },
             // A profile is a message of this version that is not used:
             // the session admitted it, its texts were checked, and it is
-            // dropped (`PROTOCOL.md` 8.7). An endpoint update was for the
-            // store, which saw it.
-            Message::Profile { .. } | Message::EndpointUpdate(_) => Ok(()),
+            // dropped (`PROTOCOL.md` 8.7). An endpoint update and a page
+            // were for the store, which saw them; a log request was
+            // answered above.
+            Message::Profile { .. }
+            | Message::EndpointUpdate(_)
+            | Message::LogPage(_)
+            | Message::LogRequest(_) => Ok(()),
             // The file messages (`transfer`).
             message => Box::pin(self.on_file(runtime, link, running, message)).await,
         }
@@ -1551,7 +1581,7 @@ impl<B: TorBackend + 'static> Inner<B> {
             lock(&runtime.bindings).register(running.serial, contact, running.control.clone());
             let initiator = link.session().initiator();
             let remote = *link.session().peer();
-            let card = link.session().peer_card().clone();
+            let credential = link.session().peer_credential().clone();
             let held = identity.clone();
             let mine = running.serial;
             runtime.manager.register(
@@ -1564,9 +1594,17 @@ impl<B: TorBackend + 'static> Inner<B> {
                 // known here for this session; one registered earlier was
                 // withdrawn by the store if its key was retired, and has
                 // left or is leaving.
-                |serial| serial != mine || held.is_active_key(&card),
+                |serial| serial != mine || held.is_active_credential(&credential),
             );
             self.announce(runtime, contact);
+        }
+        // A responder sends its current credential, with the last page of
+        // its log, once after a session is confirmed (section 8.8).
+        if link.session().initiator() == monolith_protocol::duplicate::Initiator::Remote {
+            if let Some(update) = identity.update_for(link.session().local_card()) {
+                link.send(&Message::EndpointUpdate(Box::new(update)))
+                    .await?;
+            }
         }
         if let Some(announcement) = identity.announcement_for(link.session_ref()) {
             let sent = link.announce(announcement).await?;
@@ -1712,11 +1750,11 @@ impl<B: TorBackend + 'static> Runtime<B> {
             .values()
             .filter(|held| !held.identity.is_closed())
             .map(|held| {
-                let fingerprint = Fingerprint::of(held.identity.identity());
+                let fingerprint = *held.identity.identity();
                 IdentitySummary {
                     identity: held.identity.id(),
-                    fingerprint: fingerprint.to_compact_text(),
-                    full_fingerprint: fingerprint.to_full_text(),
+                    fingerprint: fingerprint.to_compact_fingerprint(),
+                    full_fingerprint: fingerprint.to_full_fingerprint(),
                     label: held.identity.label().map(|label| label.as_str().to_owned()),
                 }
             })
@@ -1743,18 +1781,18 @@ impl<B: TorBackend + 'static> Runtime<B> {
             .into_iter()
             .filter_map(|(contact, peer)| {
                 let view = held.identity.contact(&peer)?;
-                let fingerprint = Fingerprint::of(&peer);
+                let fingerprint = peer;
                 Some(ContactSummary {
                     contact,
-                    fingerprint: fingerprint.to_compact_text(),
-                    full_fingerprint: fingerprint.to_full_text(),
+                    fingerprint: fingerprint.to_compact_fingerprint(),
+                    full_fingerprint: fingerprint.to_full_fingerprint(),
                     alias: view.alias.map(|alias| alias.as_str().to_owned()),
-                    accepted: view.kind == monolith_protocol::contact::RecordKind::Accepted,
+                    accepted: view.kind == monolith_protocol::v1::RecordKind::Accepted,
                     verified: view.verified,
                     invitation: view
-                        .credentials
+                        .held
                         .as_ref()
-                        .is_some_and(|credentials| credentials.invitation().is_some()),
+                        .is_some_and(|held| held.credentials().invitation().is_some()),
                 })
             })
             .collect();
@@ -1774,7 +1812,7 @@ impl<B: TorBackend + 'static> Runtime<B> {
             .into_iter()
             .map(|view| ConversationSummary {
                 contact: view.contact,
-                fingerprint: Fingerprint::of(&view.peer).to_compact_text(),
+                fingerprint: view.peer.to_compact_fingerprint(),
                 active: held.identity.is_current(&view.contact, &view.peer),
                 messages: view.messages,
                 queued: view.queued,
@@ -1884,7 +1922,13 @@ impl<B: TorBackend + 'static> Runtime<B> {
 
     /// The card of `identity` in its text form, without a capability.
     pub fn own_card(&self, identity: &IdentityId) -> Result<String, CommandError> {
-        Ok(self.held(identity)?.identity.card().to_text())
+        Ok(self
+            .held(identity)?
+            .identity
+            .card()
+            .to_text()
+            .as_str()
+            .to_owned())
     }
 
     /// Imports a contact card given in its text form. Returns the contact
@@ -1897,7 +1941,7 @@ impl<B: TorBackend + 'static> Runtime<B> {
         card: &str,
     ) -> Result<AddedContact, CommandError> {
         let held = self.held(identity)?;
-        let card = ContactCard::from_text(card).map_err(|_| CommandError::InvalidCard)?;
+        let card = Card::from_text(card).map_err(|_| CommandError::InvalidCard)?;
         self.inner
             .detached(async move {
                 held.identity.import(&card).await.map_err(store_error)?;
@@ -1911,8 +1955,8 @@ impl<B: TorBackend + 'static> Runtime<B> {
                 let invitation = held
                     .identity
                     .contact(card.identity())
-                    .and_then(|view| view.credentials)
-                    .is_some_and(|credentials| credentials.invitation().is_some());
+                    .and_then(|view| view.held)
+                    .is_some_and(|held| held.credentials().invitation().is_some());
                 Ok(AddedContact {
                     contact,
                     invitation,
@@ -1922,10 +1966,7 @@ impl<B: TorBackend + 'static> Runtime<B> {
             .unwrap_or(Err(CommandError::ShuttingDown))
     }
 
-    fn peer_of(
-        held: &IdentityRuntime,
-        contact: &ContactId,
-    ) -> Result<IdentityPublicKey, CommandError> {
+    fn peer_of(held: &IdentityRuntime, contact: &ContactId) -> Result<Identity, CommandError> {
         held.identity
             .current_record(contact)
             .ok_or(CommandError::UnknownContact)
@@ -2097,11 +2138,11 @@ impl<B: TorBackend + 'static> Runtime<B> {
             .requests()
             .into_iter()
             .map(|pending| {
-                let fingerprint = Fingerprint::of(pending.identity());
+                let fingerprint = *pending.identity();
                 RequestSummary {
                     request: RequestRef::new(*identity, pending.id.parts()),
-                    fingerprint: fingerprint.to_compact_text(),
-                    full_fingerprint: fingerprint.to_full_text(),
+                    fingerprint: fingerprint.to_compact_fingerprint(),
+                    full_fingerprint: fingerprint.to_full_fingerprint(),
                     display_name: pending.display_name.as_str().to_owned(),
                     introduction: pending.introduction.as_str().to_owned(),
                     invitation: pending
@@ -2208,7 +2249,7 @@ impl<B: TorBackend + 'static> Runtime<B> {
                     .map_err(invitation_error)?;
                 Ok((
                     InvitationRef::new(identity, invitation.parts()),
-                    card.to_text(),
+                    card.to_text().as_str().to_owned(),
                 ))
             })
             .await
@@ -2238,7 +2279,7 @@ impl<B: TorBackend + 'static> Runtime<B> {
                     .map_err(invitation_error)?;
                 Ok((
                     InvitationRef::new(identity, invitation.parts()),
-                    card.to_text(),
+                    card.to_text().as_str().to_owned(),
                 ))
             })
             .await
@@ -2250,7 +2291,7 @@ impl<B: TorBackend + 'static> Runtime<B> {
         let held = self.held(&invitation.identity)?;
         held.identity
             .invitation_card(InvitationId::from_parts(invitation.invitation()))
-            .map(|card| card.to_text())
+            .map(|card| card.to_text().as_str().to_owned())
             .map_err(invitation_error)
     }
 
@@ -2286,11 +2327,11 @@ impl<B: TorBackend + 'static> Runtime<B> {
             .blocked()
             .iter()
             .map(|peer| {
-                let fingerprint = Fingerprint::of(peer);
+                let fingerprint = *peer;
                 BlockedSummary {
                     blocked: BlockedRef::new(*identity, (instance, *fingerprint.as_bytes())),
-                    fingerprint: fingerprint.to_compact_text(),
-                    full_fingerprint: fingerprint.to_full_text(),
+                    fingerprint: fingerprint.to_compact_fingerprint(),
+                    full_fingerprint: fingerprint.to_full_fingerprint(),
                 }
             })
             .collect();
@@ -2315,7 +2356,7 @@ impl<B: TorBackend + 'static> Runtime<B> {
             .identity
             .blocked()
             .into_iter()
-            .find(|peer| Fingerprint::of(peer).as_bytes() == &fingerprint)
+            .find(|peer| peer.as_bytes() == &fingerprint)
             .ok_or(CommandError::NotBlocked)?;
         self.inner
             .detached(async move { held.identity.unblock(&peer).await.map_err(blocked_error) })
@@ -2369,8 +2410,9 @@ impl<B: TorBackend + 'static> Runtime<B> {
 
     /// Asks for a session with the contact of the record `contact` now, an
     /// explicit local operation, whether or not anything is queued. One
-    /// attempt, through the Tor backend, over the cards of the dial plan
-    /// ([`dial_plan`]); none while a session of the record exists.
+    /// attempt, through the Tor backend, by the plan of the record
+    /// ([`dial`]): a fetch if it needs one, then its credentials; none
+    /// while a session of the record exists.
     pub fn connect(&self, identity: &IdentityId, contact: &ContactId) -> Result<(), CommandError> {
         let held = self.held(identity)?;
         let peer = Self::peer_of(&held, contact)?;
@@ -2381,28 +2423,22 @@ impl<B: TorBackend + 'static> Runtime<B> {
             .identity
             .dial_plan(&peer)
             .ok_or(CommandError::UnknownContact)?;
-        if plan.cards.is_empty() {
+        if plan.plan.is_empty() {
             return Err(CommandError::UnknownContact);
         }
         let inner = self.inner.clone();
         let contact = *contact;
         self.inner.spawn(async move {
-            // No further card once the runtime shuts down or the identity
-            // closes, as for the scheduler.
+            // No further credential once the runtime shuts down or the
+            // identity closes, as for the scheduler.
             let go_on = || {
                 !inner.stopping()
                     && !held.identity.is_closed()
                     && !held.manager.has_session(&contact)
                     && held.identity.is_current(&contact, &peer)
             };
-            if let Ok(established) = dial_plan(
-                &inner.backend,
-                &inner.budgets,
-                &held.identity,
-                &plan.cards,
-                go_on,
-            )
-            .await
+            if let Ok(established) =
+                dial(&inner.backend, &inner.budgets, &held.identity, &peer, go_on).await
             {
                 let _ = inner.run_session(&held, established).await;
             }

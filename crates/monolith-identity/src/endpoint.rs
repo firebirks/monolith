@@ -85,12 +85,12 @@ impl EndpointEpoch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{IdentityPublicKey, IdentitySecretKey};
+    use crate::key::decode_key;
 
     fn honest_key(seed: u8) -> [u8; 32] {
-        *IdentitySecretKey::from_seed(&[seed; 32])
-            .public_key()
-            .as_bytes()
+        ed25519_dalek::SigningKey::from_bytes(&[seed; 32])
+            .verifying_key()
+            .to_bytes()
     }
 
     /// Adds the point of order 2 to an honest key. The result is a valid
@@ -122,7 +122,7 @@ mod tests {
     #[test]
     fn rejects_a_key_with_a_torsion_component() {
         let bytes = key_with_torsion(1);
-        assert!(IdentityPublicKey::from_bytes(&bytes).is_err());
+        assert!(decode_key(&bytes).is_err());
         assert_eq!(
             OnionServiceKey::from_bytes(&bytes).err(),
             Some(IdentityError::InvalidKey)

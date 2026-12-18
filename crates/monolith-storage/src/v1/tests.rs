@@ -104,6 +104,7 @@ fn contact(byte: u8, kind: RecordKind, held: HeldIdentity) -> StoredContact {
         id: id(byte, ContactId::from_bytes),
         kind,
         held,
+        dial: History(byte).endpoint(),
         verified: byte.is_multiple_of(2),
         alias: Some(DisplayName::new("Bob").unwrap()),
         announced: false,
@@ -225,7 +226,28 @@ fn lengths_are_computed_without_encoding() {
         .map(|contact| contact.encoded_len() + CONTACT_RESERVE - contact.accounted_len())
         .sum();
     assert_eq!(marks, NOT_KEPT_LEN + EVENT_LEN);
-    assert_eq!(contents.accounted_len(), len + 3 * CONTACT_RESERVE - marks);
+    let contacts: usize = identity
+        .contacts
+        .iter()
+        .map(StoredContact::accounted_len)
+        .sum();
+    assert_eq!(
+        contacts,
+        identity
+            .contacts
+            .iter()
+            .map(StoredContact::encoded_len)
+            .sum::<usize>()
+            + 3 * CONTACT_RESERVE
+            - marks
+    );
+    // The identity's own part counts at its largest but for its log.
+    let listed = (identity.blocked.len() + identity.declined.len()) * IDENTITY_LEN;
+    assert_eq!(
+        contents.accounted_len(),
+        PAYLOAD_ACCOUNTED_BASE + identity_accounted_len(3) + listed + contacts
+    );
+    assert!(contents.accounted_len() > len);
     // Without contacts and the change.
     let identity = &mut contents.identities[0];
     identity.contacts.clear();
@@ -233,11 +255,43 @@ fn lengths_are_computed_without_encoding() {
     identity.onion_secret = None;
     identity.label = None;
     assert_eq!(contents.encoded_len(), encoded(&contents).len());
-    assert_eq!(contents.encoded_len(), contents.accounted_len());
+    assert!(contents.encoded_len() < contents.accounted_len());
     assert_eq!(
         Contents::default().encoded_len(),
         encoded(&Contents::default()).len()
     );
+}
+
+#[test]
+fn an_identity_at_its_largest_counts_no_more_than_it_is_given() {
+    let mut contents = contents();
+    let identity = &mut contents.identities[0];
+    identity.contacts.clear();
+    identity.blocked.clear();
+    identity.declined.clear();
+    // 64 scalar values of two bytes: the longest name in bytes.
+    let name = DisplayName::new(&"\u{e9}".repeat(MAX_DISPLAY_NAME_LEN / 2)).unwrap();
+    identity.label = Some(name.clone());
+    identity.conflict = Some(
+        identity
+            .log
+            .second_history(ALICE.forked(&ALICE.logs(1)[0]).events()[1].clone())
+            .unwrap(),
+    );
+    identity.invitations = (0..MAX_ACTIVE_INVITATIONS)
+        .map(|n| StoredInvitation {
+            capability: InvitationCapability::from_bytes(
+                [u8::try_from(n).unwrap(); INVITATION_CAPABILITY_LEN],
+            ),
+            label: Some(name.clone()),
+        })
+        .collect();
+    let identity = &contents.identities[0];
+    assert_eq!(
+        identity.own_len(),
+        identity_accounted_len(identity.log.events().len())
+    );
+    assert_eq!(contents.accounted_len(), encoded(&contents).len());
 }
 
 #[test]
@@ -293,11 +347,11 @@ fn the_authority_keys_are_those_of_the_head() {
         Contents::decode(&encoded(&contents)).err(),
         Some(StorageError::BadFormat)
     );
+    // None at all: an identity restored from a backup that learned a later
+    // head keeps none, and signs nothing.
     contents.identities[0].authority = None;
-    assert_eq!(
-        Contents::decode(&encoded(&contents)).err(),
-        Some(StorageError::BadFormat)
-    );
+    let read = Contents::decode(&encoded(&contents)).unwrap();
+    assert!(read.identities[0].authority.is_none());
 }
 
 #[test]

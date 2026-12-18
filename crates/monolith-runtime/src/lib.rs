@@ -63,10 +63,12 @@ pub enum OpenError {
     /// validate, or the message store does not authenticate though the
     /// vault did. Nothing was repaired.
     Invalid,
-    /// The message store beside the vault holds the messages of another
-    /// vault: the vault is one from before Phase 5 put back beside a newer
-    /// store. Nothing was changed; the user decides which to keep.
-    MessageStore,
+    /// The data directory holds the profile of an earlier, unreleased build
+    /// of the classical protocol, recognized by the first ten bytes of its
+    /// vault. Nothing else of it was read, and nothing was changed or
+    /// removed; this build cannot use it (`docs/DESIGN_QUESTIONS.md`,
+    /// PQ-17).
+    ClassicalProfile,
     /// The vault or a store beside it was written by a newer version of
     /// Monolith, in a format or payload version this build does not read.
     /// Nothing was changed; a newer build opens it.
@@ -86,7 +88,7 @@ impl fmt::Display for OpenError {
             Self::Permissions => "unsafe permissions on the data directory",
             Self::RecoveryNeeded => "an interrupted write needs a decision",
             Self::Invalid => "the stored state does not validate",
-            Self::MessageStore => "the message store belongs to another vault",
+            Self::ClassicalProfile => "a profile of an earlier, unreleased build",
             Self::Newer => "written by a newer version",
             Self::Io => "disk failure",
         })
@@ -113,7 +115,7 @@ fn storage(error: StorageError) -> OpenError {
 fn installation(error: InstallationError) -> OpenError {
     match error {
         InstallationError::Storage(error) => storage(error),
-        InstallationError::MessageStore => OpenError::MessageStore,
+        InstallationError::ClassicalProfile => OpenError::ClassicalProfile,
         InstallationError::MessageStoreChanged => OpenError::Invalid,
         _ => OpenError::Invalid,
     }

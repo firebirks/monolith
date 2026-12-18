@@ -19,70 +19,152 @@
     clippy::arithmetic_side_effects
 )]
 
-use std::sync::LazyLock;
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
 
-use monolith_identity::{
-    EndpointEpoch, IdentityPublicKey, IdentitySecretKey, OnionServiceKey, TransportPublicKey,
-    base32,
+use monolith_identity::v1::{
+    COMPOSITE_SECRET_KEY_LEN, CompositeSecretKey, Identity, KIT_SECRET_LEN, KeyEvent, KeyLog,
+    MlKemPublicKey, RecoveryKit, SUITE, TransportKeys, label, labelled_hash,
 };
-use monolith_protocol::body::{ContactRequest, FileChunk, Message, MessageId, TransferId};
-use monolith_protocol::card::{
-    CardChange, ContactCard, EndpointSet, InvitationCapability, evaluate_card,
-};
-use monolith_protocol::credential::{CredentialChange, Credentials};
+use monolith_identity::{EndpointEpoch, OnionServiceKey, TransportPublicKey, base32};
+use monolith_protocol::ProtocolError;
+use monolith_protocol::body::{FileChunk, MessageId, TransferId};
+use monolith_protocol::card::InvitationCapability;
 use monolith_protocol::duplicate::{
     Contender, Initiator, ProbeOutcome, Resolution, after_probe, resolve,
-};
-use monolith_protocol::frame::{
-    FrameParams, OuterDecoder, decode_plaintext, encode_outer, encode_plaintext,
 };
 use monolith_protocol::limits::{
     MAX_DISPLAY_NAME_LEN, MAX_DISPLAY_NAME_SCALARS, MAX_FILE_SIZE, MAX_FILENAME_LEN,
     MAX_FRAME_CIPHERTEXT_LEN,
 };
-use monolith_protocol::session::{Action, Admission, PeerRecord, Session, Standing};
 use monolith_protocol::text::{ChatText, DisplayName, Filename, IntroductionText, ProfileText};
-use monolith_protocol::{MessageType, ProtocolError, SessionState};
+use monolith_protocol::v1::body::{ContactRequest, EndpointUpdate, Message};
+use monolith_protocol::v1::frame::{
+    Expected, FrameParams, OuterDecoder, decode_plaintext, encode_outer, encode_plaintext,
+};
+use monolith_protocol::v1::session::{Action, Session};
+use monolith_protocol::v1::{
+    Admission, CARD_LEN, CARD_TEXT_PREFIX, CARD_WITH_CAPABILITY_LEN, Card, CredentialChange,
+    ENDPOINT_ONION_V3, HeldIdentity, LogPage, MessageType, PagePlace, PeerRecord, SessionState,
+    Standing, V1Error, VerifiedCredential,
+};
 use proptest::collection::vec;
 use proptest::prelude::*;
 
 const PARAMS: FrameParams = FrameParams::PROVISIONAL;
 
-fn identity(seed: [u8; 32]) -> IdentityPublicKey {
-    IdentitySecretKey::from_seed(&seed).public_key()
-}
+/// The place of every LogPage here: the pages hold a log from its start.
+const DUE: Option<PagePlace> = Some(PagePlace::At(0));
 
 fn endpoint(seed: [u8; 32]) -> OnionServiceKey {
-    OnionServiceKey::from_bytes(identity(seed).as_bytes()).unwrap()
+    let key = ed25519_dalek::SigningKey::from_bytes(&seed).verifying_key();
+    OnionServiceKey::from_bytes(key.as_bytes()).unwrap()
 }
 
-/// A transport key made from arbitrary bytes: the top bit is cleared, and
-/// the few strings that are still not a valid key give `None`. The tests of
-/// this crate need no private half for it.
-fn transport(mut bytes: [u8; 32]) -> Option<TransportPublicKey> {
-    bytes[31] &= 0x7f;
-    TransportPublicKey::from_bytes(&bytes).ok()
+/// A pair of transport keys made from a small number. No test here holds
+/// the secrets: an encoded ML-KEM key of zero coefficients is valid, and
+/// its last 32 bytes may be anything.
+fn transport(key: u8) -> TransportKeys {
+    let mut x25519 = [key; 32];
+    x25519[31] = 0x40;
+    let mut mlkem = [0_u8; 1568];
+    mlkem[1536..].fill(key);
+    TransportKeys::new(
+        TransportPublicKey::from_bytes(&x25519).unwrap(),
+        MlKemPublicKey::from_bytes(&mlkem).unwrap(),
+    )
 }
 
-fn arb_card(with_invitation: bool) -> impl Strategy<Value = ContactCard> {
+fn authority(seed: u8) -> CompositeSecretKey {
+    CompositeSecretKey::from_seed(&[seed; COMPOSITE_SECRET_KEY_LEN]).unwrap()
+}
+
+/// The log of the identity of `seed`: its inception.
+fn log(seed: u8) -> KeyLog {
+    static MADE: LazyLock<Mutex<HashMap<u8, KeyLog>>> = LazyLock::new(Mutex::default);
+    MADE.lock()
+        .unwrap()
+        .entry(seed)
+        .or_insert_with(|| {
+            let kit = RecoveryKit::from_secret(&[seed; KIT_SECRET_LEN]).unwrap();
+            KeyLog::of_inception(KeyEvent::inception(&authority(seed), &kit).unwrap()).unwrap()
+        })
+        .clone()
+}
+
+/// A credential of the identity of `seed` with the transport keys `key`,
+/// at `epoch` and the endpoint `place`, made once: composite signatures
+/// are slow to make.
+fn credential(seed: u8, key: u8, epoch: u64, place: u8) -> VerifiedCredential {
+    type Made = HashMap<(u8, u8, u64, u8), VerifiedCredential>;
+    static MADE: LazyLock<Mutex<Made>> = LazyLock::new(Mutex::default);
+    if let Some(made) = MADE.lock().unwrap().get(&(seed, key, epoch, place)) {
+        return made.clone();
+    }
+    let made = monolith_protocol::v1::Credential::issue(
+        log(seed).head(),
+        &authority(seed),
+        EndpointEpoch::new(epoch).unwrap(),
+        &transport(key),
+        &endpoint([place; 32]),
+    )
+    .unwrap();
+    MADE.lock()
+        .unwrap()
+        .insert((seed, key, epoch, place), made.clone());
+    made
+}
+
+/// The bytes of a card with these fields and the right check bytes
+/// (`docs/PROTOCOL.md` section 11.1). A card is not signed: any identity,
+/// key state and transport commitment make one.
+fn card_bytes(
+    identity: [u8; 32],
+    key_state: [u8; 32],
+    commitment: [u8; 32],
+    epoch: u64,
+    endpoint_seed: [u8; 32],
+    capability: Option<[u8; 16]>,
+) -> Vec<u8> {
+    let mut bytes = vec![0x01, SUITE];
+    bytes.extend_from_slice(&identity);
+    bytes.extend_from_slice(&key_state);
+    bytes.extend_from_slice(&commitment);
+    bytes.extend_from_slice(&epoch.to_be_bytes());
+    bytes.extend_from_slice(&ENDPOINT_ONION_V3);
+    bytes.extend_from_slice(endpoint(endpoint_seed).as_bytes());
+    match capability {
+        Some(capability) => {
+            bytes.push(0x01);
+            bytes.extend_from_slice(&capability);
+        }
+        None => bytes.push(0x00),
+    }
+    let check = labelled_hash(label::CARD_CHECK, &[&bytes]);
+    bytes.extend_from_slice(&check[..4]);
+    bytes
+}
+
+fn arb_card(with_invitation: bool) -> impl Strategy<Value = Card> {
     (
         any::<[u8; 32]>(),
         any::<[u8; 32]>(),
         any::<[u8; 32]>(),
         1..=u64::MAX,
+        any::<[u8; 32]>(),
         any::<[u8; 16]>(),
     )
-        .prop_filter_map(
-            "keys coincide",
-            move |(identity_seed, transport_bytes, endpoint_seed, epoch, capability)| {
-                ContactCard::sign(
-                    &IdentitySecretKey::from_seed(&identity_seed),
-                    transport(transport_bytes)?,
-                    EndpointEpoch::new(epoch).unwrap(),
-                    EndpointSet::single(endpoint(endpoint_seed)),
-                    with_invitation.then(|| InvitationCapability::from_bytes(capability)),
-                )
-                .ok()
+        .prop_map(
+            move |(identity, key_state, commitment, epoch, endpoint_seed, capability)| {
+                Card::decode(&card_bytes(
+                    identity,
+                    key_state,
+                    commitment,
+                    epoch,
+                    endpoint_seed,
+                    with_invitation.then_some(capability),
+                ))
+                .unwrap()
             },
         )
 }
@@ -174,6 +256,23 @@ fn arb_name_candidate(max_chars: usize) -> impl Strategy<Value = String> {
         })
 }
 
+/// A few pages and endpoint updates, signed once: the messages that carry
+/// a log need a real one.
+static PAGES: LazyLock<Vec<Message>> = LazyLock::new(|| {
+    let mut messages = Vec::new();
+    for seed in [PEER, STRANGER] {
+        let page = LogPage::of_log(log(seed).events(), PagePlace::At(0)).unwrap();
+        messages.push(Message::LogPage(Box::new(page)));
+        for (key, epoch) in [(1, 1), (2, 9)] {
+            let update =
+                EndpointUpdate::new(&log(seed), credential(seed, key, epoch, 1).credential())
+                    .unwrap();
+            messages.push(Message::EndpointUpdate(Box::new(update)));
+        }
+    }
+    messages
+});
+
 fn arb_message() -> impl Strategy<Value = Message> {
     let id = any::<[u8; 16]>();
     prop_oneof![
@@ -205,7 +304,8 @@ fn arb_message() -> impl Strategy<Value = Message> {
             display_name: DisplayName::new(&name).unwrap(),
             profile_text: ProfileText::new(&text.into_iter().collect::<String>()).unwrap(),
         }),
-        arb_card(false).prop_map(|card| Message::EndpointUpdate(Box::new(card))),
+        prop::sample::select(PAGES.clone()),
+        any::<u64>().prop_map(Message::LogRequest),
         (id, 0..=MAX_FILE_SIZE, vec(plain_char(), 1..40)).prop_filter_map(
             "filename",
             |(id, size, name)| {
@@ -242,7 +342,7 @@ fn arb_standing() -> impl Strategy<Value = Standing> {
         Standing::None,
         Standing::Declined,
         Standing::Blocked,
-        Standing::StaleCard,
+        Standing::StaleCredential,
         Standing::PendingSuccessor,
         Standing::Requested,
         Standing::Accepted,
@@ -254,106 +354,124 @@ fn arb_standing() -> impl Strategy<Value = Standing> {
 // ---------------------------------------------------------------------------
 
 /// Seed of the identity of the peer of a test session.
-const PEER: [u8; 32] = [0x51; 32];
+const PEER: u8 = 0x51;
 
 /// Seed of an identity that is not the peer.
-const STRANGER: [u8; 32] = [0x77; 32];
+const STRANGER: u8 = 0x77;
 
-/// A card of the identity of `seed`. `variant` 0 is the card the identity
-/// presents in the handshake. Variant 1 is a later card with the same
-/// transport key and another endpoint. Variant 2 states another transport
-/// key.
-fn sample_card(seed: [u8; 32], variant: u8) -> ContactCard {
-    let mut endpoint_seed = seed;
-    endpoint_seed[0] ^= 0xff;
-    endpoint_seed[1] ^= variant;
-    let mut transport_bytes = seed;
-    if variant == 2 {
-        transport_bytes[0] ^= 0x01;
-    }
-    ContactCard::sign(
-        &IdentitySecretKey::from_seed(&seed),
-        transport(transport_bytes).unwrap(),
-        EndpointEpoch::new(u64::from(variant) + 1).unwrap(),
-        EndpointSet::single(endpoint(endpoint_seed)),
-        None,
+/// The seed of the local identity of the test sessions.
+const LOCAL: u8 = 0x10;
+
+/// A credential of the identity of `seed`. `variant` 0 is the credential
+/// that authenticates it in the handshake. Variant 1 is a later one with
+/// the same transport keys and another endpoint. Variant 2 states other
+/// transport keys.
+fn sample_credential(seed: u8, variant: u8) -> VerifiedCredential {
+    let key = if variant == 2 { 2 } else { 1 };
+    credential(
+        seed,
+        key,
+        u64::from(variant) + 1,
+        1 + u8::from(variant == 1),
     )
-    .unwrap()
 }
 
 /// One message of every type, in the order of `MessageType::ALL`. The card
-/// inside them is the given one.
-fn samples(card: ContactCard) -> Vec<Message> {
+/// of the request and the credential of the endpoint update are those of
+/// `credential`.
+fn samples(credential: &VerifiedCredential) -> Vec<Message> {
     let transfer = TransferId::from_bytes([3; 16]);
     let id = MessageId::from_bytes([4; 16]);
-    let all = vec![
-        Message::Close,
-        Message::Ping([1; 8]),
-        Message::Pong([1; 8]),
-        Message::ContactRequest(Box::new(ContactRequest {
-            card: card.clone(),
-            invitation: None,
-            display_name: DisplayName::new("Peer").unwrap(),
-            introduction: IntroductionText::new("hello").unwrap(),
-        })),
-        Message::ContactAccept,
-        Message::ChatMessage {
-            id,
-            text: ChatText::new("hi").unwrap(),
-        },
-        Message::MessageAck(id),
-        Message::Profile {
-            display_name: DisplayName::new("Peer").unwrap(),
-            profile_text: ProfileText::new("").unwrap(),
-        },
-        Message::EndpointUpdate(Box::new(card)),
-        Message::FileOffer {
-            transfer,
-            size: 1,
-            filename: Filename::new("a.txt").unwrap(),
-        },
-        Message::FileAccept {
-            transfer,
-            offset: 0,
-        },
-        Message::FileReject(transfer),
-        Message::FileChunk(FileChunk::new(transfer, vec![1]).unwrap()),
-        Message::FileComplete {
-            transfer,
-            digest: [5; 32],
-        },
-        Message::FileAbort(transfer),
-    ];
+    let log = log(if *credential.identity() == *PEER_IDENTITY {
+        PEER
+    } else {
+        STRANGER
+    });
+    let all: Vec<Message> = MessageType::ALL
+        .iter()
+        .map(|message_type| match message_type {
+            MessageType::Close => Message::Close,
+            MessageType::Ping => Message::Ping([1; 8]),
+            MessageType::Pong => Message::Pong([1; 8]),
+            MessageType::ContactRequest => Message::ContactRequest(Box::new(ContactRequest {
+                card: Card::for_credential(credential.credential(), None),
+                invitation: None,
+                display_name: DisplayName::new("Peer").unwrap(),
+                introduction: IntroductionText::new("hello").unwrap(),
+            })),
+            MessageType::ContactAccept => Message::ContactAccept,
+            MessageType::ChatMessage => Message::ChatMessage {
+                id,
+                text: ChatText::new("hi").unwrap(),
+            },
+            MessageType::MessageAck => Message::MessageAck(id),
+            MessageType::Profile => Message::Profile {
+                display_name: DisplayName::new("Peer").unwrap(),
+                profile_text: ProfileText::new("").unwrap(),
+            },
+            MessageType::EndpointUpdate => Message::EndpointUpdate(Box::new(
+                EndpointUpdate::new(&log, credential.credential()).unwrap(),
+            )),
+            MessageType::LogRequest => Message::LogRequest(0),
+            MessageType::LogPage => Message::LogPage(Box::new(
+                LogPage::of_log(log.events(), PagePlace::At(0)).unwrap(),
+            )),
+            MessageType::FileOffer => Message::FileOffer {
+                transfer,
+                size: 1,
+                filename: Filename::new("a.txt").unwrap(),
+            },
+            MessageType::FileAccept => Message::FileAccept {
+                transfer,
+                offset: 0,
+            },
+            MessageType::FileReject => Message::FileReject(transfer),
+            MessageType::FileChunk => {
+                Message::FileChunk(FileChunk::new(transfer, vec![1]).unwrap())
+            }
+            MessageType::FileComplete => Message::FileComplete {
+                transfer,
+                digest: [5; 32],
+            },
+            MessageType::FileAbort => Message::FileAbort(transfer),
+        })
+        .collect();
     let types: Vec<MessageType> = all.iter().map(Message::message_type).collect();
     assert_eq!(types, MessageType::ALL);
     all
 }
 
-/// The card the peer presents in the handshake of the test sessions.
-static PEER_CARD: LazyLock<ContactCard> = LazyLock::new(|| sample_card(PEER, 0));
-static FROM_PEER: LazyLock<Vec<Message>> = LazyLock::new(|| samples(PEER_CARD.clone()));
-/// Messages of the peer that carry a later card of it, with the same
-/// transport key.
-static FROM_PEER_LATER: LazyLock<Vec<Message>> = LazyLock::new(|| samples(sample_card(PEER, 1)));
-/// Messages of the peer that carry a card of it with another transport key.
-static FROM_PEER_REKEYED: LazyLock<Vec<Message>> = LazyLock::new(|| samples(sample_card(PEER, 2)));
-static FROM_STRANGER: LazyLock<Vec<Message>> = LazyLock::new(|| samples(sample_card(STRANGER, 0)));
-static PEER_IDENTITY: LazyLock<IdentityPublicKey> = LazyLock::new(|| identity(PEER));
-
-/// The seed of the local identity of the test sessions.
-const LOCAL: [u8; 32] = [0x10; 32];
+/// The credential that authenticates the peer in the handshake of the test
+/// sessions.
+static PEER_CREDENTIAL: LazyLock<VerifiedCredential> = LazyLock::new(|| sample_credential(PEER, 0));
+static PEER_IDENTITY: LazyLock<Identity> = LazyLock::new(|| *PEER_CREDENTIAL.identity());
+static FROM_PEER: LazyLock<Vec<Message>> = LazyLock::new(|| samples(&PEER_CREDENTIAL));
+/// Messages of the peer that carry a later credential of it, with the same
+/// transport keys.
+static FROM_PEER_LATER: LazyLock<Vec<Message>> =
+    LazyLock::new(|| samples(&sample_credential(PEER, 1)));
+/// Messages of the peer that carry a credential of it with other transport
+/// keys.
+static FROM_PEER_REKEYED: LazyLock<Vec<Message>> =
+    LazyLock::new(|| samples(&sample_credential(PEER, 2)));
+static FROM_STRANGER: LazyLock<Vec<Message>> =
+    LazyLock::new(|| samples(&sample_credential(STRANGER, 0)));
 
 /// The local identity of the test sessions.
-static LOCAL_IDENTITY: LazyLock<IdentityPublicKey> = LazyLock::new(|| identity(LOCAL));
+static LOCAL_IDENTITY: LazyLock<Identity> = LazyLock::new(|| log(LOCAL).identity());
 
-/// Returns true if the message carries a card that an inbound session with
-/// the peer must refuse. This restates `docs/PROTOCOL.md` sections 8.3 and
-/// 8.8: the card of a request is the card of the handshake; the card of an
-/// endpoint update is any card of the peer's identity.
+/// Returns true if the message carries a card or a credential that a
+/// session with the peer must refuse. This restates `docs/PROTOCOL.md`
+/// sections 8.3 and 8.8: the card of a request states the credential of
+/// the handshake; the credential of an endpoint update is any credential of
+/// the peer's identity.
 fn has_foreign_card(message: &Message) -> bool {
     match message {
-        Message::ContactRequest(request) => request.card != *PEER_CARD,
-        Message::EndpointUpdate(card) => card.identity() != PEER_CARD.identity(),
+        Message::ContactRequest(request) => {
+            request.card.with_capability(None)
+                != Card::for_credential(PEER_CREDENTIAL.credential(), None)
+        }
+        Message::EndpointUpdate(update) => update.credential().identity() != &*PEER_IDENTITY,
         _ => false,
     }
 }
@@ -362,8 +480,9 @@ fn has_foreign_card(message: &Message) -> bool {
 ///
 /// Uniformly chosen message types end almost every session at the first
 /// message, because most types are illegal before confirmation. The
-/// messages that keep a session going, and the ones that carry a card of
-/// another identity, are therefore drawn more often than the rest.
+/// messages that keep a session going, and the ones that carry a card or a
+/// credential of another identity, are therefore drawn more often than the
+/// rest.
 fn arb_session_message() -> impl Strategy<Value = Message> {
     let peer =
         |message_type: MessageType| -> Message { FROM_PEER[type_index(message_type)].clone() };
@@ -384,6 +503,7 @@ fn arb_session_message() -> impl Strategy<Value = Message> {
         1 => Just(later(MessageType::EndpointUpdate)),
         1 => Just(rekeyed(MessageType::ContactRequest)),
         1 => Just(rekeyed(MessageType::EndpointUpdate)),
+        2 => Just(peer(MessageType::LogRequest)),
         8 => (0..MessageType::ALL.len()).prop_map(|index| FROM_PEER[index].clone()),
     ]
 }
@@ -428,11 +548,26 @@ fn apply(session: &mut Session, event: &Event) -> Result<Vec<Action>, ProtocolEr
     }
 }
 
+/// Takes `session` through the first `steps` of the steps that lead to
+/// authentication.
+fn advance(session: &mut Session, steps: u8) {
+    if steps >= 1 {
+        session.stream_established().unwrap();
+    }
+    if steps >= 2 {
+        session.handshake_completed().unwrap();
+    }
+    if steps >= 3 {
+        session.log_exchanged().unwrap();
+    }
+}
+
 fn authenticated(standing: Standing) -> (Session, Vec<Action>) {
     let mut session = Session::inbound(*LOCAL_IDENTITY);
-    session.stream_established().unwrap();
-    session.handshake_completed().unwrap();
-    let first = session.authenticated(PEER_CARD.clone(), standing).unwrap();
+    advance(&mut session, 3);
+    let first = session
+        .authenticated(PEER_CREDENTIAL.clone(), standing)
+        .unwrap();
     (session, first)
 }
 
@@ -462,6 +597,14 @@ fn transcript(standing: Standing, events: &[Event]) -> Transcript {
         }
     }
     (seen, outcome, session.state())
+}
+
+/// The longest outer frame `expected` takes.
+fn outer_limit(expected: Expected) -> usize {
+    (0..=usize::from(u16::MAX))
+        .rev()
+        .find(|len| PARAMS.check_outer_len(*len, expected).is_ok())
+        .unwrap()
 }
 
 // ---------------------------------------------------------------------------
@@ -540,7 +683,7 @@ proptest! {
     #[test]
     fn messages_round_trip(message in arb_message()) {
         let body = message.encode_body().unwrap();
-        let decoded = Message::decode(message.message_type(), &body).unwrap();
+        let decoded = Message::decode(message.message_type(), &body, DUE).unwrap();
         prop_assert_eq!(&decoded, &message);
         prop_assert_eq!(decoded.encode_body().unwrap(), body);
     }
@@ -552,7 +695,7 @@ proptest! {
     ) {
         // Arbitrary bytes almost never decode; this is a check for panics.
         // The properties below start from valid bodies.
-        if let Ok(message) = Message::decode(message_type, &body) {
+        if let Ok(message) = Message::decode(message_type, &body, DUE) {
             prop_assert_eq!(message.encode_body().unwrap(), body);
         }
     }
@@ -569,7 +712,7 @@ proptest! {
         }
         let index = position.index(body.len());
         body[index] = value;
-        if let Ok(decoded) = Message::decode(message.message_type(), &body) {
+        if let Ok(decoded) = Message::decode(message.message_type(), &body, DUE) {
             prop_assert_eq!(decoded.encode_body().unwrap(), body);
         }
     }
@@ -585,11 +728,11 @@ proptest! {
         let body = message.encode_body().unwrap();
         if !body.is_empty() {
             let short = &body[..cut.index(body.len())];
-            prop_assert!(Message::decode(message.message_type(), short).is_err());
+            prop_assert!(Message::decode(message.message_type(), short, DUE).is_err());
         }
         let mut long = body;
         long.extend_from_slice(&extra);
-        prop_assert!(Message::decode(message.message_type(), &long).is_err());
+        prop_assert!(Message::decode(message.message_type(), &long, DUE).is_err());
     }
 
     #[test]
@@ -600,24 +743,24 @@ proptest! {
         // The bytes of one message offered as another type: rejected, or a
         // valid message of that type with exactly this encoding.
         let body = message.encode_body().unwrap();
-        if let Ok(decoded) = Message::decode(other, &body) {
+        if let Ok(decoded) = Message::decode(other, &body, DUE) {
             prop_assert_eq!(decoded.message_type(), other);
             prop_assert_eq!(decoded.encode_body().unwrap(), body);
         }
     }
 
     // -----------------------------------------------------------------------
-    // Contact cards
+    // Cards
     // -----------------------------------------------------------------------
 
     #[test]
     fn cards_round_trip_in_both_forms(card in arb_card(true), plain in arb_card(false)) {
         for card in [card, plain] {
             let bytes = card.encode();
-            prop_assert_eq!(&ContactCard::decode(&bytes).unwrap(), &card);
+            prop_assert_eq!(&Card::decode(&bytes).unwrap(), &card);
             let text = card.to_text();
-            prop_assert_eq!(&ContactCard::from_text(&text).unwrap(), &card);
-            prop_assert_eq!(&ContactCard::from_text(&text.to_ascii_lowercase()).unwrap(), &card);
+            prop_assert_eq!(&Card::from_text(&text).unwrap(), &card);
+            prop_assert_eq!(&Card::from_text(&text.to_ascii_lowercase()).unwrap(), &card);
         }
     }
 
@@ -625,85 +768,60 @@ proptest! {
     fn arbitrary_bytes_do_not_panic_the_card_decoder(
         bytes in prop_oneof![
             vec(any::<u8>(), 0..200),
-            vec(any::<u8>(), 171),
-            vec(any::<u8>(), 187),
+            vec(any::<u8>(), CARD_LEN),
+            vec(any::<u8>(), CARD_WITH_CAPABILITY_LEN),
         ],
     ) {
-        // Arbitrary bytes stop at the length or the version byte. This is a
-        // check for panics; the next property gets to the signature.
-        prop_assert!(ContactCard::decode(&bytes).is_err());
+        // Arbitrary bytes stop at the length, the version or the check
+        // bytes. This is a check for panics; the next property gets past
+        // the check bytes.
+        prop_assert!(Card::decode(&bytes).is_err());
     }
 
     #[test]
-    fn a_well_formed_card_with_another_signature_is_rejected(
-        identity_seed in any::<[u8; 32]>(),
-        transport_bytes in any::<[u8; 32]>(),
-        endpoint_seed in any::<[u8; 32]>(),
+    fn a_well_formed_card_with_other_check_bytes_is_rejected(
+        identity in any::<[u8; 32]>(),
+        key_state in any::<[u8; 32]>(),
+        commitment in any::<[u8; 32]>(),
         epoch in 1..=u64::MAX,
+        endpoint_seed in any::<[u8; 32]>(),
         capability in proptest::option::of(any::<[u8; 16]>()),
-        signature in prop_oneof![
-            // Arbitrary bytes.
-            (any::<[u8; 32]>(), any::<[u8; 32]>()).prop_map(|(r, s)| [r, s].concat()),
-            // A real signature by the same identity over something else.
-            vec(any::<u8>(), 0..120).prop_map(|message| vec![0xff; 64].into_iter().chain(message).collect()),
-        ],
+        check in any::<[u8; 4]>(),
         as_text in any::<bool>(),
     ) {
-        // Every field is valid: version, keys, epoch, count, flags, length.
-        // Only the signature is not the right one, so the decoder runs
-        // every check and fails at the last.
-        prop_assume!(identity_seed != endpoint_seed);
-        let secret = IdentitySecretKey::from_seed(&identity_seed);
-        let transport_key = transport(transport_bytes);
-        prop_assume!(transport_key.is_some());
-        let transport_key = transport_key.unwrap();
-        prop_assume!(!transport_key.is_montgomery_form_of(secret.public_key().as_bytes()));
-        prop_assume!(!transport_key.is_montgomery_form_of(endpoint(endpoint_seed).as_bytes()));
-        let mut bytes = vec![0x01];
-        bytes.extend_from_slice(secret.public_key().as_bytes());
-        bytes.extend_from_slice(transport_key.as_bytes());
-        bytes.extend_from_slice(&epoch.to_be_bytes());
-        bytes.push(1);
-        bytes.extend_from_slice(endpoint(endpoint_seed).as_bytes());
-        match capability {
-            Some(capability) => {
-                bytes.push(0x01);
-                bytes.extend_from_slice(&capability);
-            }
-            None => bytes.push(0x00),
-        }
-        if signature.len() == 64 {
-            bytes.extend_from_slice(&signature);
-        } else {
-            // The marker is followed by the message to sign instead.
-            bytes.extend_from_slice(secret.sign(&signature[64..]).as_bytes());
-        }
-
+        // Every field is valid: version, suite, endpoint type, flags, epoch,
+        // endpoint, length. Only the check bytes are not the right ones, so
+        // the decoder fails where it compares them, before the rest.
+        let mut bytes = card_bytes(identity, key_state, commitment, epoch, endpoint_seed, capability);
+        let at = bytes.len() - 4;
+        prop_assume!(bytes[at..] != check);
+        bytes[at..].copy_from_slice(&check);
         let result = if as_text {
-            ContactCard::from_text(&format!("MONOLITH1:{}", base32::encode(&bytes)))
+            Card::from_text(&format!("{CARD_TEXT_PREFIX}{}", base32::encode(&bytes)))
         } else {
-            ContactCard::decode(&bytes)
+            Card::decode(&bytes)
         };
-        prop_assert_eq!(result, Err(ProtocolError::BadSignature));
+        prop_assert!(matches!(result, Err(V1Error::CheckBytes)), "{:?}", result);
     }
 
     #[test]
     fn a_card_with_a_forged_field_is_rejected(
         card in arb_card(true),
         other in arb_card(true),
-        field in 0..7_usize,
+        field in 0..8_usize,
     ) {
         // Every field of one valid card replaced by the same field of
         // another valid card, so that each field on its own is well formed
-        // and only the signature can tell: identity key, transport key,
-        // epoch, endpoint, capability, signature, half of the signature.
-        let ranges = [1..33, 33..65, 65..73, 74..106, 107..123, 123..187, 123..155];
+        // and only the check bytes can tell: identity, key state, transport
+        // commitment, epoch, endpoint, capability, check bytes, half of the
+        // check bytes.
+        let ranges = [2..34, 34..66, 66..98, 98..106, 108..140, 141..157, 157..161, 157..159];
         let range = ranges[field].clone();
         let mut bytes = card.encode();
         let donor = other.encode();
         prop_assume!(bytes[range.clone()] != donor[range.clone()]);
         bytes[range.clone()].copy_from_slice(&donor[range]);
-        prop_assert!(ContactCard::decode(&bytes).is_err());
+        prop_assert!(Card::decode(&bytes).is_err());
     }
 
     #[test]
@@ -715,26 +833,26 @@ proptest! {
         let mut bytes = card.encode();
         let index = position.index(bytes.len());
         bytes[index] ^= flip;
-        prop_assert!(ContactCard::decode(&bytes).is_err());
+        prop_assert!(Card::decode(&bytes).is_err());
     }
 
     #[test]
     fn arbitrary_text_is_not_a_card(text in "\\PC{0,300}") {
-        prop_assert!(ContactCard::from_text(&text).is_err());
+        prop_assert!(Card::from_text(&text).is_err());
     }
 
     #[test]
     fn well_formed_text_of_arbitrary_bytes_is_not_a_card(
-        bytes in prop_oneof![vec(any::<u8>(), 171), vec(any::<u8>(), 187)],
+        bytes in prop_oneof![vec(any::<u8>(), CARD_LEN), vec(any::<u8>(), CARD_WITH_CAPABILITY_LEN)],
         lower in any::<bool>(),
     ) {
         // The prefix and the base32 are right, so the text parser hands
         // the bytes to the card decoder, which stops early as above.
-        let mut text = format!("MONOLITH1:{}", base32::encode(&bytes));
+        let mut text = format!("{CARD_TEXT_PREFIX}{}", base32::encode(&bytes));
         if lower {
             text = text.to_ascii_lowercase();
         }
-        prop_assert!(ContactCard::from_text(&text).is_err());
+        prop_assert!(Card::from_text(&text).is_err());
     }
 
     #[test]
@@ -744,91 +862,94 @@ proptest! {
         symbol in prop::sample::select("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".chars().collect::<Vec<_>>()),
     ) {
         let text = card.to_text();
-        let prefix = "MONOLITH1:".len();
+        let prefix = CARD_TEXT_PREFIX.len();
         let index = prefix + position.index(text.len() - prefix);
         let mut chars: Vec<char> = text.chars().collect();
         prop_assume!(chars[index] != symbol);
         chars[index] = symbol;
         let changed: String = chars.into_iter().collect();
-        prop_assert!(ContactCard::from_text(&changed).is_err());
+        prop_assert!(Card::from_text(&changed).is_err());
     }
 
     #[test]
     fn the_standing_of_an_inbound_peer_follows_the_table(
         record in 0..5_usize,
-        pinned_epoch in 1..6_u64,
+        held_epoch in 1..6_u64,
         presented_epoch in 1..6_u64,
         other_transport in any::<bool>(),
         other_endpoint in any::<bool>(),
     ) {
-        // PROTOCOL.md 6.2, restated: without a contact record the card is
-        // not compared. With one, the active key with a newer or the same
-        // card keeps the record, a newer key without continuity is pending,
-        // and everything else is the stale-card standing.
-        let card = |epoch: u64, changed_transport: bool, changed_endpoint: bool| {
-            let mut transport_bytes = PEER;
-            transport_bytes[0] ^= u8::from(changed_transport);
-            let mut endpoint_seed = PEER;
-            endpoint_seed[0] ^= 0xff;
-            endpoint_seed[1] ^= u8::from(changed_endpoint);
-            ContactCard::sign(
-                &IdentitySecretKey::from_seed(&PEER),
-                transport(transport_bytes).unwrap(),
-                EndpointEpoch::new(epoch).unwrap(),
-                EndpointSet::single(endpoint(endpoint_seed)),
-                None,
-            )
-            .unwrap()
-        };
-        let pinned = card(pinned_epoch, false, false);
-        let presented = card(presented_epoch, other_transport, other_endpoint);
-        let same_content = !other_transport && !other_endpoint;
-
-        let change = if presented_epoch > pinned_epoch {
-            CardChange::Newer
-        } else if presented_epoch < pinned_epoch {
-            CardChange::Stale
-        } else if same_content {
-            CardChange::Unchanged
+        // PROTOCOL.md 6.2, restated for a record that holds one credential
+        // and no successor: without a contact record the credential is not
+        // compared. With one, the same position with the same statement
+        // keeps the record and another statement there is a conflict; the
+        // active keys at another position keep the record; other keys at a
+        // later position are a pending successor, and at an earlier one
+        // stale. The table with successors is
+        // `every_kind_of_record_and_every_credential` in the crate.
+        let held = credential(PEER, 1, held_epoch, 1);
+        let presented = credential(
+            PEER,
+            1 + u8::from(other_transport),
+            presented_epoch,
+            1 + u8::from(other_endpoint),
+        );
+        let same_statement = !other_transport && !other_endpoint;
+        let change = if presented_epoch == held_epoch {
+            if same_statement {
+                CredentialChange::Unchanged
+            } else {
+                CredentialChange::Conflict
+            }
+        } else if !other_transport {
+            if presented_epoch > held_epoch {
+                CredentialChange::Advanced
+            } else {
+                CredentialChange::Superseded
+            }
+        } else if presented_epoch > held_epoch {
+            CredentialChange::Pending
         } else {
-            CardChange::Conflict
+            CredentialChange::Stale
         };
-        prop_assert_eq!(evaluate_card(&pinned, &presented), Ok(change));
 
-        let mut credentials = Credentials::new(pinned.clone());
-        let (mut record, as_recorded) = match record {
+        let mut contact = HeldIdentity::of_request(log(PEER), held).unwrap();
+        let (record, as_recorded) = match record {
             0 => (PeerRecord::None, Standing::None),
             1 => (PeerRecord::Declined, Standing::Declined),
             2 => (PeerRecord::Blocked, Standing::Blocked),
-            3 => (PeerRecord::Requested(&mut credentials), Standing::Requested),
-            _ => (PeerRecord::Accepted(&mut credentials), Standing::Accepted),
+            3 => (PeerRecord::Requested(&mut contact), Standing::Requested),
+            _ => (PeerRecord::Accepted(&mut contact), Standing::Accepted),
         };
-        let expected = if !as_recorded.is_contact_record() {
+        let expected = if !as_recorded.is_contact() {
             Admission { standing: as_recorded, change: None }
         } else {
-            let (standing, credential) = match change {
-                CardChange::Unchanged => (as_recorded, CredentialChange::Unchanged),
-                CardChange::Newer if !other_transport => (as_recorded, CredentialChange::Advanced),
-                CardChange::Newer => (Standing::PendingSuccessor, CredentialChange::Pending),
-                CardChange::Conflict => (Standing::StaleCard, CredentialChange::Conflict),
-                CardChange::Stale if !other_transport => (as_recorded, CredentialChange::Superseded),
-                CardChange::Stale => (Standing::StaleCard, CredentialChange::Stale),
+            let standing = match change {
+                CredentialChange::Unchanged
+                | CredentialChange::Advanced
+                | CredentialChange::Superseded => as_recorded,
+                CredentialChange::Pending => Standing::PendingSuccessor,
+                _ => Standing::StaleCredential,
             };
-            Admission { standing, change: Some(credential) }
+            Admission { standing, change: Some(change) }
         };
-        let admitted = record.admit(&presented);
+        let admitted = record.admit(&presented, Some(&log(PEER))).unwrap();
         prop_assert_eq!(admitted, Ok(expected));
 
-        // Nothing that is not the active key of a contact leaves the peer
-        // with a standing that can become a contact session; an older card
-        // of the active key does.
-        if other_transport || matches!(change, CardChange::Conflict) {
-            prop_assert!(!admitted.unwrap().standing.is_contact_record());
+        // Nothing that is not the active keys of a contact leaves the peer
+        // with a standing that can become a contact session; an older
+        // credential of the active keys does.
+        if other_transport || change == CredentialChange::Conflict {
+            prop_assert!(!admitted.unwrap().standing.is_contact());
         }
         // The record of another identity is refused.
-        let stranger = sample_card(STRANGER, 0);
-        if as_recorded.is_contact_record() {
-            prop_assert_eq!(record.admit(&stranger), Err(ProtocolError::IdentityMismatch));
+        if as_recorded.is_contact() {
+            let mut contact = HeldIdentity::of_request(log(PEER), credential(PEER, 1, held_epoch, 1)).unwrap();
+            let stranger = sample_credential(STRANGER, 0);
+            prop_assert!(matches!(
+                PeerRecord::Accepted(&mut contact).admit(&stranger, Some(&log(STRANGER))),
+                Err(V1Error::WrongIdentity)
+            ));
         }
     }
 
@@ -843,7 +964,7 @@ proptest! {
             chars.insert(at, gap);
         }
         let spaced: String = chars.into_iter().collect();
-        prop_assert_eq!(ContactCard::from_text(&spaced), Ok(card));
+        prop_assert_eq!(Card::from_text(&spaced).unwrap(), card);
     }
 
 }
@@ -864,7 +985,7 @@ proptest! {
         let plaintext = encode_plaintext(&PARAMS, message_type, &body).unwrap();
         prop_assert_eq!(plaintext.len() % 1024, 0);
         let (decoded_type, decoded_body) =
-            decode_plaintext(&PARAMS, SessionState::AuthenticatedContact, &plaintext).unwrap();
+            decode_plaintext(&PARAMS, Expected::new(SessionState::AuthenticatedContact, DUE), &plaintext).unwrap();
         prop_assert_eq!(decoded_type, message_type);
         prop_assert_eq!(decoded_body, &body[..]);
     }
@@ -888,7 +1009,7 @@ proptest! {
         let index = position.unwrap_or_else(|| anywhere.index(plaintext.len()));
         plaintext[index] = value;
         if let Ok((decoded_type, decoded_body)) =
-            decode_plaintext(&PARAMS, SessionState::AuthenticatedContact, &plaintext)
+            decode_plaintext(&PARAMS, Expected::new(SessionState::AuthenticatedContact, DUE), &plaintext)
         {
             prop_assert_eq!(
                 encode_plaintext(&PARAMS, decoded_type, decoded_body).unwrap(),
@@ -943,7 +1064,9 @@ proptest! {
         body in vec(any::<u8>(), 0..700),
         state in prop::sample::select(vec![
             SessionState::Connecting,
+            SessionState::Fetch,
             SessionState::CryptoHandshake,
+            SessionState::LogExchange,
             SessionState::IdentityAuth,
             SessionState::AuthenticatedUnknown,
             SessionState::AuthenticatedContact,
@@ -951,11 +1074,12 @@ proptest! {
             SessionState::Closed,
         ]),
     ) {
-        // A well-formed one-block frame of any type in any state is
-        // accepted exactly when the type is legal in that state.
+        // A well-formed one-block frame of any type in any state where no
+        // page is due is accepted exactly when the type is legal there.
         let plaintext = encode_plaintext(&PARAMS, message_type, &body).unwrap();
-        let accepted = decode_plaintext(&PARAMS, state, &plaintext).is_ok();
-        prop_assert_eq!(accepted, message_type.may_be_received_in(state));
+        let expected = Expected::from(state);
+        let accepted = decode_plaintext(&PARAMS, expected, &plaintext).is_ok();
+        prop_assert_eq!(accepted, expected.permits(message_type));
     }
 
     #[test]
@@ -989,7 +1113,7 @@ proptest! {
             }
         }
 
-        let limit = PARAMS.max_plaintext_len_in(state) + PARAMS.overhead();
+        let limit = outer_limit(state.into());
         let mut decoder = OuterDecoder::new(PARAMS);
         'outer: for chunk in stream.chunks(piece) {
             let mut rest = chunk;
@@ -1024,7 +1148,7 @@ proptest! {
         let payloads: Vec<Vec<u8>> = sizes
             .iter()
             .enumerate()
-            .map(|(i, blocks)| vec![u8::try_from(i).unwrap(); blocks * 1024 + 16])
+            .map(|(i, blocks)| vec![u8::try_from(i).unwrap(); blocks * 1024 + PARAMS.overhead()])
             .collect();
         let mut stream = Vec::new();
         for payload in &payloads {
@@ -1057,6 +1181,7 @@ proptest! {
         let (mut session, _) = authenticated(standing);
         for event in &events {
             let before = session.state();
+            let expected = session.expected();
             let standing_before = session.standing();
             let result = apply(&mut session, event);
             let after = session.state();
@@ -1069,13 +1194,14 @@ proptest! {
                 SessionState::AuthenticatedUnknown | SessionState::AuthenticatedContact
             );
             if let Event::Receive(message) = event {
-                let legal = message.message_type().may_be_received_in(before);
+                let legal = expected.permits(message.message_type());
                 if live && !legal {
                     prop_assert_eq!(&result, &Err(ProtocolError::MessageNotPermitted));
                 }
-                if legal && has_foreign_card(message) {
-                    // Whatever the standing: the card check comes right
-                    // after the state gate and before anything else.
+                if live && legal && has_foreign_card(message) {
+                    // Whatever the standing: the check of the card or the
+                    // credential comes right after the state gate and
+                    // before anything else.
                     prop_assert_eq!(&result, &Err(ProtocolError::IdentityMismatch));
                 }
             }
@@ -1108,12 +1234,16 @@ proptest! {
                         prop_assert_eq!(after, SessionState::AuthenticatedContact);
                         prop_assert_eq!(session.standing(), Standing::Accepted);
                     }
+                    // Nothing of the local identity's own log is taken on a
+                    // session that is not restoring it.
+                    prop_assert!(!actions.contains(&Action::Restore));
                     for action in &actions {
                         // Whatever the session says to send, it also allows.
                         let sent = match action {
                             Action::SendContactAccept => MessageType::ContactAccept,
                             Action::SendContactRequest => MessageType::ContactRequest,
                             Action::SendClose => MessageType::Close,
+                            Action::SendLogPage(_) => MessageType::LogPage,
                             _ => continue,
                         };
                         prop_assert!(session.may_send(sent), "{:?} in {:?}", action, after);
@@ -1136,21 +1266,17 @@ proptest! {
     #[test]
     fn a_session_that_is_not_authenticated_delivers_nothing(
         messages in vec(arb_session_message(), 1..12),
-        steps in 0..=2_u8,
+        steps in 0..=3_u8,
     ) {
         let mut session = Session::inbound(*LOCAL_IDENTITY);
-        if steps >= 1 {
-            session.stream_established().unwrap();
-        }
-        if steps >= 2 {
-            session.handshake_completed().unwrap();
-        }
+        advance(&mut session, steps);
         for message in &messages {
             if let Ok(actions) = session.receive(message) {
                 prop_assert!(!actions.contains(&Action::Deliver));
                 prop_assert!(!actions.contains(&Action::MarkAccepted));
                 prop_assert!(!actions.contains(&Action::ConsiderRequest));
                 prop_assert!(!actions.contains(&Action::Confirmed));
+                prop_assert!(!actions.contains(&Action::Restore));
             }
             prop_assert!(!session.state().is_authenticated());
             prop_assert_eq!(session.peer(), None);
@@ -1159,7 +1285,7 @@ proptest! {
 
     #[test]
     fn a_session_is_authenticated_only_after_the_handshake_and_as_the_right_identity(
-        steps in 0..=2_u8,
+        steps in 0..=3_u8,
         outbound in any::<bool>(),
         claim in 0..3_u8,
         standing in arb_standing(),
@@ -1167,27 +1293,22 @@ proptest! {
         // The handshake layer reports the peer, a stranger or the local
         // identity as authenticated, on a session that got some way into
         // the handshake. That is accepted in one case only: the handshake
-        // finished, the identity is not the local one, and a session that
-        // dialed the peer is not told about anybody else.
+        // and the log are done, the identity is not the local one, and a
+        // session that dialed the peer is not told about anybody else.
         let mut session = if outbound {
             Session::outbound(*LOCAL_IDENTITY, *PEER_IDENTITY)
         } else {
             Session::inbound(*LOCAL_IDENTITY)
         };
-        if steps >= 1 {
-            session.stream_established().unwrap();
-        }
-        if steps >= 2 {
-            session.handshake_completed().unwrap();
-        }
-        let card = match claim {
-            0 => PEER_CARD.clone(),
-            1 => sample_card(STRANGER, 0),
-            _ => sample_card(LOCAL, 0),
+        advance(&mut session, steps);
+        let credential = match claim {
+            0 => PEER_CREDENTIAL.clone(),
+            1 => sample_credential(STRANGER, 0),
+            _ => credential(LOCAL, 3, 1, 3),
         };
-        let claimed = *card.identity();
-        let outcome = session.authenticated(card, standing);
-        let accepted = steps == 2 && claim != 2 && !(outbound && claim == 1);
+        let claimed = *credential.identity();
+        let outcome = session.authenticated(credential, standing);
+        let accepted = steps == 3 && claim != 2 && !(outbound && claim == 1);
         if accepted {
             prop_assert!(outcome.is_ok());
             prop_assert_eq!(session.state(), SessionState::AuthenticatedUnknown);
@@ -1213,7 +1334,7 @@ proptest! {
         let reference = transcript(Standing::None, &events);
         prop_assert_eq!(&transcript(Standing::Declined, &events), &reference);
         prop_assert_eq!(&transcript(Standing::Blocked, &events), &reference);
-        prop_assert_eq!(&transcript(Standing::StaleCard, &events), &reference);
+        prop_assert_eq!(&transcript(Standing::StaleCredential, &events), &reference);
         prop_assert_eq!(&transcript(Standing::PendingSuccessor, &events), &reference);
     }
 
@@ -1224,8 +1345,8 @@ proptest! {
         a_sees_own_first in any::<bool>(),
         b_sees_own_first in any::<bool>(),
     ) {
-        let a = identity(seed_a);
-        let b = identity(seed_b);
+        let a = Identity::from_bytes(seed_a);
+        let b = Identity::from_bytes(seed_b);
         prop_assume!(a != b);
         // One session initiated by each side, both alive. Each side sees
         // them confirmed in its own order.
@@ -1236,7 +1357,7 @@ proptest! {
                 (Initiator::Remote, Initiator::Local)
             }
         };
-        let kept = |local: &IdentityPublicKey, remote: &IdentityPublicKey, own_first: bool| {
+        let kept = |local: &Identity, remote: &Identity, own_first: bool| {
             let (older, newer) = order(own_first);
             match resolve(local, remote, Contender::current(older), Contender::current(newer))
                 .unwrap()

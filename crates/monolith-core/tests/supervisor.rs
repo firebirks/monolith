@@ -19,25 +19,19 @@ use std::time::Duration;
 
 use common::{both, chat, run_paused, send_first, step};
 use monolith_core::budget::Budgets;
-use monolith_core::identity::{IdentityKeys, Installation, LocalIdentity};
+use monolith_core::identity::{Installation, LocalIdentity};
 use monolith_core::link::{answer, dial};
 use monolith_core::supervisor::{Publication, supervise};
-use monolith_identity::{EndpointEpoch, IdentitySecretKey, OnionServiceKey};
-use monolith_protocol::session::Action;
+use monolith_identity::OnionServiceKey;
+use monolith_protocol::v1::session::Action;
 use monolith_tor::{
     IsolationGroup, KeySource, MockNetwork, MockOnionService, MockTorBackend, OnionService,
     OnionServiceSecret, TorBackend, TorError, TorStatus,
 };
 use tokio::sync::watch;
-use zeroize::Zeroizing;
 
 fn endpoint(seed: u8) -> OnionServiceKey {
-    OnionServiceKey::from_bytes(
-        IdentitySecretKey::from_seed(&[seed.wrapping_add(200); 32])
-            .public_key()
-            .as_bytes(),
-    )
-    .unwrap()
+    common::place(seed.wrapping_add(200))
 }
 
 /// An identity of `seed` whose service key, and its secret, it holds. Its
@@ -47,12 +41,12 @@ async fn identity(seed: u8, onion: bool) -> Arc<LocalIdentity> {
     let installation = Box::leak(Box::new(Installation::ephemeral()));
     installation
         .restore_identity(
-            IdentityKeys {
-                seed: Zeroizing::new([seed; 32]),
-                transport: Zeroizing::new([seed ^ 0xA5; 32]),
-                onion: onion.then(|| Zeroizing::new([seed; 64])),
-                epoch: EndpointEpoch::FIRST,
-                endpoint: endpoint(seed),
+            {
+                let mut keys = common::keys(seed, seed, 1, endpoint(seed));
+                if !onion {
+                    keys.onion = None;
+                }
+                keys
             },
             None,
         )
@@ -88,7 +82,7 @@ fn supervised(
                     if let Ok(mut established) = answer(stream, &budgets, &local).await {
                         send_first(&mut established, &local).await;
                         while let Ok(received) = step(&mut established.link, &local).await {
-                            if let monolith_protocol::body::Message::ChatMessage { .. } =
+                            if let monolith_protocol::v1::body::Message::ChatMessage { .. } =
                                 received.message
                             {
                                 let _ = established.link.send(&chat("hello back")).await;
@@ -120,7 +114,8 @@ async fn wait_for(states: &mut watch::Receiver<Publication>, wanted: Publication
 /// message. Returns true if it worked.
 async fn reach(network: &MockNetwork, alice: &LocalIdentity, bob: &LocalIdentity) -> bool {
     let tor = network.backend();
-    let Ok(mut established) = dial(&tor, &Budgets::new(), alice, &bob.card()).await else {
+    let Ok(mut established) = dial(&tor, &Budgets::new(), alice, bob.identity(), || true).await
+    else {
         return false;
     };
     send_first(&mut established, alice).await;
@@ -342,13 +337,7 @@ fn a_deleted_identity_is_taken_down_and_not_published_again() {
     run_paused(async {
         let network = MockNetwork::new();
         let installation = Box::leak(Box::new(Installation::ephemeral()));
-        let keys = |seed: u8| IdentityKeys {
-            seed: Zeroizing::new([seed; 32]),
-            transport: Zeroizing::new([seed ^ 0xA5; 32]),
-            onion: Some(Zeroizing::new([seed; 64])),
-            epoch: EndpointEpoch::FIRST,
-            endpoint: endpoint(seed),
-        };
+        let keys = |seed: u8| common::keys(seed, seed, 1, endpoint(seed));
         let bob = installation.restore_identity(keys(2), None).await.unwrap();
         let alice = identity(1, true).await;
         alice.import(&bob.card()).await.unwrap();
@@ -522,16 +511,7 @@ fn a_publication_under_way_ends_when_the_identity_is_deleted() {
         let network = MockNetwork::new();
         let installation = Box::leak(Box::new(Installation::ephemeral()));
         let bob = installation
-            .restore_identity(
-                IdentityKeys {
-                    seed: Zeroizing::new([2; 32]),
-                    transport: Zeroizing::new([2 ^ 0xA5; 32]),
-                    onion: Some(Zeroizing::new([2; 64])),
-                    epoch: EndpointEpoch::FIRST,
-                    endpoint: endpoint(2),
-                },
-                None,
-            )
+            .restore_identity(common::keys(2, 2, 1, endpoint(2)), None)
             .await
             .unwrap();
         let release = Arc::new(tokio::sync::Notify::new());
@@ -558,16 +538,7 @@ fn a_service_published_for_a_deleted_identity_is_never_reported_available() {
         let network = MockNetwork::new();
         let installation: &'static Installation = Box::leak(Box::new(Installation::ephemeral()));
         let bob = installation
-            .restore_identity(
-                IdentityKeys {
-                    seed: Zeroizing::new([2; 32]),
-                    transport: Zeroizing::new([2 ^ 0xA5; 32]),
-                    onion: Some(Zeroizing::new([2; 64])),
-                    epoch: EndpointEpoch::FIRST,
-                    endpoint: endpoint(2),
-                },
-                None,
-            )
+            .restore_identity(common::keys(2, 2, 1, endpoint(2)), None)
             .await
             .unwrap();
         let (backend, state, removed_while_available) =
@@ -588,16 +559,7 @@ fn closing_the_installation_takes_its_services_down() {
         let network = MockNetwork::new();
         let installation = Installation::ephemeral();
         let bob = installation
-            .restore_identity(
-                IdentityKeys {
-                    seed: Zeroizing::new([2; 32]),
-                    transport: Zeroizing::new([2 ^ 0xA5; 32]),
-                    onion: Some(Zeroizing::new([2; 64])),
-                    epoch: EndpointEpoch::FIRST,
-                    endpoint: endpoint(2),
-                },
-                None,
-            )
+            .restore_identity(common::keys(2, 2, 1, endpoint(2)), None)
             .await
             .unwrap();
         let (_stop, shutdown) = watch::channel(false);

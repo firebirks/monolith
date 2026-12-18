@@ -17,22 +17,41 @@
 
 #![no_main]
 
+use std::sync::LazyLock;
+
 use libfuzzer_sys::fuzz_target;
-use monolith_protocol::body::Message;
-use monolith_protocol::frame::{
+use monolith_protocol::v1::body::Message;
+use monolith_protocol::v1::frame::{
     FrameParams, OuterDecoder, decode_plaintext, encode_outer, encode_plaintext,
 };
-use monolith_protocol::{MessageType, SessionState};
+use monolith_protocol::v1::{MessageType, SessionState};
 
 const PARAMS: FrameParams = FrameParams::PROVISIONAL;
 
 /// Longest record in odd mode.
 const RECORD_LEN: usize = 48;
 
+/// The longest outer frame of a state, found by asking for every length.
+fn longest(state: SessionState) -> usize {
+    (0..=usize::from(u16::MAX))
+        .rev()
+        .find(|len| PARAMS.check_outer_len(*len, state).is_ok())
+        .unwrap()
+}
+
+/// The longest outer frame of a contact session and of one that is not
+/// confirmed.
+static LIMITS: LazyLock<[usize; 2]> = LazyLock::new(|| {
+    [
+        longest(SessionState::AuthenticatedContact),
+        longest(SessionState::AuthenticatedUnknown),
+    ]
+});
+
 /// Feeds the stream in pieces. Returns the number of frames that came out,
 /// or `None` if the decoder failed.
 fn run(state: SessionState, piece: usize, stream: &[u8]) -> Option<usize> {
-    let limit = PARAMS.max_plaintext_len_in(state) + PARAMS.overhead();
+    let limit = LIMITS[usize::from(state == SessionState::AuthenticatedUnknown)];
     let mut decoder = OuterDecoder::new(PARAMS);
     let mut frames = 0_usize;
     for chunk in stream.chunks(piece) {
@@ -53,7 +72,7 @@ fn run(state: SessionState, piece: usize, stream: &[u8]) -> Option<usize> {
                 assert!(PARAMS.check_outer_len(payload.len(), state).is_ok());
                 let plaintext = &payload[..payload.len() - PARAMS.overhead()];
                 if let Ok((message_type, body)) = decode_plaintext(&PARAMS, state, plaintext) {
-                    if let Ok(message) = Message::decode(message_type, body) {
+                    if let Ok(message) = Message::decode(message_type, body, None) {
                         assert_eq!(message.encode_body().as_deref(), Ok(body));
                     }
                 }

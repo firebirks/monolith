@@ -59,15 +59,17 @@ fn is_canonical(bytes: &[u8; 32]) -> bool {
     false
 }
 
-/// The X25519 public key with which an identity authenticates its sessions.
+/// An X25519 public key: the classical half of the transport keys with
+/// which an identity authenticates its sessions.
 ///
 /// A value of this type has passed the checks of `docs/PROTOCOL.md` section
 /// 10.2: it is the canonical encoding of a field element and it is not a
 /// point of small order. There is no way to construct one from unchecked
 /// bytes. The same rule holds for the ephemeral keys of a handshake.
 ///
-/// A transport key is not an identity. A contact card, signed by the
-/// identity key, says which transport key belongs to which identity.
+/// A transport key is not an identity. A credential, signed by the
+/// identity's authority keys, says which transport keys belong to which
+/// identity.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TransportPublicKey([u8; TRANSPORT_PUBLIC_KEY_LEN]);
 
@@ -88,9 +90,10 @@ impl TransportPublicKey {
     /// Returns true if this key is the Montgomery form of the Ed25519
     /// public key `edwards`: u = (1 + y) / (1 - y).
     ///
-    /// Key separation forbids that coincidence. An identity key or an onion
-    /// service key that was carried over to the other curve form must not
-    /// serve as a transport key (`docs/PROTOCOL.md` section 11.2). Bytes
+    /// Key separation forbids that coincidence. The Ed25519 component of an
+    /// authority key or an onion service key that was carried over to the
+    /// other curve form must not serve as a transport key
+    /// (`docs/PROTOCOL.md` section 10.6). Bytes
     /// that are not a point of the Edwards curve have no Montgomery form
     /// and give false.
     pub fn is_montgomery_form_of(&self, edwards: &[u8; 32]) -> bool {
@@ -107,7 +110,13 @@ impl fmt::Debug for TransportPublicKey {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::IdentitySecretKey;
+
+    /// The Ed25519 public key made from `seed`.
+    fn edwards(seed: &[u8; 32]) -> [u8; 32] {
+        ed25519_dalek::SigningKey::from_bytes(seed)
+            .verifying_key()
+            .to_bytes()
+    }
 
     /// The public keys of RFC 7748 section 6.1.
     const RFC7748_ALICE: [u8; 32] = [
@@ -244,24 +253,23 @@ mod tests {
 
     #[test]
     fn montgomery_form_matches_the_published_vector() {
-        let identity = IdentitySecretKey::from_seed(&RFC8032_SEED).public_key();
+        let key = edwards(&RFC8032_SEED);
         let converted = TransportPublicKey::from_bytes(&RFC8032_MONTGOMERY).unwrap();
-        assert!(converted.is_montgomery_form_of(identity.as_bytes()));
+        assert!(converted.is_montgomery_form_of(&key));
 
-        // Any other key is not the Montgomery form of that identity, and
-        // the converted key is not the form of any other identity.
+        // Any other key is not the Montgomery form of that key, and the
+        // converted key is not the form of any other key.
         let other = TransportPublicKey::from_bytes(&RFC7748_ALICE).unwrap();
-        assert!(!other.is_montgomery_form_of(identity.as_bytes()));
-        let stranger = IdentitySecretKey::from_seed(&[7; 32]).public_key();
-        assert!(!converted.is_montgomery_form_of(stranger.as_bytes()));
+        assert!(!other.is_montgomery_form_of(&key));
+        let stranger = edwards(&[7; 32]);
+        assert!(!converted.is_montgomery_form_of(&stranger));
     }
 
     #[test]
     fn a_point_and_its_negative_have_the_same_montgomery_form() {
         // The sign bit of an Edwards encoding does not enter the
         // u-coordinate, so the check also catches the negated key.
-        let identity = IdentitySecretKey::from_seed(&RFC8032_SEED).public_key();
-        let mut negated = *identity.as_bytes();
+        let mut negated = edwards(&RFC8032_SEED);
         negated[31] ^= 0x80;
         let converted = TransportPublicKey::from_bytes(&RFC8032_MONTGOMERY).unwrap();
         assert!(converted.is_montgomery_form_of(&negated));

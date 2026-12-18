@@ -11,10 +11,6 @@
 //! And it holds the exchanges on a stream after the handshake: frames
 //! ([`frame`]), message bodies ([`body`]) and the state machine of a session
 //! ([`session`]).
-//!
-//! This module stands beside the classical types while the product moves to
-//! Monolith Protocol v1. Nothing here accepts a classical card, and nothing
-//! outside it accepts a value of this module.
 
 pub mod body;
 pub mod frame;

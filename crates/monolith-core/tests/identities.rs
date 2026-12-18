@@ -22,12 +22,15 @@ use monolith_core::contacts::StoreError;
 use monolith_core::identity::{Installation, InstallationError};
 use monolith_core::link::{LinkError, dial};
 use monolith_core::persist::CommitError;
-use monolith_identity::{EndpointEpoch, IdentitySecretKey, OnionServiceKey};
-use monolith_protocol::contact::{RecordKind, RequestMode};
+use monolith_identity::v1::{CompositeSecretKey, Identity};
+use monolith_identity::{EndpointEpoch, OnionServiceKey};
+use monolith_protocol::contact::RequestMode;
 use monolith_protocol::limits::MAX_UNKNOWN_SESSIONS;
-use monolith_protocol::session::Standing;
+use monolith_protocol::v1::{Card, Credential, RecordKind, Standing, VerifiedCredential};
+use monolith_session::v1::{TRANSPORT_SECRET_KEYS_LEN, TransportSecretKeys};
 use monolith_storage::dir::{CrashOutcome, MemoryDir, VAULT, VaultDir};
-use monolith_storage::record::{Contents, PayloadVersion, StoredIdentity};
+use monolith_storage::record::IdentityId;
+use monolith_storage::v1::{Contents, KitState, StoredChange, StoredIdentity};
 use monolith_storage::vault::{KdfParams, Passphrase, Vault};
 use monolith_tor::{MockNetwork, OnionService};
 use zeroize::Zeroizing;
@@ -37,12 +40,59 @@ fn passphrase() -> Passphrase {
 }
 
 fn place(seed: u8) -> OnionServiceKey {
-    OnionServiceKey::from_bytes(
-        IdentitySecretKey::from_seed(&[seed.wrapping_add(77); 32])
-            .public_key()
-            .as_bytes(),
+    common::place(seed.wrapping_add(77))
+}
+
+/// The credential of the identity of `seed` for the transport keys of the
+/// secret `transport`, at `epoch`, reachable at `place(1)`.
+fn issued(seed: u8, transport: &[u8; TRANSPORT_SECRET_KEYS_LEN], epoch: u64) -> VerifiedCredential {
+    let history = common::history(seed);
+    let keys = TransportSecretKeys::from_seed(transport).unwrap();
+    Credential::issue(
+        history.log.head(),
+        &history.authority,
+        EndpointEpoch::new(epoch).unwrap(),
+        keys.public_keys(),
+        &place(1),
     )
     .unwrap()
+}
+
+/// What a vault holds of the identity of `seed`, restored from a backup,
+/// with the transport keys of `transport` at epoch 1, reachable at
+/// `place(endpoint)`.
+fn stored(seed: u8, transport: u8, endpoint: u8) -> StoredIdentity {
+    let history = common::history(seed);
+    StoredIdentity {
+        id: IdentityId::generate().unwrap(),
+        log: history.log.clone(),
+        conflict: None,
+        restoring: true,
+        kit: KitState::Confirmed,
+        authority: Some(CompositeSecretKey::from_seed(&history.authority.to_seed()).unwrap()),
+        transport: Zeroizing::new(common::transport_seed(transport)),
+        credential: common::credential(seed, transport, 1, place(endpoint)),
+        onion_secret: None,
+        retired: None,
+        change: None,
+        request_mode: RequestMode::Invitation,
+        label: None,
+        invitations: Vec::new(),
+        contacts: Vec::new(),
+        blocked: Vec::new(),
+        declined: Vec::new(),
+    }
+}
+
+/// Writes `contents` as the vault of `dir`.
+fn vault(dir: &MemoryDir, contents: &Contents) {
+    Vault::create(
+        dir.clone(),
+        &passphrase(),
+        KdfParams::FLOOR,
+        &contents.encode().unwrap(),
+    )
+    .unwrap();
 }
 
 /// Two local identities, A and B, in one installation, each with its
@@ -72,39 +122,27 @@ fn t_mi_1_no_two_local_identities_share_a_key() {
             );
         }
         // A vault that holds two identities with one key is refused when
-        // it is opened.
+        // it is opened: the same transport keys, or the same endpoint.
+        for second in [stored(2, 1, 2), stored(2, 2, 1)] {
+            let dir = MemoryDir::new();
+            let contents = Contents {
+                identities: vec![stored(1, 1, 1), second],
+            };
+            vault(&dir, &contents);
+            assert_eq!(
+                Installation::open(Box::new(dir), &passphrase()).err(),
+                Some(InstallationError::Invalid)
+            );
+        }
+        // Two that share nothing are opened.
         let dir = MemoryDir::new();
-        let identity = |seed: u8, transport: u8, endpoint: u8| StoredIdentity {
-            id: None,
-            identity_seed: Zeroizing::new([seed; 32]),
-            transport_secret: Zeroizing::new([transport; 32]),
-            onion_secret: None,
-            epoch: EndpointEpoch::FIRST,
-            endpoint: place(endpoint),
-            rotation: None,
-            request_mode: RequestMode::Invitation,
-            label: None,
-            invitations: Vec::new(),
-            contacts: Vec::new(),
-            blocked: Vec::new(),
-            declined: Vec::new(),
-        };
-        // A vault of Phase 4, without identifiers.
-        let contents = Contents {
-            version: PayloadVersion::V1,
-            identities: vec![identity(1, 1, 1), identity(2, 1, 2)],
-        };
-        Vault::create(
-            dir.clone(),
-            &passphrase(),
-            KdfParams::FLOOR,
-            &contents.encode().unwrap(),
-        )
-        .unwrap();
-        assert_eq!(
-            Installation::open(Box::new(dir), &passphrase()).err(),
-            Some(InstallationError::Invalid)
+        vault(
+            &dir,
+            &Contents {
+                identities: vec![stored(1, 1, 1), stored(2, 2, 2)],
+            },
         );
+        assert!(Installation::open(Box::new(dir), &passphrase()).is_ok());
     });
 }
 
@@ -118,21 +156,32 @@ fn an_identity_is_restored_only_if_the_vault_can_hold_it() {
         let dir = MemoryDir::new();
         let installation =
             Installation::create(Box::new(dir.clone()), &passphrase(), KdfParams::FLOOR).unwrap();
-        let mut zero_seed = keys(1, 1, 1, place(1));
-        zero_seed.seed = Zeroizing::new([0; 32]);
+        // Transport keys whose X25519 secret is all zero, as a buffer
+        // never filled is.
+        let mut zero_transport = keys(1, 1, 1, place(1));
+        zero_transport.transport = Zeroizing::new([0; TRANSPORT_SECRET_KEYS_LEN]);
         let mut zero_onion = keys(2, 2, 1, place(2));
         zero_onion.onion = Some(Zeroizing::new([0; 64]));
-        let mut one_bit = keys(3, 3, 1, place(3));
-        one_bit.seed = Zeroizing::new([0; 32]);
-        one_bit.seed[31] = 1;
+        // Transport keys other than those the credential states.
+        let mut other_transport = keys(3, 3, 1, place(3));
+        other_transport.transport = Zeroizing::new(common::transport_seed(30));
+        // Authority keys of another identity.
+        let mut other_authority = keys(6, 6, 1, place(6));
+        other_authority.authority =
+            Some(CompositeSecretKey::from_seed(&common::history(7).authority.to_seed()).unwrap());
         let mut no_onion = keys(4, 4, 1, place(4));
         no_onion.onion = None;
+        // A backup without the authority keys: they are not on the device.
+        let mut no_authority = keys(8, 8, 1, place(8));
+        no_authority.authority = None;
         let mut accepted = Vec::new();
         for (keys, valid) in [
-            (zero_seed, false),
+            (zero_transport, false),
             (zero_onion, false),
-            (one_bit, true),
+            (other_transport, false),
+            (other_authority, false),
             (no_onion, true),
+            (no_authority, true),
             (keys(5, 5, 7, place(5)), true),
         ] {
             let restored = installation.restore_identity(keys, None).await;
@@ -157,52 +206,44 @@ fn an_identity_is_restored_only_if_the_vault_can_hold_it() {
 }
 
 #[test]
-fn a_rotation_to_the_same_public_key_is_refused_when_the_vault_is_opened() {
+fn a_change_to_the_same_public_keys_is_refused_when_the_vault_is_opened() {
     // X25519 clamps the scalar: two secrets that differ only in the bits
-    // it clears are one key. A rotation whose new secret is the old one
-    // with such a bit changed would announce the active key as its own
-    // successor; the vault that holds it is refused.
-    let active = [0xC2_u8; 32];
+    // it clears are one key. A change whose new secret is the old one with
+    // such a bit changed, and the same ML-KEM seed, would announce the
+    // active keys as their own successor; the vault that holds it is
+    // refused. With a bit that counts, it is opened.
+    let mut active = [0xC2_u8; TRANSPORT_SECRET_KEYS_LEN];
+    active[32..].fill(0x5A);
     let mut low = active;
     low[0] ^= 0x01;
     let mut high = active;
     high[31] &= 0x7F;
-    for next in [low, high] {
+    let mut other = active;
+    other[1] ^= 0x01;
+    for (next, opened) in [(low, false), (high, false), (other, true)] {
         let dir = MemoryDir::new();
-        let identity = StoredIdentity {
-            id: None,
-            identity_seed: Zeroizing::new([1; 32]),
-            transport_secret: Zeroizing::new(active),
-            onion_secret: None,
-            epoch: EndpointEpoch::FIRST,
-            endpoint: place(1),
-            rotation: Some(monolith_storage::record::StoredRotation {
-                transport_secret: Zeroizing::new(next),
-                epoch: EndpointEpoch::FIRST.next().unwrap(),
-                switched: false,
-            }),
-            request_mode: RequestMode::Invitation,
-            label: None,
-            invitations: Vec::new(),
-            contacts: Vec::new(),
-            blocked: Vec::new(),
-            declined: Vec::new(),
-        };
-        let contents = Contents {
-            version: PayloadVersion::V1,
-            identities: vec![identity],
-        };
-        Vault::create(
-            dir.clone(),
-            &passphrase(),
-            KdfParams::FLOOR,
-            &contents.encode().unwrap(),
-        )
-        .unwrap();
-        assert_eq!(
-            Installation::open(Box::new(dir), &passphrase()).err(),
-            Some(InstallationError::Invalid)
+        let mut identity = stored(1, 1, 1);
+        // A new identity, which signs its credentials.
+        identity.restoring = false;
+        identity.transport = Zeroizing::new(active);
+        identity.credential = issued(1, &active, 1);
+        identity.change = Some(StoredChange {
+            transport: Zeroizing::new(next),
+            credential: issued(1, &next, 2),
+            switched: false,
+        });
+        vault(
+            &dir,
+            &Contents {
+                identities: vec![identity],
+            },
         );
+        let result = Installation::open(Box::new(dir), &passphrase());
+        if opened {
+            assert!(result.is_ok());
+        } else {
+            assert_eq!(result.err(), Some(InstallationError::Invalid));
+        }
     }
 }
 
@@ -266,17 +307,10 @@ fn t_mi_4_a_capability_of_one_identity_admits_nothing_at_another() {
         let (a, mut b) = two(&network, &installation).await;
         let (id_a, card_a) = a.identity.create_invitation(None).await.unwrap();
         // A card of B that carries A's capability: B does not know it.
-        let carrying = monolith_protocol::card::ContactCard::sign(
-            &IdentitySecretKey::from_seed(&[2; 32]),
-            *b.card().transport(),
-            b.card().epoch(),
-            b.card().endpoints().clone(),
-            card_a.invitation().cloned(),
-        )
-        .unwrap();
+        let carrying: Card = b.card().with_capability(card_a.capability().cloned());
         let carol = node(&network, 3).await;
         carol.identity.import(&carrying).await.unwrap();
-        let (asking, answering) = dial_and_answer(&carol, &carrying, &mut b).await;
+        let (asking, answering) = dial_and_answer(&carol, carrying.identity(), &mut b).await;
         let (mut asking, mut answering) = (asking.unwrap(), answering.unwrap());
         send_first(&mut asking, &carol.identity).await;
         let received = answering.link.receive().await.unwrap();
@@ -291,7 +325,7 @@ fn t_mi_4_a_capability_of_one_identity_admits_nothing_at_another() {
         assert_eq!(b.identity.invitations().len(), 1);
         let dave = node(&network, 4).await;
         dave.identity.import(&card_b).await.unwrap();
-        let (asking, answering) = dial_and_answer(&dave, &card_b, &mut b).await;
+        let (asking, answering) = dial_and_answer(&dave, card_b.identity(), &mut b).await;
         let (mut asking, mut answering) = (asking.unwrap(), answering.unwrap());
         send_first(&mut asking, &dave.identity).await;
         let received = answering.link.receive().await.unwrap();
@@ -377,8 +411,8 @@ fn t_mi_7_strangers_at_one_identity_change_nothing_at_another() {
         assert_eq!(
             received.actions,
             vec![
-                monolith_protocol::session::Action::SendClose,
-                monolith_protocol::session::Action::ConsiderRequest
+                monolith_protocol::v1::session::Action::SendClose,
+                monolith_protocol::v1::session::Action::ConsiderRequest
             ]
         );
         drop(kept);
@@ -396,13 +430,13 @@ fn t_mi_8_every_dial_names_its_identity() {
         // of the same card finds no record of B's and opens no stream.
         a.identity.import(&carol.card()).await.unwrap();
         let card = carol.card();
-        let (dialed, answered) = dial_and_answer(&a, &card, &mut carol).await;
+        let (dialed, answered) = dial_and_answer(&a, card.identity(), &mut carol).await;
         assert_eq!(
             answered.unwrap().link.session().peer(),
             a.identity.identity()
         );
         assert_eq!(dialed.unwrap().link.session().local_card(), &a.card());
-        let dialed = dial(&b.tor, &b.budgets, &b.identity, &card).await;
+        let dialed = dial(&b.tor, &b.budgets, &b.identity, card.identity(), || true).await;
         assert!(matches!(dialed.err(), Some(LinkError::Refused(_))));
         assert!(
             tokio::time::timeout(Duration::from_millis(50), carol.service.accept())
@@ -433,9 +467,15 @@ fn a_deleted_identity_admits_nobody_and_changes_nothing() {
         // B dials nobody: it has no party to dial with, and no stream is
         // opened.
         assert_eq!(
-            dial(&b.tor, &b.budgets, &b.identity, &carol.card())
-                .await
-                .err(),
+            dial(
+                &b.tor,
+                &b.budgets,
+                &b.identity,
+                carol.identity.identity(),
+                || true
+            )
+            .await
+            .err(),
             Some(LinkError::Storage(CommitError::Failed))
         );
         assert!(
@@ -552,12 +592,16 @@ fn a_dial_that_waited_for_its_slot_while_the_identity_was_deleted_opens_no_strea
         b.identity.import(&carol.card()).await.unwrap();
         b.budgets = monolith_core::budget::Budgets::with_limits(16, 256, 1);
         let held = b.budgets.dial().await.unwrap();
-        let card = carol.card();
+        let contact = *carol.identity.identity();
         let dialing = {
             let identity = b.identity.clone();
             let budgets = b.budgets.clone();
             let tor = network.backend();
-            tokio::spawn(async move { dial(&tor, &budgets, &identity, &card).await.err() })
+            tokio::spawn(async move {
+                dial(&tor, &budgets, &identity, &contact, || true)
+                    .await
+                    .err()
+            })
         };
         tokio::task::yield_now().await;
         installation.delete_identity(&b.identity).await.unwrap();
@@ -587,10 +631,7 @@ fn t_mi_9_deleting_one_identity_leaves_the_other_as_it_was() {
         befriend(&carol, &mut b).await;
         a.identity.create_invitation(None).await.unwrap();
         b.identity.create_invitation(None).await.unwrap();
-        b.identity
-            .block(&IdentitySecretKey::from_seed(&[9; 32]).public_key())
-            .await
-            .unwrap();
+        b.identity.block(&common::identity_of(9)).await.unwrap();
         // B has a session with Carol when it is deleted: it is withdrawn.
         let (_carol_link, b_link) = confirm_both(&carol, &mut b).await;
         let a_before = state(&installation)
@@ -659,31 +700,33 @@ fn a_new_identity_is_listed_only_once_it_is_durable() {
     });
 }
 
-fn keys_identity(seed: u8) -> Box<monolith_identity::IdentityPublicKey> {
-    Box::new(IdentitySecretKey::from_seed(&[seed; 32]).public_key())
+fn keys_identity(seed: u8) -> Box<Identity> {
+    Box::new(common::identity_of(seed))
 }
 
 #[test]
-fn the_rotation_of_one_identity_counts_for_no_other() {
-    // A and B both rotate and hold Carol as accepted. A rotation number of
-    // A handed to B records nothing at B.
+fn the_change_of_one_identity_counts_for_no_other() {
+    // A and B, new identities, both change their transport keys and hold
+    // Carol as accepted. A change number of A handed to B records nothing
+    // at B.
     run(async {
         let network = MockNetwork::new();
         let installation = Installation::ephemeral();
-        let (mut a, mut b) = two(&network, &installation).await;
+        let mut a = common::fresh_in(installation.clone(), &network).await;
+        let mut b = common::fresh_in(installation.clone(), &network).await;
         let mut carol = node(&network, 3).await;
         common::befriend(&a, &mut carol).await;
         common::befriend(&b, &mut carol).await;
-        a.identity.begin_rotation().await.unwrap();
-        b.identity.begin_rotation().await.unwrap();
-        assert_ne!(a.identity.rotation_id(), b.identity.rotation_id());
+        a.identity.begin_change().await.unwrap();
+        b.identity.begin_change().await.unwrap();
+        assert_ne!(a.identity.change_id(), b.identity.change_id());
         let (mut a_link, _carol_link) = confirm_both(&a, &mut carol).await;
         let of_a = a.identity.announcement_for(a_link.session_ref()).unwrap();
         let of_a = a_link.announce(of_a).await.unwrap();
         assert!(!b.identity.mark_announced(&of_a).await.unwrap());
         assert!(
             !b.identity
-                .switch_rotation(b.identity.rotation_id().unwrap(), false)
+                .switch_change(b.identity.change_id().unwrap(), false)
                 .await
                 .unwrap()
         );
@@ -799,12 +842,12 @@ fn t_mi_11_an_invitation_handle_of_one_identity_is_refused_by_another() {
         assert_eq!(a.identity.invitations().len(), 1);
         assert_eq!(b.identity.invitations().len(), 1);
         assert_eq!(
-            a.identity.invitation_card(of_a).unwrap().invitation(),
-            card_a.invitation()
+            a.identity.invitation_card(of_a).unwrap().capability(),
+            card_a.capability()
         );
         assert_eq!(
-            b.identity.invitation_card(of_b).unwrap().invitation(),
-            card_b.invitation()
+            b.identity.invitation_card(of_b).unwrap().capability(),
+            card_b.capability()
         );
         // A made again from its keys, with an invitation of its own.
         let endpoint = a.identity.endpoint();
@@ -853,20 +896,18 @@ fn a_deletion_names_the_instance_it_deletes() {
 
 #[test]
 fn a_closed_identity_shows_the_card_it_answered_with() {
-    // A switched to a new key, and is deleted. The card it shows is the one
-    // it answered with, of the new key: public, and it grants nothing.
+    // A, a new identity, switched to new transport keys, and is deleted.
+    // The card it shows is the one it answered with, of the new keys:
+    // public, and it grants nothing.
     run(async {
         let installation = Installation::ephemeral();
         let a = installation
-            .restore_identity(keys(1, 1, 1, place(1)), None)
+            .create_identity(place(1), None, None)
             .await
             .unwrap();
-        let successor = a.begin_rotation().await.unwrap();
-        assert!(
-            a.switch_rotation(a.rotation_id().unwrap(), true)
-                .await
-                .unwrap()
-        );
+        let successor = a.begin_change().await.unwrap();
+        assert!(a.switch_change(a.change_id().unwrap(), true).await.unwrap());
+        let successor = Card::for_credential(successor.credential(), None);
         assert_eq!(a.card(), successor);
         installation.delete_identity(&a).await.unwrap();
         assert!(a.is_closed());

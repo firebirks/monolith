@@ -19,118 +19,121 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use monolith_identity::{EndpointEpoch, IdentitySecretKey, OnionServiceKey, TransportPublicKey};
+use monolith_identity::v1::{CompositeSecretKey, Identity, KeyEvent, KeyLog};
 use monolith_protocol::body::MessageId;
-use monolith_protocol::card::{ContactCard, EndpointSet, InvitationCapability};
-use monolith_protocol::contact::{RecordKind, RequestMode};
-use monolith_protocol::credential::Credentials;
+use monolith_protocol::card::InvitationCapability;
+use monolith_protocol::contact::RequestMode;
 use monolith_protocol::text::{ChatText, DisplayName, Filename};
+use monolith_protocol::v1::{Credential, HeldIdentity, RecordKind, VerifiedCredential};
 use monolith_storage::blob::BlobId;
 use monolith_storage::message_records::{
     EntryKind, MessageContents, StoredConversation, StoredEntry, StoredMessages,
 };
-use monolith_storage::record::{
-    ContactId, Contents, IdentityId, PayloadVersion, StoredContact, StoredIdentity,
-    StoredInvitation, StoredRotation,
-};
+use monolith_storage::record::{ContactId, IdentityId};
 use monolith_storage::transfers::{
     Direction, Flags, Reason, State, TransferRecord, TransferRecords,
 };
+use monolith_storage::v1::{Contents, KitState, StoredContact, StoredIdentity, StoredInvitation};
 use zeroize::Zeroizing;
 
-fn place(seed: u8) -> OnionServiceKey {
-    OnionServiceKey::from_bytes(
-        IdentitySecretKey::from_seed(&[seed; 32])
-            .public_key()
-            .as_bytes(),
-    )
-    .unwrap()
+/// Composite signatures are hedged, so the logs come from the vectors,
+/// which are fixed.
+const VECTORS: &str = include_str!("../../../docs/vectors/protocol-v1.txt");
+
+fn value(section: &str, key: &str) -> Vec<u8> {
+    let header = format!("[{section}]");
+    let mut in_section = false;
+    for line in VECTORS.lines() {
+        if line.starts_with('[') {
+            in_section = line == header;
+        } else if in_section {
+            if let Some((k, v)) = line.split_once('=') {
+                if k == key {
+                    return (0..v.len())
+                        .step_by(2)
+                        .map(|i| u8::from_str_radix(&v[i..i + 2], 16).unwrap())
+                        .collect();
+                }
+            }
+        }
+    }
+    panic!("{section}.{key} not in the vectors");
 }
 
-fn card(identity: u8, key: u8, epoch: u64) -> ContactCard {
-    let mut transport = [key; 32];
-    transport[31] = 0x40;
-    ContactCard::sign(
-        &IdentitySecretKey::from_seed(&[identity; 32]),
-        TransportPublicKey::from_bytes(&transport).unwrap(),
-        EndpointEpoch::new(epoch).unwrap(),
-        EndpointSet::single(place(identity.wrapping_add(1))),
-        None,
-    )
-    .unwrap()
+/// The log of these events of a party of the vectors, and its credential.
+fn party(section: &str, events: &[&str]) -> (KeyLog, VerifiedCredential) {
+    let events = events
+        .iter()
+        .map(|key| KeyEvent::decode(&value(section, key)).unwrap())
+        .collect();
+    let credential = Credential::decode(&value(section, "credential")).unwrap();
+    let log = KeyLog::new(credential.identity(), events).unwrap();
+    let credential = credential.verify_under(log.head()).unwrap();
+    (log, credential)
 }
 
-fn identity(seed: u8, contacts: bool, ids: bool) -> StoredIdentity {
-    let mut held = Credentials::new(card(0x30, 1, 1));
-    held.announce(&card(0x30, 2, 2), &card(0x30, 1, 1)).unwrap();
-    held.admit(&card(0x30, 3, 3)).unwrap();
+fn identity(seed: u8, section: &str, events: &[&str], contacts: bool) -> StoredIdentity {
+    let (log, credential) = party(section, events);
+    let authority = format!("authority{}_private", events.len() - 1);
+    let authority =
+        CompositeSecretKey::from_seed(&value(section, &authority).try_into().unwrap()).unwrap();
+    let mut transport = value(section, "transport_dh_secret");
+    transport.extend(value(section, "transport_kem_seed"));
+    let contacts = if contacts {
+        let (log, credential) = party("initiator", &["inception"]);
+        let dial = *credential.endpoint();
+        vec![StoredContact {
+            id: ContactId::from_bytes([seed ^ 0xC0; 16]).unwrap(),
+            kind: RecordKind::Accepted,
+            held: HeldIdentity::of_request(log, credential).unwrap(),
+            dial,
+            verified: true,
+            alias: Some(DisplayName::new("Alias").unwrap()),
+            announced: false,
+            promoted: false,
+        }]
+    } else {
+        Vec::new()
+    };
     StoredIdentity {
-        id: ids.then(|| IdentityId::from_bytes([seed; 16]).unwrap()),
-        identity_seed: Zeroizing::new([seed; 32]),
-        transport_secret: Zeroizing::new([seed ^ 0xA5; 32]),
+        id: IdentityId::from_bytes([seed; 16]).unwrap(),
+        log,
+        conflict: None,
+        restoring: false,
+        kit: KitState::Confirmed,
+        authority: Some(authority),
+        transport: Zeroizing::new(transport.try_into().unwrap()),
+        credential,
         onion_secret: Some(Zeroizing::new([seed; 64])),
-        epoch: EndpointEpoch::FIRST,
-        endpoint: place(seed),
-        rotation: Some(StoredRotation {
-            transport_secret: Zeroizing::new([seed ^ 0x5A; 32]),
-            epoch: EndpointEpoch::new(2).unwrap(),
-            switched: true,
-        }),
+        retired: Some([seed ^ 0x5A; 32]),
+        change: None,
         request_mode: RequestMode::Open,
         label: Some(DisplayName::new("Label").unwrap()),
         invitations: vec![StoredInvitation {
             capability: InvitationCapability::from_bytes([7; 16]),
             label: Some(DisplayName::new("Website").unwrap()),
         }],
-        contacts: if contacts {
-            vec![StoredContact {
-                id: ids.then(|| ContactId::from_bytes([seed ^ 0xC0; 16]).unwrap()),
-                kind: RecordKind::Accepted,
-                credentials: held,
-                dial: card(0x30, 1, 1),
-                verified: true,
-                alias: Some(DisplayName::new("Alias").unwrap()),
-                successor_announced: true,
-                successor_promoted: false,
-            }]
-        } else {
-            Vec::new()
-        },
-        blocked: vec![IdentitySecretKey::from_seed(&[0x40; 32]).public_key()],
-        declined: vec![IdentitySecretKey::from_seed(&[0x41; 32]).public_key()],
+        contacts,
+        blocked: vec![Identity::from_bytes([0x40; 32])],
+        declined: vec![Identity::from_bytes([0x41; 32])],
     }
 }
 
 fn seeds() -> Vec<(String, Vec<u8>)> {
-    // Version 1, of Phase 4, as before, and version 2 with identifiers.
-    let encode = |version, identities| {
-        Contents {
-            version,
-            identities,
-        }
-        .encode()
-        .unwrap()
-        .to_vec()
-    };
-    let empty = encode(PayloadVersion::V1, Vec::new());
-    let one = encode(PayloadVersion::V1, vec![identity(1, true, false)]);
-    let two = encode(
-        PayloadVersion::V1,
-        vec![identity(1, true, false), identity(2, false, false)],
-    );
+    let encode = |identities| Contents { identities }.encode().unwrap().to_vec();
+    let responder = || identity(1, "responder", &["inception", "rotation"], true);
+    let empty = encode(Vec::new());
+    let one = encode(vec![responder()]);
+    let two = encode(vec![
+        responder(),
+        identity(2, "initiator", &["inception"], false),
+    ]);
     let padded = [one.as_slice(), &[0; 64]].concat();
-    let empty_2 = encode(PayloadVersion::V2, Vec::new());
-    let two_2 = encode(
-        PayloadVersion::V2,
-        vec![identity(1, true, true), identity(2, true, true)],
-    );
     vec![
         ("vault_payload/empty.bin".to_owned(), empty),
         ("vault_payload/one_identity.bin".to_owned(), one),
         ("vault_payload/two_identities.bin".to_owned(), two),
         ("vault_payload/padded.bin".to_owned(), padded),
-        ("vault_payload/empty_v2.bin".to_owned(), empty_2),
-        ("vault_payload/two_identities_v2.bin".to_owned(), two_2),
     ]
 }
 
@@ -144,7 +147,7 @@ fn message_seeds() -> Vec<(String, Vec<u8>)> {
     };
     let conversation = |contact: u8, peer: u8| StoredConversation {
         contact: ContactId::from_bytes([contact; 16]).unwrap(),
-        peer: IdentitySecretKey::from_seed(&[peer; 32]).public_key(),
+        peer: Identity::from_bytes([peer; 32]),
         next_sequence: 5,
         forgotten: vec![MessageId::from_bytes([0xF0; 16])],
         entries: vec![

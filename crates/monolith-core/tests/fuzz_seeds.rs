@@ -1,7 +1,7 @@
 //! Seeds of the fuzz targets `contact_store`, `message_sequence` and
 //! `transfer_sequence`: operation lists, committed under
 //! `fuzz/seeds/<target>/`. The layout is that of each target: three bytes
-//! per operation for `contact_store` (the operation modulo 7, the remote
+//! per operation for `contact_store` (the operation modulo 6, the remote
 //! identity modulo 3, and the card) and for `message_sequence` (the
 //! operation modulo 7, the identity and record, and the identifier and
 //! length or the deletion mode); four for `transfer_sequence` (the
@@ -23,16 +23,21 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const IMPORT: u8 = 0;
-const CONFIRM: u8 = 1;
-const DIAL: u8 = 2;
-const BLOCK: u8 = 3;
-const UNBLOCK: u8 = 4;
-const DELETE: u8 = 5;
-const VERIFY: u8 = 6;
+const DIAL: u8 = 1;
+const BLOCK: u8 = 2;
+const UNBLOCK: u8 = 3;
+const DELETE: u8 = 4;
+const VERIFY: u8 = 5;
 
-/// The card byte of key `key` at epoch `epoch` (1 to 5) at endpoint `at`.
+/// The card byte of transport commitment `key` at epoch `epoch` (1 to 5)
+/// at endpoint `at`, without a capability.
 const fn card(key: u8, epoch: u8, at: u8) -> u8 {
     key | ((epoch - 1) << 2) | (at << 5)
+}
+
+/// The same card with a capability.
+const fn invitation(key: u8, epoch: u8, at: u8) -> u8 {
+    card(key, epoch, at) | (1 << 6)
 }
 
 fn seeds() -> Vec<(String, Vec<u8>)> {
@@ -56,9 +61,10 @@ fn seeds() -> Vec<(String, Vec<u8>)> {
             "contact_store/requested_new_key.bin".to_owned(),
             list(&[
                 (IMPORT, 1, card(0, 1, 0)),
+                (IMPORT, 1, invitation(0, 1, 0)),
                 (IMPORT, 1, card(1, 3, 0)),
-                (IMPORT, 1, card(0, 5, 0)),
-                (CONFIRM, 1, card(1, 3, 0)),
+                (DIAL, 1, card(0, 1, 0)),
+                (DIAL, 1, card(1, 3, 0)),
             ]),
         ),
         (

@@ -24,42 +24,11 @@ pub const PROTOCOL_VERSION: u16 = 1;
 pub const ONION_VIRTUAL_PORT: u16 = 29170;
 
 // ---------------------------------------------------------------------------
-// Handshake messages. All of them have a fixed size; a peer cannot make the
-// handshake carry a variable amount of data. See docs/PROTOCOL.md section 4.
+// Transport frames
 // ---------------------------------------------------------------------------
-
-/// Length of an X25519 public key: a transport key or an ephemeral key of
-/// the session handshake.
-pub const DH_PUBLIC_KEY_LEN: usize = 32;
 
 /// Length of a ChaCha20-Poly1305 authentication tag.
 pub const AEAD_TAG_LEN: usize = 16;
-
-/// Length of the label at the start of the handshake prologue. The label
-/// names the protocol and its version.
-pub const SESSION_LABEL_LEN: usize = 19;
-
-/// Length of the handshake prologue: the label and the identity public key
-/// of the responder.
-pub const HANDSHAKE_PROLOGUE_LEN: usize = SESSION_LABEL_LEN + 32;
-
-/// Length of the first handshake message: an ephemeral key and the tag of
-/// an empty payload.
-pub const HANDSHAKE_MSG1_LEN: usize = DH_PUBLIC_KEY_LEN + AEAD_TAG_LEN;
-
-/// Length of the second handshake message: an ephemeral key and the tag of
-/// an empty payload.
-pub const HANDSHAKE_MSG2_LEN: usize = DH_PUBLIC_KEY_LEN + AEAD_TAG_LEN;
-
-/// Length of the third handshake message: the initiator's transport key,
-/// encrypted, with its tag, and the initiator's contact card, encrypted,
-/// with its tag. The card is the one without invitation capability.
-pub const HANDSHAKE_MSG3_LEN: usize =
-    DH_PUBLIC_KEY_LEN + AEAD_TAG_LEN + CONTACT_CARD_BASE_LEN + AEAD_TAG_LEN;
-
-// ---------------------------------------------------------------------------
-// Transport frames
-// ---------------------------------------------------------------------------
 
 /// Width of the big-endian length prefix in front of every encrypted frame.
 pub const FRAME_LENGTH_PREFIX_LEN: usize = 2;
@@ -91,7 +60,7 @@ pub const MIN_FRAME_CIPHERTEXT_LEN: usize = MIN_FRAME_PLAINTEXT_LEN + FRAME_SESS
 pub const MAX_FRAME_LENGTH_VALUE: usize = 65_535;
 
 /// Bytes the session layer adds to each frame: the authentication tag of a
-/// Noise transport message. Framing code takes the overhead as a parameter.
+/// transport message. Framing code takes the overhead as a parameter.
 pub const FRAME_SESSION_OVERHEAD_LEN: usize = AEAD_TAG_LEN;
 
 /// Length of the header inside the plaintext: message type and body length.
@@ -121,9 +90,6 @@ pub const INVITATION_CAPABILITY_LEN: usize = 16;
 /// Length of a Ping or Pong nonce.
 pub const PING_NONCE_LEN: usize = 8;
 
-/// Length of an Ed25519 signature.
-pub const SIGNATURE_LEN: usize = 64;
-
 /// Length of a SHA-256 digest.
 pub const DIGEST_LEN: usize = 32;
 
@@ -152,72 +118,15 @@ pub const MAX_PROFILE_TEXT_LEN: usize = 1024;
 /// Largest filename in a file offer.
 pub const MAX_FILENAME_LEN: usize = 255;
 
-/// Most endpoints one contact card may state. The card format and its
-/// signature already describe a set of endpoints; version 1 allows one.
-pub const MAX_ACTIVE_ENDPOINTS: usize = 1;
-
-/// Length of the fixed fields of a binary contact card: version, identity
-/// key, transport key, epoch, endpoint count, flags and signature.
-pub const CONTACT_CARD_FIXED_LEN: usize = 1 + 32 + DH_PUBLIC_KEY_LEN + 8 + 1 + 1 + SIGNATURE_LEN;
-
-/// Offset of the endpoint count in a binary contact card: after the
-/// version, the identity key, the transport key and the epoch.
-pub const CONTACT_CARD_COUNT_OFFSET: usize = 1 + 32 + DH_PUBLIC_KEY_LEN + 8;
-
-/// Length of one endpoint in a binary contact card.
-pub const CONTACT_CARD_ENDPOINT_LEN: usize = 32;
-
-/// Length of a binary contact card with one endpoint and no invitation
-/// capability.
-pub const CONTACT_CARD_BASE_LEN: usize = CONTACT_CARD_FIXED_LEN + CONTACT_CARD_ENDPOINT_LEN;
-
-/// Length of the longest binary contact card: every endpoint slot used and
-/// an invitation capability.
-pub const MAX_CONTACT_CARD_LEN: usize = CONTACT_CARD_FIXED_LEN
-    + MAX_ACTIVE_ENDPOINTS * CONTACT_CARD_ENDPOINT_LEN
-    + INVITATION_CAPABILITY_LEN;
-
-/// Largest body of a message that is legal before a session is confirmed.
-/// That message is a ContactRequest: a card without invitation, the
-/// presence byte and invitation capability, a display name and an
-/// introduction.
-pub const MAX_UNCONFIRMED_BODY_LEN: usize = CONTACT_CARD_FIXED_LEN
-    + MAX_ACTIVE_ENDPOINTS * CONTACT_CARD_ENDPOINT_LEN
-    + 1
-    + INVITATION_CAPABILITY_LEN
-    + FIELD_LENGTH_PREFIX_LEN
-    + MAX_DISPLAY_NAME_LEN
-    + FIELD_LENGTH_PREFIX_LEN
-    + MAX_INTRODUCTION_TEXT_LEN;
-
-/// Largest textual contact card accepted from the user, in bytes. The
-/// longest valid card is 310 bytes, all ASCII; the margin is for whitespace,
-/// which is removed wherever it occurs.
+/// Largest textual card accepted from the user, in bytes. The longest
+/// valid card is 268 bytes, all ASCII (`docs/PROTOCOL.md` section 11.3);
+/// the margin is for whitespace, which is removed wherever it occurs.
 pub const MAX_CONTACT_CARD_TEXT_LEN: usize = 512;
 
 /// Largest data field in a file chunk: what fits in a maximum frame next to
 /// the transfer identifier and the field length prefix.
 pub const MAX_FILE_CHUNK_LEN: usize =
     MAX_MESSAGE_BODY_LEN - TRANSFER_ID_LEN - FIELD_LENGTH_PREFIX_LEN;
-
-/// Largest body of any message other than a FileChunk: a ChatMessage with
-/// the longest text. A usable set of frame parameters can carry it. File
-/// chunks are cut to what a frame holds.
-pub const MAX_NON_CHUNK_BODY_LEN: usize =
-    MESSAGE_ID_LEN + FIELD_LENGTH_PREFIX_LEN + MAX_CHAT_TEXT_LEN;
-
-const _: () = {
-    assert!(MAX_NON_CHUNK_BODY_LEN <= MAX_MESSAGE_BODY_LEN);
-    assert!(MAX_NON_CHUNK_BODY_LEN >= MAX_UNCONFIRMED_BODY_LEN);
-    // Profile and FileOffer, the other bodies with variable fields.
-    assert!(
-        MAX_NON_CHUNK_BODY_LEN
-            >= 2 * FIELD_LENGTH_PREFIX_LEN + MAX_DISPLAY_NAME_LEN + MAX_PROFILE_TEXT_LEN
-    );
-    assert!(
-        MAX_NON_CHUNK_BODY_LEN >= TRANSFER_ID_LEN + 8 + FIELD_LENGTH_PREFIX_LEN + MAX_FILENAME_LEN
-    );
-};
 
 /// Largest file size accepted in an offer, and largest offset in a file
 /// acceptance. The fields are 64 bits wide; larger values are a violation.
@@ -712,31 +621,12 @@ pub const MAX_RENDERED_MESSAGE_LINES: usize = 200;
 // ---------------------------------------------------------------------------
 
 const _: () = {
-    assert!(HANDSHAKE_PROLOGUE_LEN == 51);
-    assert!(HANDSHAKE_MSG1_LEN == 48);
-    assert!(HANDSHAKE_MSG2_LEN == 48);
-    assert!(HANDSHAKE_MSG3_LEN == 235);
-    // The third handshake message has a fixed size because a card of
-    // version 1 has exactly one endpoint. More endpoints per card need a
-    // new protocol label, which is where this size would change.
-    assert!(MAX_ACTIVE_ENDPOINTS == 1);
-
     assert!(MAX_FRAME_PLAINTEXT_LEN == 64_512);
     assert!(MAX_FRAME_CIPHERTEXT_LEN == 64_528);
     assert!(MIN_FRAME_CIPHERTEXT_LEN == 1_040);
     assert!(MAX_MESSAGE_BODY_LEN == 64_508);
     assert!(MAX_FILE_CHUNK_LEN == 64_490);
 
-    assert!(MAX_ACTIVE_ENDPOINTS >= 1 && MAX_ACTIVE_ENDPOINTS <= 255);
-    assert!(CONTACT_CARD_BASE_LEN == 171);
-    assert!(MAX_CONTACT_CARD_LEN == 187);
-    assert!(CONTACT_CARD_COUNT_OFFSET == 73);
-    assert!(MAX_CONTACT_CARD_LEN <= MAX_MESSAGE_BODY_LEN);
-
-    assert!(MAX_UNCONFIRMED_BODY_LEN == 832);
-    // With the working padding block, every message before confirmation
-    // fits in one block.
-    assert!(MAX_UNCONFIRMED_BODY_LEN + MESSAGE_HEADER_LEN <= FRAME_PADDING_BLOCK_LEN);
     assert!(FRAME_PADDING_BLOCK_LEN > MESSAGE_HEADER_LEN);
     assert!(FRAME_PADDING_BLOCK_LEN + FRAME_SESSION_OVERHEAD_LEN <= MAX_FRAME_LENGTH_VALUE);
 

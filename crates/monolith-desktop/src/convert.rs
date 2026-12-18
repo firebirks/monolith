@@ -242,7 +242,7 @@ pub(crate) fn open_error(error: OpenError) -> Failure {
         OpenError::RecoveryNeeded => Failure::RecoveryNeeded,
         OpenError::Invalid => Failure::Damaged,
         OpenError::Newer => Failure::NewerProfile,
-        OpenError::MessageStore => Failure::MessageStoreMismatch,
+        OpenError::ClassicalProfile => Failure::EarlierProfile,
         OpenError::Io => Failure::Disk,
         // Not found where one was seen, or found where none was: the
         // directory changed under the app.

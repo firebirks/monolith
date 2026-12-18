@@ -51,7 +51,7 @@ use monolith_core::api::{ContactId, Event, IdentityId, ServiceState, TransferRef
 use monolith_core::budget::Budgets;
 use monolith_core::identity::Installation;
 use monolith_core::runtime::{Runtime, RuntimeOptions};
-use monolith_identity::IdentityPublicKey;
+use monolith_identity::v1::Identity;
 use monolith_storage::dir::DiskDir;
 use monolith_storage::vault::{KdfParams, Passphrase};
 use monolith_tor::{SystemTorBackend, SystemTorConfig};
@@ -74,8 +74,8 @@ fn say(line: &str) {
     let _ = out.flush();
 }
 
-/// The first eight bytes of an identity key, in hexadecimal.
-fn short(identity: &IdentityPublicKey) -> String {
+/// The first eight bytes of an identity, in hexadecimal.
+fn short(identity: &Identity) -> String {
     identity
         .as_bytes()
         .iter()
@@ -170,7 +170,7 @@ impl Node {
 
     /// The remote identity of the record `contact` of `identity`, current
     /// or ended.
-    fn peer_of(&self, identity: &IdentityId, contact: &ContactId) -> Option<IdentityPublicKey> {
+    fn peer_of(&self, identity: &IdentityId, contact: &ContactId) -> Option<Identity> {
         let local = self.runtime.local_identity(identity)?;
         local
             .contact_records()
@@ -198,7 +198,7 @@ impl Node {
             .runtime
             .local_identity(identity)
             .ok_or_else(|| "no such identity".to_owned())?;
-        let mut found: Vec<(ContactId, IdentityPublicKey)> = local
+        let mut found: Vec<(ContactId, Identity)> = local
             .contact_records()
             .into_iter()
             .filter(|(_, peer)| short(peer).starts_with(prefix))

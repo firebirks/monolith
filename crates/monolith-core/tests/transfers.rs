@@ -33,13 +33,14 @@ use monolith_core::budget::Budgets;
 use monolith_core::identity::{Installation, LocalIdentity};
 use monolith_core::link::{Link, answer, dial};
 use monolith_core::runtime::{Runtime, RuntimeOptions};
-use monolith_protocol::body::{FileChunk, Message, MessageId, TransferId};
+use monolith_protocol::body::{FileChunk, MessageId, TransferId};
 use monolith_protocol::limits::{
     FILE_OFFER_TIMEOUT, FILE_WINDOW_CHUNKS, MAX_FILE_CHUNK_LEN,
     MAX_PENDING_FILE_OFFERS_PER_CONTACT, SESSION_LINGER, TRANSFER_GRACE,
 };
-use monolith_protocol::session::Action;
 use monolith_protocol::text::{ChatText, Filename};
+use monolith_protocol::v1::body::Message;
+use monolith_protocol::v1::session::Action;
 use monolith_tor::{
     KeySource, MockNetwork, MockTorBackend, OnionService, OnionServiceSecret, TorBackend,
 };
@@ -65,6 +66,19 @@ impl Peer {
             .restore_identity(keys(seed, seed, 1, fixed_endpoint(seed)), None)
             .await
             .unwrap();
+        Self {
+            seed,
+            installation,
+            identity,
+            runtime: None,
+        }
+    }
+
+    /// A peer whose identity is new, made as a user makes one: it can
+    /// change its transport keys.
+    async fn fresh(seed: u8) -> Self {
+        let installation = Installation::ephemeral();
+        let identity = common::fresh_identity(&installation, seed).await;
         Self {
             seed,
             installation,
@@ -494,7 +508,8 @@ async fn hand_link(network: &MockNetwork, to: &Peer, by: &Peer) -> Link<DuplexSt
         &network.backend(),
         &Budgets::new(),
         &by.identity,
-        &to.identity.card(),
+        to.identity.identity(),
+        || true,
     )
     .await
     .unwrap();
@@ -506,6 +521,13 @@ async fn hand_link(network: &MockNetwork, to: &Peer, by: &Peer) -> Link<DuplexSt
     loop {
         let arrived = link.receive().await.unwrap();
         if arrived.received().actions.contains(&Action::Confirmed) {
+            // The runtime that answered sends its credential once the
+            // session is confirmed (`docs/PROTOCOL.md` section 8.8).
+            let update = link.receive().await.unwrap();
+            assert!(matches!(
+                update.received().message,
+                Message::EndpointUpdate(_)
+            ));
             return link;
         }
     }
@@ -1484,7 +1506,8 @@ fn blocking_the_sender_stops_the_transfer_and_nothing_revives_it() {
             &network.backend(),
             &Budgets::new(),
             &a.identity,
-            &b.identity.card(),
+            b.identity.identity(),
+            || true,
         )
         .await
         {
@@ -1983,8 +2006,9 @@ fn a_dial_for_a_transfer_alone_that_brings_no_progress_is_repeated_with_growing_
 mod phase_7 {
     use std::collections::VecDeque;
 
-    use monolith_protocol::body::{Message, TransferId};
+    use monolith_protocol::body::TransferId;
     use monolith_protocol::limits::MAX_ENDED_TRANSFER_IDS;
+    use monolith_protocol::v1::body::Message;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Answer {
@@ -2103,11 +2127,11 @@ fn a_sender_of_phase_8_sends_a_peer_of_phase_7_nothing_that_ends_its_session() {
     });
 }
 
-/// The cards A dials for B, in order.
-fn plan(a: &Peer, b: &Peer) -> Vec<monolith_protocol::card::ContactCard> {
+/// The credentials A dials for B, in order.
+fn plan(a: &Peer, b: &Peer) -> Vec<monolith_protocol::v1::VerifiedCredential> {
     a.identity
         .dial_plan(b.identity.identity())
-        .map(|plan| plan.cards)
+        .map(|plan| plan.plan.dial)
         .unwrap_or_default()
 }
 
@@ -2116,12 +2140,12 @@ fn a_transfer_goes_on_over_a_session_of_the_new_key_of_its_contact() {
     run_paused(async {
         let network = MockNetwork::new();
         let mut a = Peer::new(1).await;
-        let mut b = Peer::new(2).await;
+        let mut b = Peer::fresh(2).await;
         let at_a = a.add(&b).await;
         let at_b = b.add(&a).await;
-        // B is changing its transport key; A learns the successor on the
+        // B is changing its transport keys; A learns the successor on the
         // first session.
-        b.identity.begin_rotation().await.unwrap();
+        b.identity.begin_change().await.unwrap();
         a.start(&network).await;
         b.start(&network).await;
         a.runtime()
@@ -2140,8 +2164,8 @@ fn a_transfer_goes_on_over_a_session_of_the_new_key_of_its_contact() {
         until(|| b.runtime().sessions(&b.id(), &at_b).unwrap() == 0).await;
         // B switches to its new key, and only then accepts: the transfer of
         // the same contact record goes on over a session of the new key.
-        let rotation = b.identity.rotation_id().unwrap();
-        assert!(b.identity.switch_rotation(rotation, true).await.unwrap());
+        let change = b.identity.change_id().unwrap();
+        assert!(b.identity.switch_change(change, true).await.unwrap());
         b.runtime().accept_transfer(&received).await.unwrap();
         until(|| a.status(&sent) == Some(TransferStatus::Completed)).await;
         assert_eq!(saved(&b, &received).await, data);

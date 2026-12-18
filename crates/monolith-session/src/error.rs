@@ -17,13 +17,12 @@ pub enum SessionError {
     /// is over and the stream must be closed without sending anything. The
     /// category inside says what was wrong, for local use.
     Protocol(ProtocolError),
-    /// The local card cannot be made from the local keys: key separation
-    /// forbids the combination, or the signed card does not verify.
+    /// The local party cannot be made from the local keys: the credential
+    /// does not state the transport keys, or is not under the head of the
+    /// log given (or the event before an abandonment).
     LocalCard,
-    /// The card to dial is a card of the local identity.
+    /// The credential to dial is one of the local identity.
     OwnIdentity,
-    /// The bytes given as a transport private key are all zero.
-    InvalidSecretKey,
     /// The random source of the operating system reported an error.
     Randomness,
     /// The session is over. Nothing can be sent or received on it.
@@ -39,11 +38,12 @@ pub enum SessionError {
     /// The message does not fit in what the session has left: its age
     /// limit is reached, or the frame would leave no room for a Close. A
     /// smaller message may still fit until
-    /// [`crate::AuthenticatedSession::limit_reached`] says that nothing
+    /// [`crate::v1::AuthenticatedSession::limit_reached`] says that nothing
     /// but Close does. The session is not affected.
     Expired,
-    /// The Noise library refused an operation that cannot fail for the
-    /// inputs this crate gives it. The handshake or session is over.
+    /// The handshake engine or the transport cipher refused an operation
+    /// that cannot fail for the inputs this crate gives it. The handshake or
+    /// session is over.
     Internal,
 }
 
@@ -51,15 +51,14 @@ impl fmt::Display for SessionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Protocol(error) => write!(f, "session ended: {error}"),
-            Self::LocalCard => f.write_str("local card cannot be made from the local keys"),
-            Self::OwnIdentity => f.write_str("the card to dial is the local identity"),
-            Self::InvalidSecretKey => f.write_str("transport private key is all zero"),
+            Self::LocalCard => f.write_str("local party cannot be made from the local keys"),
+            Self::OwnIdentity => f.write_str("the credential to dial is the local identity's"),
             Self::Randomness => f.write_str("random source failed"),
             Self::Closed => f.write_str("session is closed"),
             Self::NotPermitted => f.write_str("message not permitted in this state"),
             Self::InvalidMessage => f.write_str("message cannot be sent"),
             Self::Expired => f.write_str("session limit reached"),
-            Self::Internal => f.write_str("session library failure"),
+            Self::Internal => f.write_str("session engine failure"),
         }
     }
 }

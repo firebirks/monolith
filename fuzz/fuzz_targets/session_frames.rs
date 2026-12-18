@@ -3,10 +3,13 @@
 //! delivered from a stream that was dropped from, added to or changed, on
 //! a session that has ended, or after the age limit and its grace.
 //!
-//! Two sessions between the fixed parties are connected and confirmed.
-//! The input is a list of operations on them. Its first byte selects the
-//! size of the pieces in which frames are delivered. Then every operation
-//! is one byte, followed by the arguments it takes:
+//! Two sessions between the parties of `docs/vectors/protocol-v1.txt` are
+//! connected with the recorded randomness of `handshake-v1.txt`, each side
+//! holding the other as an accepted contact, and confirmed. The initiator
+//! is Alice, the responder Bob. The input is a list of operations on them.
+//! Its first byte selects the size of the pieces in which frames are
+//! delivered. Then every operation is one byte, followed by the arguments
+//! it takes:
 //!
 //! | Code | Operation | Arguments |
 //! | --- | --- | --- |
@@ -37,19 +40,32 @@
 
 #![no_main]
 
-mod session_fixtures;
+mod v1_fixtures;
 
 use std::collections::VecDeque;
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use libfuzzer_sys::fuzz_target;
-use monolith_protocol::body::{Message, MessageId};
-use monolith_protocol::credential::Credentials;
-use monolith_protocol::session::{Action, PeerRecord, Standing};
+use monolith_protocol::ProtocolError;
+use monolith_protocol::body::MessageId;
 use monolith_protocol::text::ChatText;
-use monolith_protocol::{ProtocolError, SessionState};
-use monolith_session::{AuthenticatedSession, Expiry, SessionError};
-use session_fixtures::{ALICE, card, handshake, start};
+use monolith_protocol::v1::body::Message;
+use monolith_protocol::v1::session::Action;
+use monolith_protocol::v1::{PeerRecord, SessionState, Standing};
+use monolith_session::SessionError;
+use monolith_session::v1::{
+    AuthenticatedSession, Authentication, Confirmation, Expiry, HandshakeInitiator,
+    InboundAdmission, InboundStream, OutboundAdmission, StreamStart,
+};
+use v1_fixtures::{INITIATOR, RESPONDER, held, recorded_randomness};
+
+static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+
+/// The moment both sessions are established.
+fn start() -> Instant {
+    *START
+}
 
 /// The age at which a session sends nothing but Close
 /// (`docs/PROTOCOL.md` section 7.1).
@@ -112,25 +128,87 @@ struct World {
 fn rank(state: SessionState) -> u8 {
     match state {
         SessionState::Connecting => 0,
-        SessionState::CryptoHandshake => 1,
-        SessionState::IdentityAuth => 2,
-        SessionState::AuthenticatedUnknown => 3,
-        SessionState::AuthenticatedContact => 4,
-        SessionState::Closing => 5,
-        SessionState::Closed => 6,
+        SessionState::Fetch => 1,
+        SessionState::CryptoHandshake => 2,
+        SessionState::LogExchange => 3,
+        SessionState::IdentityAuth => 4,
+        SessionState::AuthenticatedUnknown => 5,
+        SessionState::AuthenticatedContact => 6,
+        SessionState::Closing => 7,
+        SessionState::Closed => 8,
     }
+}
+
+/// Alice dials Bob, sends the pages of her log, and both admit the other
+/// as an accepted contact.
+fn connected() -> (AuthenticatedSession, AuthenticatedSession) {
+    let (r1, r2, m) = recorded_randomness();
+    let (dial, message_1) =
+        HandshakeInitiator::start_fixed(&INITIATOR, RESPONDER.credential(), start(), r1).unwrap();
+    let StreamStart::Handshake(answer) = InboundStream::new(&RESPONDER, start())
+        .read_start(message_1.first_chunk().unwrap(), start())
+        .unwrap()
+    else {
+        panic!("message 1 was taken for a fetch");
+    };
+    let (waiting, message_2) = answer
+        .read_message_1_fixed(message_1.last_chunk().unwrap(), start(), r2)
+        .unwrap();
+    let mut bob = held(&RESPONDER);
+    let OutboundAdmission::Granted {
+        handshake,
+        message_3,
+        ..
+    } = dial
+        .read_message_2(&message_2, start())
+        .unwrap()
+        .admit(PeerRecord::Accepted(&mut bob))
+        .unwrap()
+    else {
+        panic!("Alice refused Bob");
+    };
+    let (unconfirmed, message_4) = waiting
+        .read_message_3_fixed(message_3.as_bytes(), start(), m)
+        .unwrap();
+    let mut log = handshake.read_message_4(&message_4, start()).unwrap();
+    let mut pages = Vec::new();
+    while let Some(frame) = log.next_frame().unwrap() {
+        pages.push(frame);
+    }
+    let (alice_session, _) = log.finish(start()).unwrap();
+
+    let mut alice = held(&INITIATOR);
+    let record = PeerRecord::Accepted(&mut alice);
+    let (first, others) = pages.split_first().unwrap();
+    let (_, Confirmation::Confirmed(claimed)) = unconfirmed.receive(first, start()).unwrap() else {
+        panic!("the first page is not complete");
+    };
+    let mut inbound = claimed.follow(record.view()).unwrap();
+    for page in others {
+        inbound.receive(page, start()).unwrap();
+    }
+    let Authentication::Peer(peer) = inbound.authenticate().unwrap() else {
+        panic!("Alice is behind her log");
+    };
+    let InboundAdmission::Admitted {
+        session: bob_session,
+        ..
+    } = peer.admit(record, start()).unwrap()
+    else {
+        panic!("Bob refused Alice");
+    };
+    (alice_session, bob_session)
 }
 
 impl World {
     fn new(piece: usize) -> Self {
-        let (mut alice, inbound, _) = handshake();
-        let (mut bob, _, _) = inbound
-            .admit(PeerRecord::Accepted(&mut Credentials::new(card(ALICE))))
-            .unwrap();
+        let (mut alice, mut bob) = connected();
         let from_alice = alice.send(&Message::ContactAccept, start()).unwrap();
         let from_bob = bob.send(&Message::ContactAccept, start()).unwrap();
-        assert!(bob.receive(&from_alice, start()).unwrap().1.is_some());
-        assert!(alice.receive(&from_bob, start()).unwrap().1.is_some());
+        let at_bob = bob.receive(&from_alice, start()).unwrap().1.unwrap();
+        let at_alice = alice.receive(&from_bob, start()).unwrap().1.unwrap();
+        assert_eq!(at_bob.actions.first(), Some(&Action::Confirmed));
+        assert_eq!(at_alice.actions.first(), Some(&Action::Confirmed));
         assert_eq!(alice.state(), SessionState::AuthenticatedContact);
         assert_eq!(bob.state(), SessionState::AuthenticatedContact);
         Self {
@@ -217,7 +295,7 @@ impl World {
             End::Close => standing,
             End::Block => Standing::Blocked,
             End::Remove => Standing::None,
-            End::Withdraw => Standing::StaleCard,
+            End::Withdraw => Standing::StaleCredential,
         };
         assert_eq!(sender.standing(), expected);
     }

@@ -28,12 +28,12 @@ use core::time::Duration;
 use std::collections::HashMap;
 use std::hash::Hash;
 
-use monolith_identity::IdentityPublicKey;
-use monolith_protocol::body::Message;
+use monolith_identity::v1::Identity;
 use monolith_protocol::limits::{
     CHAT_MESSAGE_RATE, CONTACT_SESSION_RATE, CONTROL_MESSAGE_RATE, FILE_OFFER_RATE, MAX_CONTACTS,
     PROFILE_UPDATE_RATE, RateLimit,
 };
+use monolith_protocol::v1::body::Message;
 use tokio::time::Instant;
 
 use crate::api::ContactId;
@@ -99,10 +99,14 @@ impl Kind {
             | Message::FileComplete { .. }
             | Message::FileAbort(_)
             | Message::ContactRequest(_)
-            | Message::ContactAccept => Some(Self::Control),
+            | Message::ContactAccept
+            | Message::LogRequest(_) => Some(Self::Control),
             Message::FileOffer { .. } => Some(Self::FileOffer),
             Message::Profile { .. } => Some(Self::Profile),
-            Message::FileChunk(_) | Message::Close => None,
+            // A page arrives only where one is owed, at most once for each
+            // LogRequest the local side sent (`docs/PROTOCOL.md` section
+            // 17.3), and its events count in the session's budget.
+            Message::FileChunk(_) | Message::Close | Message::LogPage(_) => None,
         }
     }
 
@@ -160,7 +164,7 @@ pub(crate) struct ContactRates {
     control: Buckets<ContactId>,
     file_offer: Buckets<ContactId>,
     profile: Buckets<ContactId>,
-    sessions: Buckets<IdentityPublicKey>,
+    sessions: Buckets<Identity>,
 }
 
 impl ContactRates {
@@ -183,7 +187,7 @@ impl ContactRates {
 
     /// Takes a token for a session that `remote` opened at `now`. False if
     /// there is none: the session is above the rate.
-    pub(crate) fn session(&mut self, remote: IdentityPublicKey, now: Instant) -> bool {
+    pub(crate) fn session(&mut self, remote: Identity, now: Instant) -> bool {
         self.sessions
             .take(remote, CONTACT_SESSION_RATE, now)
             .is_ok()
@@ -204,7 +208,6 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
 
     use super::*;
-    use monolith_identity::IdentitySecretKey;
     use monolith_storage::record::RECORD_ID_LEN;
 
     fn record(byte: u8) -> ContactId {
@@ -279,10 +282,7 @@ mod tests {
     fn sessions_are_counted_per_remote_identity() {
         let now = Instant::now();
         let mut rates = ContactRates::default();
-        let (one, other) = (
-            IdentitySecretKey::from_seed(&[1; 32]).public_key(),
-            IdentitySecretKey::from_seed(&[2; 32]).public_key(),
-        );
+        let (one, other) = (Identity::from_bytes([1; 32]), Identity::from_bytes([2; 32]));
         for _ in 0..CONTACT_SESSION_RATE.burst {
             assert!(rates.session(one, now));
         }
@@ -381,8 +381,8 @@ mod tests {
             let mut now = start;
             let mut rates = ContactRates::default();
             let mut models: HashMap<(usize, usize), Credit> = HashMap::new();
-            let remotes: Vec<IdentityPublicKey> = (1..=3_u8)
-                .map(|n| IdentitySecretKey::from_seed(&[n; 32]).public_key())
+            let remotes: Vec<Identity> = (1..=3_u8)
+                .map(|n| Identity::from_bytes([n; 32]))
                 .collect();
             for (millis, who, what, count) in steps {
                 now += Duration::from_millis(millis);

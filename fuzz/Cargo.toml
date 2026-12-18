@@ -43,20 +43,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "contact_card"
-path = "fuzz_targets/contact_card.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "contact_card_text"
-path = "fuzz_targets/contact_card_text.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "message_body"
 path = "fuzz_targets/message_body.rs"
 test = false
@@ -94,20 +80,6 @@ bench = false
 [[bin]]
 name = "credential_sequence"
 path = "fuzz_targets/credential_sequence.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "handshake_responder"
-path = "fuzz_targets/handshake_responder.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "handshake_initiator"
-path = "fuzz_targets/handshake_initiator.rs"
 test = false
 doc = false
 bench = false

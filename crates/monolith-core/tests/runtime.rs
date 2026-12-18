@@ -33,15 +33,16 @@ use monolith_core::budget::Budgets;
 use monolith_core::identity::{Installation, LocalIdentity};
 use monolith_core::link::{Link, dial};
 use monolith_core::runtime::{Runtime, RuntimeOptions};
-use monolith_protocol::body::{FileChunk, Message, MessageId, TransferId};
-use monolith_protocol::card::ContactCard;
+use monolith_protocol::body::{FileChunk, MessageId, TransferId};
 use monolith_protocol::limits::{
     CHAT_MESSAGE_RATE, CONTACT_SESSION_RATE, CONTROL_MESSAGE_RATE, DUPLICATE_PROBE_TIMEOUT,
     FILE_OFFER_RATE, HANDSHAKE_TIMEOUT, MAX_CHAT_TEXT_LEN, MAX_TRANSFER_SIZE, MESSAGE_ACK_TIMEOUT,
     PONG_TIMEOUT, PROFILE_UPDATE_RATE, RateLimit, SESSION_LINGER,
 };
-use monolith_protocol::session::Action;
 use monolith_protocol::text::{ChatText, DisplayName, Filename, ProfileText};
+use monolith_protocol::v1::VerifiedCredential;
+use monolith_protocol::v1::body::Message;
+use monolith_protocol::v1::session::Action;
 use monolith_storage::dir::{CrashOutcome, MemoryDir};
 use monolith_storage::vault::{KdfParams, Passphrase};
 use monolith_tor::{
@@ -67,6 +68,19 @@ struct Peer {
 impl Peer {
     async fn new(seed: u8) -> Self {
         Self::in_installation(Installation::ephemeral(), seed).await
+    }
+
+    /// A peer whose identity is new, made as a user makes one: it can
+    /// change its transport keys.
+    async fn fresh(seed: u8) -> Self {
+        let installation = Installation::ephemeral();
+        let identity = common::fresh_identity(&installation, seed).await;
+        Self {
+            seed,
+            installation,
+            identity,
+            runtime: None,
+        }
     }
 
     async fn in_installation(installation: Installation, seed: u8) -> Self {
@@ -1434,21 +1448,25 @@ fn a_restarted_sender_delivers_what_it_had_queued() {
     });
 }
 
-/// The cards A dials for B, in order.
-fn plan(a: &Peer, b: &Peer) -> Vec<ContactCard> {
+/// The credentials A dials for B, in order.
+fn plan(a: &Peer, b: &Peer) -> Vec<VerifiedCredential> {
     a.identity
         .dial_plan(b.identity.identity())
-        .map(|plan| plan.cards)
+        .map(|plan| plan.plan.dial)
         .unwrap_or_default()
 }
 
-/// A and B are accepted contacts. B has begun a rotation of its transport
-/// key and announced the successor to A on a session that has ended
-/// since: A's dial plan of B holds the successor, then the active key.
-/// B goes on answering with its old key until it switches. Both run.
+/// A and B are accepted contacts. B, a new identity, has begun a change of
+/// its transport keys and announced the successor to A on a session that
+/// has ended since: A's dial plan of B holds the successor, then the
+/// active keys. B goes on answering with its old keys until it switches.
+/// Both run.
 async fn announced_successor(network: &MockNetwork) -> (Peer, Peer, ContactId, ContactId) {
-    let (mut a, mut b, at_a, at_b) = pair(network).await;
-    b.identity.begin_rotation().await.unwrap();
+    let mut a = Peer::new(1).await;
+    let mut b = Peer::fresh(2).await;
+    let at_a = a.add(&b).await;
+    let at_b = b.add(&a).await;
+    b.identity.begin_change().await.unwrap();
     a.start(network, options()).await;
     b.start(network, options()).await;
     a.runtime()
@@ -1457,7 +1475,7 @@ async fn announced_successor(network: &MockNetwork) -> (Peer, Peer, ContactId, C
         .unwrap();
     until(|| a.statuses(&at_a) == vec![MessageStatus::Delivered]).await;
     until(|| plan(&a, &b).len() == 2).await;
-    assert_eq!(plan(&a, &b)[1], b.identity.card());
+    assert_eq!(plan(&a, &b)[1], b.identity.credential());
     until(|| a.runtime().sessions(&a.id(), &at_a).unwrap() == 0).await;
     (a, b, at_a, at_b)
 }
@@ -1503,8 +1521,8 @@ fn a_successor_in_use_is_dialed_first_and_promoted() {
         let network = MockNetwork::new();
         let (mut a, mut b, at_a, _) = announced_successor(&network).await;
         let successor = plan(&a, &b)[0].clone();
-        let rotation = b.identity.rotation_id().unwrap();
-        assert!(b.identity.switch_rotation(rotation, true).await.unwrap());
+        let change = b.identity.change_id().unwrap();
+        assert!(b.identity.switch_change(change, true).await.unwrap());
         let dials = network.dials();
         a.runtime()
             .send_message(&a.id(), &at_a, "after")
@@ -1725,7 +1743,8 @@ async fn hand_link(network: &MockNetwork, a: &Peer, b: &Peer) -> Link<DuplexStre
         &network.backend(),
         &Budgets::new(),
         &b.identity,
-        &a.identity.card(),
+        a.identity.identity(),
+        || true,
     )
     .await
     .unwrap();
@@ -1739,6 +1758,13 @@ async fn hand_link(network: &MockNetwork, a: &Peer, b: &Peer) -> Link<DuplexStre
     loop {
         let arrived = link.receive().await.unwrap();
         if arrived.received().actions.contains(&Action::Confirmed) {
+            // The runtime that answered sends its credential once the
+            // session is confirmed (`docs/PROTOCOL.md` section 8.8).
+            let update = link.receive().await.unwrap();
+            assert!(matches!(
+                update.received().message,
+                Message::EndpointUpdate(_)
+            ));
             return link;
         }
     }
@@ -2431,7 +2457,8 @@ fn a_contact_that_opens_sessions_above_its_rate_has_them_closed() {
             &network.backend(),
             &Budgets::new(),
             &b.identity,
-            &a.identity.card(),
+            a.identity.identity(),
+            || true,
         )
         .await
         .unwrap();

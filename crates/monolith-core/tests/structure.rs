@@ -34,10 +34,28 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// The modules the file that declares the modules of `dir` (its `lib.rs`,
+/// `main.rs` or `mod.rs`, or the file of the same name beside it) declares
+/// for tests only: `#[cfg(test)]`, then `mod name;` on the next line.
+fn test_modules(dir: &Path) -> Vec<String> {
+    let declaring = ["lib.rs", "main.rs", "mod.rs"]
+        .iter()
+        .find_map(|name| fs::read_to_string(dir.join(name)).ok())
+        .or_else(|| fs::read_to_string(dir.with_extension("rs")).ok())
+        .unwrap_or_default();
+    let lines: Vec<&str> = declaring.lines().map(str::trim).collect();
+    lines
+        .windows(2)
+        .filter(|pair| pair[0] == "#[cfg(test)]")
+        .filter_map(|pair| pair[1].strip_prefix("mod ")?.strip_suffix(';'))
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Every source file of the crates, with the production part of its text:
 /// what comes before its first `#[cfg(test)]`, which in this workspace
 /// opens the test module at the end of a file or declares a test-only
-/// module.
+/// module. The files of a module declared for tests only are not read.
 fn production_sources() -> Vec<(String, String)> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut files = Vec::new();
@@ -47,8 +65,16 @@ fn production_sources() -> Vec<(String, String)> {
         .filter(|path| path.is_dir())
         .collect();
     while let Some(dir) = pending.pop() {
+        let tests_only = test_modules(&dir);
         for entry in fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
+            let stem = path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or_default();
+            if tests_only.iter().any(|module| module == stem) {
+                continue;
+            }
             if path.is_dir() {
                 // A directory named `tests` inside a crate holds tests.
                 if path.file_name().is_some_and(|name| name != "tests") {
@@ -109,17 +135,16 @@ fn only_the_contact_store_admits_a_responder_and_only_dial_writes_message_3() {
         vec![
             "monolith-core/src/contacts.rs",
             "monolith-core/src/identity.rs",
-            "monolith-session/src/handshake.rs",
             "monolith-session/src/lib.rs",
-            "monolith-session/src/session.rs",
+            "monolith-session/src/v1/handshake.rs",
         ]
     );
-    // The re-export in the session crate's `lib.rs` follows its first
+    // The re-export in the session crate's `v1/mod.rs` follows its first
     // `#[cfg(test)]` and is not read here; it names the type and nothing
     // else.
     assert_eq!(
         files_naming("Message3"),
-        vec!["monolith-session/src/handshake.rs"]
+        vec!["monolith-session/src/v1/handshake.rs"]
     );
     // `link::dial` reaches message 3 through the granted admission only.
     let link = production_sources()
@@ -432,6 +457,7 @@ fn a_store_key_made_for_tests_is_used_by_no_production_code() {
     // defined once, in its module, and used nowhere else.
     let defining = [
         "monolith-storage/src/blob.rs",
+        "monolith-storage/src/kits.rs",
         "monolith-storage/src/messages.rs",
         "monolith-storage/src/transfers.rs",
     ];

@@ -3,8 +3,10 @@
 //! A fuzzer cannot produce a composite signature, a sealed fetch answer or
 //! a handshake message by chance. The seeds give each target the genuine
 //! values of `docs/vectors/protocol-v1.txt` and `handshake-v1.txt` in the
-//! input layout the target describes at its top. They are built here and
-//! committed under `fuzz/seeds/<target>/`.
+//! input layout the target describes at its top. The seeds of
+//! `session_frames` are lists of operations on two connected sessions, one
+//! for each way a stream can go. They are built here and committed under
+//! `fuzz/seeds/<target>/`.
 //!
 //! The test fails if a committed seed is not what this file produces. To
 //! write the seeds again:
@@ -18,7 +20,8 @@ use std::path::{Path, PathBuf};
 const PROTOCOL: &str = include_str!("../../../../docs/vectors/protocol-v1.txt");
 const HANDSHAKE: &str = include_str!("../../../../docs/vectors/handshake-v1.txt");
 
-const TARGETS: [&str; 8] = [
+const TARGETS: [&str; 9] = [
+    "session_frames",
     "v1_card",
     "v1_credential",
     "v1_fetch",
@@ -290,6 +293,61 @@ fn seeds() -> Vec<(String, Vec<u8>)> {
         damage(3500, 0x01),
     );
 
+    // session_frames: piece selector, then operations. See the target for
+    // the codes.
+    for (name, input) in [
+        // Alice sends, Bob receives, Bob sends a longer one, Alice
+        // receives, two more from Alice in order.
+        ("exchange", vec![3, 0, 5, 2, 1, 200, 3, 0, 90, 0, 1, 2, 2]),
+        // A frame to Bob is changed; the next one is not delivered either.
+        ("tampered", vec![0, 0, 5, 4, 0, 100, 7, 0, 3, 2]),
+        // The length prefix of a frame is changed.
+        ("tampered_length", vec![0, 0, 5, 4, 0, 0, 12, 0, 3, 2]),
+        // The first of two frames is dropped.
+        ("dropped", vec![1, 0, 1, 0, 2, 6, 2]),
+        // A frame arrives twice.
+        ("repeated", vec![1, 0, 1, 8, 0, 2, 2]),
+        // Four bytes that look like the start of a frame, then a real one.
+        ("injected", vec![1, 10, 4, 0x04, 0x10, 0xAA, 0xBB, 0, 1, 2]),
+        // Alice closes; frames that cross the Close are dropped.
+        ("closed", vec![2, 0, 1, 12, 2, 2, 1, 5, 3, 13]),
+        // Both close at the same time.
+        ("crossing_close", vec![2, 12, 13, 2, 3]),
+        // At 24 hours Alice cannot send any more. Her Close still goes
+        // out and arrives.
+        ("expired_send", vec![1, 14, 24, 0, 5, 12, 2]),
+        // A message sent in time and a Close sent at the age limit arrive
+        // one second before the grace ends.
+        (
+            "close_within_grace",
+            vec![1, 0, 1, 14, 24, 12, 15, 119, 2, 2],
+        ),
+        // A frame arrives when the grace has ended: a violation, without
+        // any interference. Bob's session is over.
+        (
+            "expired_receive",
+            vec![1, 0, 1, 14, 24, 15, 120, 2, 1, 1, 3, 13],
+        ),
+        // Alice blocks Bob; Bob sees a Close like any other.
+        ("blocked", vec![2, 0, 1, 16, 2, 2, 1, 5, 3, 17]),
+        // Alice removes the contact while a frame from Bob is on its way.
+        ("removed", vec![2, 1, 3, 18, 2, 3, 19]),
+        // Alice's stream is gone: what was on its way to her is dropped,
+        // what she sent before still arrives.
+        ("stream_closed", vec![2, 0, 1, 1, 1, 20, 3, 2, 0, 1, 21]),
+        // Bob withdraws the session while a message from Alice is on its
+        // way; it is not delivered, and Alice sees an ordinary Close.
+        ("withdrawn", vec![2, 0, 1, 23, 2, 3, 0, 1, 2]),
+        // The first five bytes of a frame reach Bob, then a minute passes:
+        // the frame did not complete in time and his session ends
+        // silently; the rest is not taken.
+        ("partial_frame_expired", vec![1, 0, 1, 26, 4, 15, 61, 25, 2]),
+        // Bob hears nothing complete for the idle limit.
+        ("idle_expired", vec![1, 0, 1, 2, 25, 3]),
+    ] {
+        add(&format!("session_frames/{name}.bin"), input);
+    }
+
     seeds
 }
 
@@ -331,4 +389,34 @@ fn committed_v1_seeds_are_current() {
         expected.len(),
         "stray or missing files in fuzz/seeds"
     );
+}
+
+#[test]
+fn frame_seeds_are_complete_operation_lists() {
+    // Every operation in a seed has all of its arguments, so no seed ends
+    // in the middle of one, and every operation of the target appears in
+    // some seed.
+    let mut seen = BTreeSet::new();
+    for (path, content) in seeds() {
+        if !path.starts_with("session_frames/") {
+            continue;
+        }
+        let mut rest = &content[1..];
+        let mut operations = 0;
+        while let Some((operation, tail)) = rest.split_first() {
+            let kind = (operation % 28) / 2;
+            let arguments = match kind {
+                0 | 7 | 13 => 1,
+                2 => 3,
+                5 => 1 + usize::from(tail[0]),
+                _ => 0,
+            };
+            assert!(tail.len() >= arguments, "{path} is cut short");
+            rest = &tail[arguments..];
+            operations += 1;
+            seen.insert(kind);
+        }
+        assert!(operations >= 3, "{path}");
+    }
+    assert_eq!(seen, (0..14).collect::<BTreeSet<u8>>());
 }

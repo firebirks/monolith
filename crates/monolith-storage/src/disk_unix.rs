@@ -219,6 +219,16 @@ impl VaultDir for DiskDir {
         Ok(Some(bytes))
     }
 
+    fn read_start(&self, name: &str, len: usize) -> Result<Option<Vec<u8>>, StorageError> {
+        let Some(file) = self.open_file(name)? else {
+            return Ok(None);
+        };
+        let mut bytes = Vec::with_capacity(len);
+        let limit = u64::try_from(len).map_err(|_| StorageError::TooLarge)?;
+        file.take(limit).read_to_end(&mut bytes).map_err(std_io)?;
+        Ok(Some(bytes))
+    }
+
     fn write_new(&self, name: &str, bytes: &[u8]) -> Result<(), StorageError> {
         let fd = rustix::fs::openat(
             &self.dir,

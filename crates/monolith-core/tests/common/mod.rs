@@ -1,26 +1,47 @@
 //! What the tests of the core share: nodes on the in-memory Tor, each an
-//! installation with one local identity of fixed keys and a published
-//! service, and the steps of a session between two of them.
+//! installation with one local identity and a published service, and the
+//! steps of a session between two of them.
+//!
+//! Two kinds of node. [`node`] holds the identity of a seed, the same in
+//! every test of one process: its log and keys are made once and restored
+//! from, so the node is restoring (`docs/PROTOCOL.md` section 19.3) and
+//! signs nothing. Two nodes of one seed are the same identity on two
+//! devices, as with a backup. [`fresh_node`] holds a new identity, made as
+//! a user makes one: it signs its credentials and changes its transport
+//! keys. [`node_signing`] holds the identity of a seed as a new identity's
+//! vault holds it: it signs, and another node of the seed can show its old
+//! keys again.
 
 // Each test file uses a part of this.
 #![allow(dead_code)]
 
 use core::future::Future;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use monolith_core::budget::Budgets;
 use monolith_core::contacts::ContactView;
-use monolith_core::identity::{IdentityKeys, Installation, LocalIdentity, RotationState};
+use monolith_core::identity::{
+    ChangeState, IdentityMaterial, Installation, KitStanding, LocalIdentity,
+};
 use monolith_core::link::{Established, Link, LinkError, answer, dial};
-use monolith_identity::IdentityPublicKey;
-use monolith_identity::{EndpointEpoch, IdentitySecretKey, OnionServiceKey};
-use monolith_protocol::body::{ContactRequest, Message, MessageId};
-use monolith_protocol::card::{ContactCard, EndpointSet, InvitationCapability};
+use monolith_identity::v1::{
+    COMPOSITE_SECRET_KEY_LEN, CompositeSecretKey, Identity, KIT_SECRET_LEN, KeyEvent, KeyLog,
+    RecoveryKit,
+};
+use monolith_identity::{EndpointEpoch, OnionServiceKey};
+use monolith_protocol::body::MessageId;
+use monolith_protocol::card::InvitationCapability;
 use monolith_protocol::contact::RequestMode;
-use monolith_protocol::session::Action;
 use monolith_protocol::text::{ChatText, DisplayName, IntroductionText};
-use monolith_session::{LocalParty, TransportSecretKey};
+use monolith_protocol::v1::body::{ContactRequest, Message};
+use monolith_protocol::v1::session::Action;
+use monolith_protocol::v1::{Card, Credential, VerifiedCredential};
+use monolith_session::v1::{LocalParty, TRANSPORT_SECRET_KEYS_LEN, TransportSecretKeys};
 use monolith_storage::dir::MemoryDir;
+use monolith_storage::record::IdentityId;
+use monolith_storage::v1::{Contents, KitState, StoredIdentity};
+use monolith_storage::vault::{KdfParams, Passphrase, Vault};
 use monolith_tor::{
     KeySource, MockNetwork, MockOnionService, MockTorBackend, OnionService, TorBackend,
 };
@@ -77,40 +98,118 @@ pub async fn both<A: Future, B: Future>(a: A, b: B) -> (A::Output, B::Output) {
     (out_a.unwrap(), out_b.unwrap())
 }
 
-/// The key material of the identity of `seed` with the transport key of
-/// `transport`, at `epoch`, reachable at `endpoint`.
-pub fn keys(seed: u8, transport: u8, epoch: u64, endpoint: OnionServiceKey) -> IdentityKeys {
-    IdentityKeys {
-        seed: Zeroizing::new([seed; 32]),
-        transport: Zeroizing::new([transport ^ 0xA5; 32]),
+/// The keys and the log of the identity of a seed.
+pub struct History {
+    /// The authority keys of the inception.
+    pub authority: CompositeSecretKey,
+    /// The kit the inception commits to.
+    pub kit: RecoveryKit,
+    /// The log of the inception.
+    pub log: KeyLog,
+}
+
+/// The identity of `seed`, the same in every test of the process.
+/// Composite signatures are hedged: the inception is signed once and kept,
+/// so that two nodes of one seed hold one log.
+pub fn history(seed: u8) -> Arc<History> {
+    static MADE: OnceLock<Mutex<HashMap<u8, Arc<History>>>> = OnceLock::new();
+    let mut made = MADE.get_or_init(Mutex::default).lock().unwrap();
+    made.entry(seed)
+        .or_insert_with(|| {
+            let authority =
+                CompositeSecretKey::from_seed(&[seed; COMPOSITE_SECRET_KEY_LEN]).unwrap();
+            let kit = RecoveryKit::from_secret(&[seed ^ 0x33; KIT_SECRET_LEN]).unwrap();
+            let inception = KeyEvent::inception(&authority, &kit).unwrap();
+            Arc::new(History {
+                authority,
+                kit,
+                log: KeyLog::of_inception(inception).unwrap(),
+            })
+        })
+        .clone()
+}
+
+/// The identity of `seed`.
+pub fn identity_of(seed: u8) -> Identity {
+    history(seed).log.identity()
+}
+
+/// The seed of the transport secret keys of `transport`.
+pub fn transport_seed(transport: u8) -> [u8; TRANSPORT_SECRET_KEYS_LEN] {
+    let mut seed = [transport ^ 0xA5; TRANSPORT_SECRET_KEYS_LEN];
+    seed[32..].fill(transport ^ 0x5A);
+    seed
+}
+
+/// The credential of the identity of `seed` for the transport keys of
+/// `transport` at `epoch` and `endpoint`, under its inception. Made once
+/// for each, as the history is: two credentials of one epoch that differ
+/// in their signature would be two statements.
+pub fn credential(
+    seed: u8,
+    transport: u8,
+    epoch: u64,
+    endpoint: OnionServiceKey,
+) -> VerifiedCredential {
+    type Key = (u8, u8, u64, [u8; 32]);
+    static MADE: OnceLock<Mutex<HashMap<Key, VerifiedCredential>>> = OnceLock::new();
+    let history = history(seed);
+    let mut made = MADE.get_or_init(Mutex::default).lock().unwrap();
+    made.entry((seed, transport, epoch, *endpoint.as_bytes()))
+        .or_insert_with(|| {
+            let keys = TransportSecretKeys::from_seed(&transport_seed(transport)).unwrap();
+            Credential::issue(
+                history.log.head(),
+                &history.authority,
+                EndpointEpoch::new(epoch).unwrap(),
+                keys.public_keys(),
+                &endpoint,
+            )
+            .unwrap()
+        })
+        .clone()
+}
+
+/// What a backup of the identity of `seed` holds, with the transport keys
+/// of `transport` at `epoch`, reachable at `endpoint`.
+pub fn keys(seed: u8, transport: u8, epoch: u64, endpoint: OnionServiceKey) -> IdentityMaterial {
+    let history = history(seed);
+    IdentityMaterial {
+        log: history.log.clone(),
+        authority: Some(CompositeSecretKey::from_seed(&history.authority.to_seed()).unwrap()),
+        transport: Zeroizing::new(transport_seed(transport)),
+        credential: credential(seed, transport, epoch, endpoint),
         onion: Some(Zeroizing::new([seed; 64])),
-        epoch: EndpointEpoch::new(epoch).unwrap(),
-        endpoint,
     }
 }
 
 /// The local party the identity of `seed` would have with the transport
-/// key of `transport`, at `epoch`, reachable at `endpoint`. For a peer
+/// keys of `transport`, at `epoch`, reachable at `endpoint`. For a peer
 /// that is not run through an installation.
 pub fn party(seed: u8, transport: u8, epoch: u64, endpoint: OnionServiceKey) -> LocalParty {
-    LocalParty::issue(
-        &IdentitySecretKey::from_seed(&[seed; 32]),
-        TransportSecretKey::from_bytes(&[transport ^ 0xA5; 32]).unwrap(),
-        EndpointEpoch::new(epoch).unwrap(),
-        EndpointSet::single(endpoint),
+    LocalParty::new(
+        TransportSecretKeys::from_seed(&transport_seed(transport)).unwrap(),
+        credential(seed, transport, epoch, endpoint),
+        history(seed).log.clone(),
     )
     .unwrap()
+}
+
+/// An Onion Service key of the seed `seed`.
+pub fn place(seed: u8) -> OnionServiceKey {
+    let key = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]).verifying_key();
+    OnionServiceKey::from_bytes(key.as_bytes()).unwrap()
 }
 
 /// The fixed endpoint number `seed`, for nodes whose cards have to be the
 /// same in two runs.
 pub fn fixed_endpoint(seed: u8) -> OnionServiceKey {
-    OnionServiceKey::from_bytes(
-        IdentitySecretKey::from_seed(&[seed.wrapping_add(150); 32])
-            .public_key()
-            .as_bytes(),
-    )
-    .unwrap()
+    place(seed.wrapping_add(150))
+}
+
+/// An endpoint that is not the service of any node.
+pub fn elsewhere() -> OnionServiceKey {
+    place(0xEE)
 }
 
 /// A node as [`node_in`], published at the fixed endpoint `endpoint`, so
@@ -144,16 +243,6 @@ pub async fn node_fixed(
     }
 }
 
-/// An endpoint that is not the service of any node.
-pub fn elsewhere() -> OnionServiceKey {
-    OnionServiceKey::from_bytes(
-        IdentitySecretKey::from_seed(&[0xEE; 32])
-            .public_key()
-            .as_bytes(),
-    )
-    .unwrap()
-}
-
 /// One node: an installation, one identity in it, and its service on the
 /// in-memory Tor.
 pub struct Node {
@@ -166,20 +255,25 @@ pub struct Node {
 
 impl Node {
     /// The card the node answers with.
-    pub fn card(&self) -> ContactCard {
+    pub fn card(&self) -> Card {
         self.identity.card()
+    }
+
+    /// The identity of the node.
+    pub fn id(&self) -> Identity {
+        *self.identity.identity()
     }
 }
 
 /// A node of the identity of `seed`, in an ephemeral installation of its
-/// own, with the transport key of `seed` at epoch 1.
+/// own, with the transport keys of `seed` at epoch 1.
 pub async fn node(network: &MockNetwork, seed: u8) -> Node {
     node_with(network, seed, seed, 1).await
 }
 
-/// A node of the identity of `seed` with the transport key of `transport`
-/// at `epoch`: the same identity as another node of `seed`, with another
-/// key, for a peer that changed its key.
+/// A node of the identity of `seed` with the transport keys of `transport`
+/// at `epoch`: the same identity as another node of `seed`, with other
+/// keys.
 pub async fn node_with(network: &MockNetwork, seed: u8, transport: u8, epoch: u64) -> Node {
     node_in(Installation::ephemeral(), network, seed, transport, epoch).await
 }
@@ -207,22 +301,120 @@ pub async fn node_in(
     }
 }
 
+/// A new identity, made as a user makes one, in `installation`, published
+/// at the fixed endpoint of `seed`. Unlike the identity of [`keys`], it is
+/// another identity in every run.
+pub async fn fresh_identity(installation: &Installation, seed: u8) -> Arc<LocalIdentity> {
+    installation
+        .create_identity(
+            fixed_endpoint(seed),
+            Some(&monolith_tor::OnionServiceSecret::from_bytes(&[seed; 64])),
+            None,
+        )
+        .await
+        .unwrap()
+}
+
+/// A node of the identity of `seed` that signs as a new identity does, with
+/// the transport keys of `transport` at `epoch`, at the fixed endpoint of
+/// `seed`, in an installation of its own that writes to memory. Its vault
+/// is written with these keys before it is opened: the identity is not
+/// restoring, the user confirmed its kit, and a node of the same numbers
+/// ([`node_fixed`]) shows its keys again once it no longer answers there.
+pub async fn node_signing(network: &MockNetwork, seed: u8, transport: u8, epoch: u64) -> Node {
+    let endpoint = fixed_endpoint(seed);
+    let history = history(seed);
+    let stored = StoredIdentity {
+        id: IdentityId::generate().unwrap(),
+        log: history.log.clone(),
+        conflict: None,
+        restoring: false,
+        kit: KitState::Confirmed,
+        authority: Some(CompositeSecretKey::from_seed(&history.authority.to_seed()).unwrap()),
+        transport: Zeroizing::new(transport_seed(transport)),
+        credential: credential(seed, transport, epoch, endpoint),
+        onion_secret: Some(Zeroizing::new([seed; 64])),
+        retired: None,
+        change: None,
+        request_mode: RequestMode::default(),
+        label: None,
+        invitations: Vec::new(),
+        contacts: Vec::new(),
+        blocked: Vec::new(),
+        declined: Vec::new(),
+    };
+    let dir = MemoryDir::new();
+    let passphrase = Passphrase::new("signing node").unwrap();
+    let contents = Contents {
+        identities: vec![stored],
+    };
+    Vault::create(
+        dir.clone(),
+        &passphrase,
+        KdfParams::FLOOR,
+        &contents.encode().unwrap(),
+    )
+    .unwrap();
+    let (installation, _) = Installation::open(Box::new(dir), &passphrase).unwrap();
+    let identity = installation.identities()[0].clone();
+    assert!(!identity.is_restoring());
+    let tor = network.backend();
+    let service = tor
+        .publish_onion(KeySource::Existing {
+            secret: monolith_tor::OnionServiceSecret::from_bytes(&[seed; 64]),
+            expected: endpoint,
+        })
+        .await
+        .unwrap();
+    Node {
+        installation,
+        identity,
+        tor,
+        service,
+        budgets: Budgets::new(),
+    }
+}
+
+/// A node with a new identity, made as a user makes one, in an ephemeral
+/// installation of its own.
+pub async fn fresh_node(network: &MockNetwork) -> Node {
+    fresh_in(Installation::ephemeral(), network).await
+}
+
+/// The same, in `installation`.
+pub async fn fresh_in(installation: Installation, network: &MockNetwork) -> Node {
+    let tor = network.backend();
+    let mut service = tor.publish_onion(KeySource::Generate).await.unwrap();
+    let secret = service.take_generated_secret();
+    let identity = installation
+        .create_identity(*service.service_key(), secret.as_ref(), None)
+        .await
+        .unwrap();
+    Node {
+        installation,
+        identity,
+        tor,
+        service,
+        budgets: Budgets::new(),
+    }
+}
+
 pub type End = Result<Established<DuplexStream>, LinkError>;
 
-/// `from` dials `card`; `to` answers the stream on its service. A dial
+/// `from` dials `contact`; `to` answers the stream on its service. A dial
 /// that ends before `to` took a stream leaves nothing to answer: the
 /// answer is then `LinkError::Stream`, and nothing waits for a stream that
 /// never comes.
-pub async fn dial_and_answer(from: &Node, card: &ContactCard, to: &mut Node) -> (End, End) {
-    dial_and_answer_meanwhile(from, card, to, async {}).await
+pub async fn dial_and_answer(from: &Node, contact: &Identity, to: &mut Node) -> (End, End) {
+    dial_and_answer_meanwhile(from, contact, to, async {}).await
 }
 
 /// The same, with `meanwhile` run once `to` took the stream and before it
-/// answers: the dial is past its dial plan and waits for message 2, and
-/// its admission reads the record as `meanwhile` left it.
+/// answers: the dial is past its dial plan, and its admission reads the
+/// record as `meanwhile` left it.
 pub async fn dial_and_answer_meanwhile<F: Future<Output = ()>>(
     from: &Node,
-    card: &ContactCard,
+    contact: &Identity,
     to: &mut Node,
     meanwhile: F,
 ) -> (End, End) {
@@ -236,7 +428,13 @@ pub async fn dial_and_answer_meanwhile<F: Future<Output = ()>>(
         meanwhile.await;
         answer(stream, &budgets, &identity).await
     });
-    let mut dialing = core::pin::pin!(dial(&from.tor, &from.budgets, &from.identity, card));
+    let mut dialing = core::pin::pin!(dial(
+        &from.tor,
+        &from.budgets,
+        &from.identity,
+        contact,
+        || true
+    ));
     let (mut dialed, mut answered) = (None, None);
     core::future::poll_fn(|cx| {
         if dialed.is_none() {
@@ -262,10 +460,10 @@ pub async fn dial_and_answer_meanwhile<F: Future<Output = ()>>(
     (dialed.unwrap(), answered.unwrap())
 }
 
-/// `from` dials `to` at its current card.
+/// `from` dials `to`.
 pub async fn connect(from: &Node, to: &mut Node) -> (End, End) {
-    let card = to.card();
-    dial_and_answer(from, &card, to).await
+    let contact = to.id();
+    dial_and_answer(from, &contact, to).await
 }
 
 pub fn chat(text: &str) -> Message {
@@ -276,7 +474,7 @@ pub fn chat(text: &str) -> Message {
 }
 
 /// A contact request with `card`, carrying `invitation`.
-pub fn request(card: &ContactCard, invitation: Option<InvitationCapability>) -> Message {
+pub fn request(card: &Card, invitation: Option<InvitationCapability>) -> Message {
     Message::ContactRequest(Box::new(ContactRequest {
         card: card.clone(),
         invitation,
@@ -303,15 +501,34 @@ pub async fn send_first(end: &mut Established<DuplexStream>, _identity: &LocalId
 }
 
 /// Receives one message on `link`, applies it to the store of `identity`
-/// and carries out its visible actions. Returns what was received.
+/// and carries out its visible actions, as the runtime does. Returns what
+/// was received.
 pub async fn step(
     link: &mut Link<DuplexStream>,
     identity: &LocalIdentity,
 ) -> Result<monolith_core::link::Arrived, LinkError> {
     let received = link.receive().await?;
-    let _ = identity.apply(&received).await;
-    if received.actions.contains(&Action::SendContactAccept) {
-        let _ = link.send(&Message::ContactAccept).await;
+    let applied = identity.apply(&received).await;
+    for action in &received.actions {
+        match action {
+            Action::SendContactAccept => {
+                let _ = link.send(&Message::ContactAccept).await;
+            }
+            Action::SendLogPage(from) => {
+                let local = link.session().local_card().clone();
+                if let Some(log) = identity.presented_log(&local) {
+                    let _ = link.send_log_page(*from, &log).await;
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(from) = applied
+        .ok()
+        .and_then(|applied| applied.announced)
+        .and_then(|announced| announced.ask)
+    {
+        let _ = link.ask_log(&received, from).await;
     }
     Ok(received)
 }
@@ -367,14 +584,17 @@ pub struct State {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IdentityState {
-    pub identity: IdentityPublicKey,
-    pub card: ContactCard,
+    pub identity: Identity,
+    pub log: KeyLog,
+    pub restoring: bool,
+    pub kit: KitStanding,
+    pub card: Card,
     pub endpoint: OnionServiceKey,
-    pub rotation: RotationState,
-    pub successor: Option<ContactCard>,
+    pub change: ChangeState,
+    pub successor: Option<VerifiedCredential>,
     pub request_mode: RequestMode,
     pub invitations: Vec<(Option<DisplayName>, Vec<u8>)>,
-    pub known: Vec<(IdentityPublicKey, ContactView)>,
+    pub known: Vec<(Identity, ContactView)>,
     pub has_onion_secret: bool,
 }
 
@@ -389,17 +609,24 @@ pub fn state(installation: &Installation) -> State {
                 .map(|(invitation, label)| {
                     (
                         label,
-                        identity.invitation_card(invitation).unwrap().encode(),
+                        identity
+                            .invitation_card(invitation)
+                            .unwrap()
+                            .encode()
+                            .to_vec(),
                     )
                 })
                 .collect();
             invitations.sort_by(|a, b| a.1.cmp(&b.1));
             IdentityState {
                 identity: *identity.identity(),
+                log: identity.log(),
+                restoring: identity.is_restoring(),
+                kit: identity.kit(),
                 card: identity.card(),
                 endpoint: identity.endpoint(),
-                rotation: identity.rotation(),
-                successor: identity.successor_card(),
+                change: identity.change(),
+                successor: identity.successor(),
                 request_mode: identity.request_mode(),
                 invitations,
                 known: identity
@@ -436,9 +663,9 @@ pub async fn held(dir: &MemoryDir) {
     }
 }
 
-/// `a`, in a rotation, announces its successor to `b` on a session of
-/// its old key and records that, as a node does. Returns whether the
-/// record was made.
+/// `a`, in a change of its transport keys, announces the new credential to
+/// `b` on a session of its old keys and records that, as a node does.
+/// Returns whether the record was made.
 pub async fn announce(a: &Node, b: &mut Node) -> bool {
     let (mut a_link, _b_link) = confirm_both(a, b).await;
     let announcement = a
@@ -452,7 +679,7 @@ pub async fn announce(a: &Node, b: &mut Node) -> bool {
 /// The request of `sender` waiting at `identity`, to answer it.
 pub fn request_of(
     identity: &LocalIdentity,
-    sender: &IdentityPublicKey,
+    sender: &Identity,
 ) -> monolith_core::requests::RequestId {
     identity
         .requests()

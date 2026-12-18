@@ -5,8 +5,8 @@
 //! A service whose control connection is gone is published again from
 //! the key held in memory, under the same name, and is reached again; a
 //! dial without its SOCKS endpoint fails and tries nothing else. A file
-//! goes on across a rotation of the receiver's transport key, over a
-//! session of the new key, to the same contact record, and arrives whole;
+//! goes on across a change of the receiver's transport keys, over a
+//! session of the new keys, to the same contact record, and arrives whole;
 //! a contact deleted and made again inherits none of its transfers.
 
 // Test code builds its own inputs, and the script reads what it reports.
@@ -19,6 +19,8 @@
     clippy::print_stdout
 )]
 
+mod common;
+
 use core::future::{Future, poll_fn};
 use core::pin::pin;
 use core::task::Poll;
@@ -28,13 +30,14 @@ use std::time::Duration;
 
 use monolith_core::api::{ContactId, IdentityId, MessageStatus, TransferStatus};
 use monolith_core::budget::Budgets;
-use monolith_core::identity::{IdentityKeys, Installation, LocalIdentity};
+use monolith_core::identity::{Installation, LocalIdentity};
 use monolith_core::link::{Established, Link, LinkError, answer, dial};
 use monolith_core::runtime::{Runtime, RuntimeOptions};
-use monolith_identity::{EndpointEpoch, IdentitySecretKey, OnionServiceKey};
-use monolith_protocol::body::{Message, MessageId};
-use monolith_protocol::session::Action;
+use monolith_identity::OnionServiceKey;
+use monolith_protocol::body::MessageId;
 use monolith_protocol::text::ChatText;
+use monolith_protocol::v1::body::Message;
+use monolith_protocol::v1::session::Action;
 use monolith_tor::{
     ControlAuth, Endpoint, KeySource, OnionService, OnionTarget, PublishedOnionService, SocksProof,
     SystemTorBackend, SystemTorConfig, TorBackend,
@@ -76,19 +79,9 @@ fn config(side: &str) -> SystemTorConfig {
 /// identity whose installation is gone refuses every change.
 async fn identity(seed: u8, endpoint: OnionServiceKey) -> std::sync::Arc<LocalIdentity> {
     let installation = Box::leak(Box::new(Installation::ephemeral()));
-    installation
-        .restore_identity(
-            IdentityKeys {
-                seed: zeroize::Zeroizing::new([seed; 32]),
-                transport: zeroize::Zeroizing::new([seed.wrapping_add(0x40); 32]),
-                onion: None,
-                epoch: EndpointEpoch::FIRST,
-                endpoint,
-            },
-            None,
-        )
-        .await
-        .unwrap()
+    let mut keys = common::keys(seed, seed, 1, endpoint);
+    keys.onion = None;
+    installation.restore_identity(keys, None).await.unwrap()
 }
 
 fn chat(text: &str) -> Message {
@@ -112,12 +105,15 @@ async fn confirm<S: AsyncRead + AsyncWrite + Unpin>(
             .unwrap();
     }
     if established.first.contains(&Action::SendContactRequest) {
-        let request = Message::ContactRequest(Box::new(monolith_protocol::body::ContactRequest {
-            card: identity.card(),
-            invitation: None,
-            display_name: monolith_protocol::text::DisplayName::new("").unwrap(),
-            introduction: monolith_protocol::text::IntroductionText::new("").unwrap(),
-        }));
+        // A request carries the card and the capability of its session.
+        let session = established.link.session();
+        let request =
+            Message::ContactRequest(Box::new(monolith_protocol::v1::body::ContactRequest {
+                card: session.local_card().clone(),
+                invitation: session.invitation().cloned(),
+                display_name: monolith_protocol::text::DisplayName::new("").unwrap(),
+                introduction: monolith_protocol::text::IntroductionText::new("").unwrap(),
+            }));
         established.link.send(&request).await.unwrap();
     }
     loop {
@@ -157,7 +153,7 @@ async fn exchange(
     let budgets = Budgets::new();
     for attempt in 1..=ATTEMPTS {
         let alice_side = async {
-            let mut established = dial(alice_tor, &budgets, alice, &bob.card()).await?;
+            let mut established = dial(alice_tor, &budgets, alice, bob.identity(), || true).await?;
             confirm(&mut established, alice).await;
             established.link.send(&chat("hello")).await.unwrap();
             let reply = next_chat(&mut established.link).await;
@@ -220,12 +216,7 @@ fn a_service_published_again_from_its_key_is_reached_again() {
         let secret = service.take_generated_secret().unwrap();
         let bob = identity(2, name).await;
         // Alice only dials; her card names an endpoint nobody publishes.
-        let elsewhere = IdentitySecretKey::from_seed(&[0x66; 32]).public_key();
-        let alice = identity(
-            1,
-            OnionServiceKey::from_bytes(elsewhere.as_bytes()).unwrap(),
-        )
-        .await;
+        let alice = identity(1, common::place(0x66)).await;
         // Each imported the other's card; the first session makes them
         // accepted contacts.
         alice.import(&bob.card()).await.unwrap();
@@ -254,7 +245,14 @@ fn a_service_published_again_from_its_key_is_reached_again() {
         let mut gone = config("A");
         gone.socks = Endpoint::parse(&std::env::var("MONOLITH_TOR_CLOSED_SOCKS").unwrap()).unwrap();
         let without_socks = SystemTorBackend::new(gone);
-        let failed = dial(&without_socks, &Budgets::new(), &alice, &bob.card()).await;
+        let failed = dial(
+            &without_socks,
+            &Budgets::new(),
+            &alice,
+            bob.identity(),
+            || true,
+        )
+        .await;
         assert!(matches!(failed.err(), Some(LinkError::Tor(_))));
         println!("Without SOCKS the dial failed.");
     });
@@ -296,7 +294,7 @@ fn delivered(runtime: &Runtime<SystemTorBackend>, id: &IdentityId, at: &ContactI
 
 #[test]
 #[ignore = "needs the private Tor network of tests/tor-network"]
-fn a_transfer_goes_on_across_a_key_rotation_and_a_contact_made_again_inherits_nothing() {
+fn a_transfer_goes_on_across_a_change_of_keys_and_a_contact_made_again_inherits_nothing() {
     run(async {
         let alice = runtime("A");
         let bob = runtime("B");
@@ -315,10 +313,10 @@ fn a_transfer_goes_on_across_a_key_rotation_and_a_contact_made_again_inherits_no
             eventually(900, || delivered(&alice, &a, &at_a)).await,
             "no first session"
         );
-        // Bob begins a rotation of his transport key; Alice learns the
+        // Bob begins a change of his transport keys; Alice learns the
         // successor on the next session.
-        let successor = lb.begin_rotation().await.unwrap();
-        // A successor is announced on a session confirmed after the rotation
+        let successor = lb.begin_change().await.unwrap();
+        // A successor is announced on a session confirmed after the change
         // began: the session of the first message is let go first, so that
         // the next one is dialed.
         assert!(
@@ -332,16 +330,16 @@ fn a_transfer_goes_on_across_a_key_rotation_and_a_contact_made_again_inherits_no
             .send_message(&a, &at_a, "the successor, please")
             .await
             .unwrap();
-        let cards = || {
+        let credentials = || {
             la.dial_plan(lb.identity())
-                .map_or(0, |plan| plan.cards.len())
+                .map_or(0, |plan| plan.plan.dial.len())
         };
         assert!(
-            eventually(900, || cards() == 2).await,
+            eventually(900, || credentials() == 2).await,
             "the successor was not learned"
         );
-        println!("Alice holds the successor of Bob's key.");
-        // A file goes; Bob switches to the new key while it is on its way.
+        println!("Alice holds the successor of Bob's keys.");
+        // A file goes; Bob switches to the new keys while it is on its way.
         let data: Vec<u8> = (0..3_000_000_u32)
             .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
             .collect();
@@ -349,7 +347,7 @@ fn a_transfer_goes_on_across_a_key_rotation_and_a_contact_made_again_inherits_no
             .offer_file(
                 &a,
                 &at_a,
-                "rotation.bin",
+                "change.bin",
                 data.len() as u64,
                 Box::new(Cursor::new(data.clone())),
             )
@@ -371,9 +369,9 @@ fn a_transfer_goes_on_across_a_key_rotation_and_a_contact_made_again_inherits_no
                 .unwrap_or(0)
         };
         assert!(eventually(1800, || held() > 0).await, "no progress");
-        let rotation = lb.rotation_id().unwrap();
-        assert!(lb.switch_rotation(rotation, true).await.unwrap());
-        println!("Bob switched to his new key with {} bytes staged.", held());
+        let change = lb.change_id().unwrap();
+        assert!(lb.switch_change(change, true).await.unwrap());
+        println!("Bob switched to his new keys with {} bytes staged.", held());
         let completed = || {
             alice.transfer(&sent).unwrap().map(|view| view.status)
                 == Some(TransferStatus::Completed)
@@ -384,13 +382,13 @@ fn a_transfer_goes_on_across_a_key_rotation_and_a_contact_made_again_inherits_no
             Some(TransferStatus::Received)
         );
         assert_eq!(received.contact, at_b);
-        // Switched, not finished: Alice dials the new key first and keeps
-        // the old one to fall back on (PROTOCOL.md section 11.4).
+        // Switched, not finished: Alice dials the new keys first and keeps
+        // the old ones to fall back on (PROTOCOL.md section 11.4).
         assert_eq!(
             la.dial_plan(lb.identity())
-                .and_then(|plan| plan.cards.first().cloned()),
+                .and_then(|plan| plan.plan.dial.first().cloned()),
             Some(successor),
-            "the new key is not dialed first"
+            "the new keys are not dialed first"
         );
         let mut reader = bob.begin_save(&received).await.unwrap();
         let mut bytes = Vec::new();
@@ -398,7 +396,7 @@ fn a_transfer_goes_on_across_a_key_rotation_and_a_contact_made_again_inherits_no
         drop(reader);
         bob.end_save(&received, true).await.unwrap();
         assert!(bytes == data, "other bytes");
-        println!("The file went on over the new key, to the same contact, whole.");
+        println!("The file went on over the new keys, to the same contact, whole.");
         // Bob deletes Alice and adds her again: the new record holds none
         // of the old one's transfers, also after a session.
         bob.delete_contact(&b, &at_b).await.unwrap();

@@ -22,14 +22,12 @@ use common::{
 use monolith_core::budget::{Budgets, ServeEnd, serve};
 use monolith_core::identity::Installation;
 use monolith_core::link::{LinkError, answer, dial};
-use monolith_identity::{EndpointEpoch, IdentitySecretKey};
-use monolith_protocol::SessionState;
-use monolith_protocol::body::Message;
-use monolith_protocol::card::{ContactCard, EndpointSet};
 use monolith_protocol::limits::{
     MAX_CONCURRENT_DIALS, MAX_INBOUND_HANDSHAKES, MAX_UNKNOWN_SESSIONS,
 };
-use monolith_protocol::session::{Action, Standing};
+use monolith_protocol::v1::body::Message;
+use monolith_protocol::v1::session::Action;
+use monolith_protocol::v1::{Admission, Card, RecordKind, SessionState, Standing};
 use monolith_tor::{MockNetwork, OnionService, TorBackend, TorError};
 use tokio::io::AsyncReadExt;
 use tokio::sync::watch;
@@ -52,7 +50,7 @@ fn a_tor_stream_carries_an_authenticated_exchange_both_ways() {
                 .contact(bob.identity.identity())
                 .unwrap()
                 .kind,
-            monolith_protocol::contact::RecordKind::Accepted
+            RecordKind::Accepted
         );
 
         alice_link.send(&chat("hello over Tor")).await.unwrap();
@@ -83,18 +81,16 @@ fn reaching_the_onion_service_does_not_authenticate_another_identity() {
         let network = MockNetwork::new();
         let alice = node(&network, 1).await;
         let mut bob = node(&network, 2).await;
-        // A card of another identity that names Bob's endpoint: Tor reaches
-        // Bob, the handshake does not accept the identity.
-        let mallory_at_bob = ContactCard::sign(
-            &IdentitySecretKey::from_seed(&[3; 32]),
-            *bob.card().transport(),
-            EndpointEpoch::FIRST,
-            EndpointSet::single(bob.identity.endpoint()),
+        // A card of another identity that names Bob's transport keys and
+        // his endpoint, as anybody can sign: Tor reaches Bob, and what he
+        // answers does not authenticate the identity of the card.
+        let mallory_at_bob = Card::for_credential(
+            common::credential(3, 2, 1, bob.identity.endpoint()).credential(),
             None,
-        )
-        .unwrap();
+        );
         alice.identity.import(&mallory_at_bob).await.unwrap();
-        let (alice_result, bob_result) = dial_and_answer(&alice, &mallory_at_bob, &mut bob).await;
+        let (alice_result, bob_result) =
+            dial_and_answer(&alice, mallory_at_bob.identity(), &mut bob).await;
         assert!(alice_result.is_err());
         assert!(matches!(
             bob_result,
@@ -143,7 +139,14 @@ fn without_socks_or_a_service_a_dial_fails_and_tries_nothing_else() {
         alice.identity.import(&bob.card()).await.unwrap();
 
         network.set_socks_available(false);
-        let result = dial(&alice.tor, &alice.budgets, &alice.identity, &bob.card()).await;
+        let result = dial(
+            &alice.tor,
+            &alice.budgets,
+            &alice.identity,
+            bob.identity.identity(),
+            || true,
+        )
+        .await;
         assert_eq!(
             result.err(),
             Some(LinkError::Tor(TorError::SocksUnavailable))
@@ -152,7 +155,14 @@ fn without_socks_or_a_service_a_dial_fails_and_tries_nothing_else() {
 
         network.set_socks_available(true);
         network.lose_service(&bob.identity.endpoint());
-        let result = dial(&alice.tor, &alice.budgets, &alice.identity, &bob.card()).await;
+        let result = dial(
+            &alice.tor,
+            &alice.budgets,
+            &alice.identity,
+            bob.identity.identity(),
+            || true,
+        )
+        .await;
         assert_eq!(
             result.err(),
             Some(LinkError::Tor(TorError::OnionUnreachable))
@@ -331,7 +341,15 @@ fn several_peers_handshake_at_the_same_time() {
             let mut ok = 0;
             let dials: Vec<_> = nodes
                 .iter()
-                .map(|peer| dial(&peer.tor, &peer.budgets, &peer.identity, &bob_card))
+                .map(|peer| {
+                    dial(
+                        &peer.tor,
+                        &peer.budgets,
+                        &peer.identity,
+                        bob_card.identity(),
+                        || true,
+                    )
+                })
                 .collect();
             for dial in dials {
                 if dial.await.is_ok() {
@@ -381,17 +399,14 @@ fn local_identities_are_reached_through_their_own_services() {
             assert_eq!(answered.admission.standing, Standing::Requested);
         }
 
-        // A card of A that names the service of B reaches B, and B does
-        // not answer as A.
-        let a_at_b = ContactCard::sign(
-            &IdentitySecretKey::from_seed(&[1; 32]),
-            *a.card().transport(),
-            EndpointEpoch::new(2).unwrap(),
-            EndpointSet::single(b.identity.endpoint()),
+        // A newer card of A that names the service of B reaches B, and B
+        // does not answer as A.
+        let a_at_b = Card::for_credential(
+            common::credential(1, 1, 2, b.identity.endpoint()).credential(),
             None,
-        )
-        .unwrap();
-        let (dialed, answered) = dial_and_answer(&carol, &a_at_b, &mut b).await;
+        );
+        carol.identity.import(&a_at_b).await.unwrap();
+        let (dialed, answered) = dial_and_answer(&carol, a_at_b.identity(), &mut b).await;
         assert!(dialed.is_err());
         assert!(answered.is_err());
 
@@ -458,14 +473,14 @@ fn a_full_stranger_budget_evicts_the_oldest_silent_stranger() {
         }
         let mut held = Vec::new();
         for stranger in strangers.iter().take(MAX_UNKNOWN_SESSIONS) {
-            let (dialed, answered) = dial_and_answer(stranger, &bob_card, &mut bob).await;
+            let (dialed, answered) = dial_and_answer(stranger, bob_card.identity(), &mut bob).await;
             held.push((dialed.unwrap(), answered.unwrap()));
         }
         assert_eq!(bob.identity.strangers().free(), 0);
         // Two newcomers evict the two oldest, in order.
         let mut newcomers = Vec::new();
         for (index, stranger) in strangers.iter().skip(MAX_UNKNOWN_SESSIONS).enumerate() {
-            let (_, answered) = dial_and_answer(stranger, &bob_card, &mut bob).await;
+            let (_, answered) = dial_and_answer(stranger, bob_card.identity(), &mut bob).await;
             let newcomer = answered.unwrap();
             assert!(newcomer.link.holds_unknown_slot());
             newcomers.push(newcomer);
@@ -508,7 +523,7 @@ fn a_contact_is_never_evicted_for_a_stranger() {
         for seed in 40..40 + u8::try_from(MAX_UNKNOWN_SESSIONS).unwrap() * 3 {
             let stranger = node(&network, seed).await;
             stranger.identity.import(&bob_card).await.unwrap();
-            kept.push(dial_and_answer(&stranger, &bob_card, &mut bob).await);
+            kept.push(dial_and_answer(&stranger, bob_card.identity(), &mut bob).await);
             kept.push((Err(LinkError::Budget), Err(LinkError::Budget)));
             assert!(bob.identity.strangers().held() <= MAX_UNKNOWN_SESSIONS);
             assert!(bob.identity.strangers().draining() <= MAX_UNKNOWN_SESSIONS);
@@ -592,12 +607,14 @@ fn dials_beyond_the_dial_budget_wait_for_a_slot() {
             let peer = node(&network, seed).await;
             peer.identity.import(&card).await.unwrap();
             let budgets = budgets.clone();
-            let card = card.clone();
+            let contact = *card.identity();
             // The whole node goes into the task: its installation, too,
             // which would close the identity if it were dropped.
             tasks.spawn(async move {
                 let peer = peer;
-                dial(&peer.tor, &budgets, &peer.identity, &card).await.err()
+                dial(&peer.tor, &budgets, &peer.identity, &contact, || true)
+                    .await
+                    .err()
             });
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -622,10 +639,17 @@ fn a_dial_to_an_identity_without_a_record_sends_nothing_of_the_local_identity() 
         // Alice holds no record of Bob: the dial is refused before a
         // stream is opened, and Bob gets nothing at all.
         let card = bob.card();
-        let dialed = dial(&alice.tor, &alice.budgets, &alice.identity, &card).await;
+        let dialed = dial(
+            &alice.tor,
+            &alice.budgets,
+            &alice.identity,
+            card.identity(),
+            || true,
+        )
+        .await;
         assert_eq!(
             dialed.err(),
-            Some(LinkError::Refused(monolith_protocol::session::Admission {
+            Some(LinkError::Refused(Admission {
                 standing: Standing::None,
                 change: None
             }))
@@ -704,7 +728,8 @@ fn a_stranger_finds_no_slot_while_evicted_strangers_drain() {
         for seed in 60..60 + 2 * budget {
             let stranger = node(&network, seed).await;
             stranger.identity.import(&bob_card).await.unwrap();
-            let (dialed, answered) = dial_and_answer(&stranger, &bob_card, &mut bob).await;
+            let (dialed, answered) =
+                dial_and_answer(&stranger, bob_card.identity(), &mut bob).await;
             ends.push((dialed.unwrap(), answered.unwrap()));
         }
         assert_eq!(bob.identity.strangers().held(), MAX_UNKNOWN_SESSIONS);
@@ -712,7 +737,7 @@ fn a_stranger_finds_no_slot_while_evicted_strangers_drain() {
 
         let late = node(&network, 90).await;
         late.identity.import(&bob_card).await.unwrap();
-        let (dialed, answered) = dial_and_answer(&late, &bob_card, &mut bob).await;
+        let (dialed, answered) = dial_and_answer(&late, bob_card.identity(), &mut bob).await;
         assert_eq!(answered.err(), Some(LinkError::Budget));
         assert!(dialed.unwrap().link.receive().await.is_err());
         assert_eq!(bob.identity.strangers().held(), MAX_UNKNOWN_SESSIONS);
@@ -726,7 +751,7 @@ fn a_stranger_finds_no_slot_while_evicted_strangers_drain() {
         );
         let again = node(&network, 91).await;
         again.identity.import(&bob_card).await.unwrap();
-        let (_, answered) = dial_and_answer(&again, &bob_card, &mut bob).await;
+        let (_, answered) = dial_and_answer(&again, bob_card.identity(), &mut bob).await;
         assert!(answered.unwrap().link.holds_unknown_slot());
     });
 }

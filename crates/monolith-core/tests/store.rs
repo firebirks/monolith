@@ -16,14 +16,14 @@ mod common;
 use core::time::Duration;
 use std::sync::Arc;
 
-use common::{State, befriend, confirm_both, party, run, state, step};
+use common::{State, befriend, confirm_both, run, state, step};
 use monolith_core::contacts::{ContactView, ImportOutcome, StoreError};
-use monolith_core::identity::{Installation, LocalIdentity, RotationState};
-use monolith_identity::{IdentityPublicKey, IdentitySecretKey, OnionServiceKey};
-use monolith_protocol::body::Message;
-use monolith_protocol::card::ContactCard;
-use monolith_protocol::contact::{RecordKind, RequestMode};
+use monolith_core::identity::{ChangeState, Installation, LocalIdentity};
+use monolith_identity::OnionServiceKey;
+use monolith_identity::v1::Identity;
+use monolith_protocol::contact::RequestMode;
 use monolith_protocol::text::DisplayName;
+use monolith_protocol::v1::{Card, RecordKind, VerifiedCredential};
 use monolith_storage::dir::{CrashOutcome, MemoryDir};
 use monolith_storage::vault::{KdfParams, Passphrase};
 use monolith_tor::MockNetwork;
@@ -68,56 +68,77 @@ fn open(dir: &MemoryDir) -> Installation {
         .0
 }
 
-fn place(seed: u8) -> OnionServiceKey {
-    OnionServiceKey::from_bytes(
-        IdentitySecretKey::from_seed(&[seed.wrapping_add(100); 32])
-            .public_key()
-            .as_bytes(),
+/// The endpoint of the transport keys of `key`: each set of keys is
+/// published at an endpoint of its own.
+fn place(key: u8) -> OnionServiceKey {
+    common::place(key.wrapping_add(100))
+}
+
+/// The credential of remote identity `seed` for the transport keys of
+/// `key` at `epoch`.
+fn credential(seed: u8, key: u8, epoch: u64) -> VerifiedCredential {
+    common::credential(seed, key, epoch, place(key))
+}
+
+/// The card of that credential.
+fn card(seed: u8, key: u8, epoch: u64) -> Card {
+    Card::for_credential(credential(seed, key, epoch).credential(), None)
+}
+
+fn id(seed: u8) -> Identity {
+    common::identity_of(seed)
+}
+
+/// A node of remote identity `seed` with the keys of `key` at `epoch`
+/// dials `node`, holding it as a contact, and the session ends once it is
+/// admitted: what the handshake proved stays in `node`'s record.
+async fn present(network: &MockNetwork, node: &mut common::Node, seed: u8, key: u8, epoch: u64) {
+    let peer = common::node_fixed(
+        Installation::ephemeral(),
+        network,
+        seed,
+        key,
+        epoch,
+        place(key),
     )
-    .unwrap()
-}
-
-/// A card of remote identity `seed` with key `key` at `epoch`.
-fn card(seed: u8, key: u8, epoch: u64) -> ContactCard {
-    party(seed, key, epoch, place(seed)).card().clone()
-}
-
-fn id(seed: u8) -> IdentityPublicKey {
-    IdentitySecretKey::from_seed(&[seed; 32]).public_key()
+    .await;
+    peer.identity.import(&node.card()).await.unwrap();
+    let (dialed, answered) = common::connect(&peer, node).await;
+    drop((dialed.unwrap(), answered.unwrap()));
 }
 
 /// An installation in a vault with one identity and some of everything:
-/// a requested contact, an accepted one with a pending successor and a
-/// retired key, a blocked identity, invitations, a request mode, a label.
-/// Every card is the same in every run.
+/// a requested contact known by its card alone, an accepted one with
+/// retired keys, a pending successor and a card that waits for its fetch,
+/// a blocked identity, invitations, a request mode, a label. The identity
+/// is new, as a user makes one, so that it can change its own keys; the
+/// remote identities are the same in every run.
 async fn rich(dir: &MemoryDir) -> (Installation, Arc<LocalIdentity>) {
     let network = MockNetwork::new();
     let installation = create(dir);
-    let mut node = common::node_fixed(
-        installation.clone(),
-        &network,
-        1,
-        1,
-        1,
-        common::fixed_endpoint(1),
-    )
-    .await;
+    let mut node = common::fresh_in(installation.clone(), &network).await;
     let local = node.identity.clone();
     // Contact 11 accepts through a session, the way a contact does.
-    let peer = common::node_fixed(
-        Installation::ephemeral(),
-        &network,
-        11,
-        11,
-        1,
-        common::fixed_endpoint(11),
-    )
-    .await;
+    let peer = common::node_fixed(Installation::ephemeral(), &network, 11, 11, 1, place(11)).await;
     befriend(&peer, &mut node).await;
     local.import(&card(10, 10, 1)).await.unwrap();
-    local.import(&card(11, 12, 2)).await.unwrap();
-    local.confirm_pending(&card(11, 12, 2)).await.unwrap();
-    local.import(&card(11, 13, 5)).await.unwrap();
+    // Newer keys of 11 that did not come through its active ones: held as
+    // the pending successor, which the user confirms. Then newer keys
+    // again, pending, and a card of others that waits for its fetch.
+    present(&network, &mut node, 11, 12, 2).await;
+    local.confirm_pending(&credential(11, 12, 2)).await.unwrap();
+    present(&network, &mut node, 11, 13, 5).await;
+    let view = local.contact(&id(11)).unwrap();
+    let held = view.held.unwrap();
+    assert_eq!(
+        held.credentials().pending_successor(),
+        Some(&credential(11, 13, 5))
+    );
+    assert!(held.credentials().retired().is_some());
+    assert_eq!(
+        local.import(&card(11, 14, 6)).await,
+        Ok(ImportOutcome::ToFetch)
+    );
     local.block(&id(20)).await.unwrap();
     local.set_request_mode(RequestMode::Open).await.unwrap();
     local
@@ -134,7 +155,7 @@ fn a_restart_reproduces_the_durable_state_exactly() {
     run(async {
         let dir = MemoryDir::new();
         let (installation, local) = rich(&dir).await;
-        local.begin_rotation().await.unwrap();
+        local.begin_change().await.unwrap();
         let before = state(&installation);
         assert_eq!(before.identities.len(), 1);
         assert_eq!(before.identities[0].known.len(), 3);
@@ -290,16 +311,21 @@ where
                     before.identities.iter().zip(&found.identities)
                 {
                     for (remote, view) in &identity_found.known {
-                        let Some(held) = &view.credentials else {
+                        let Some(held) = &view.held else {
                             continue;
                         };
+                        let held = held.credentials();
                         if let Some((_, old)) =
                             identity_before.known.iter().find(|(r, _)| r == remote)
                         {
-                            if let Some(old_held) = &old.credentials {
-                                assert!(held.active().epoch() >= old_held.active().epoch());
+                            if let Some(old_held) = &old.held {
+                                let old_held = old_held.credentials();
+                                assert!(
+                                    held.active().card().epoch()
+                                        >= old_held.active().card().epoch()
+                                );
                                 if let Some(retired) = old_held.retired() {
-                                    assert_ne!(held.active().transport(), retired);
+                                    assert_ne!(held.active().transport_commitment(), retired);
                                 }
                             }
                         }
@@ -311,7 +337,7 @@ where
 }
 
 /// True if the operation that turned `before` into `after` drew from the
-/// random source: a rotation key or an invitation capability.
+/// random source: new transport keys or an invitation capability.
 fn draws_randomness(before: &State, after: &State) -> bool {
     before
         .identities
@@ -347,8 +373,8 @@ fn one_more_invitation(before: &State, after: &State) -> bool {
     added == 1
 }
 
-/// True if the operation that turned `before` into `after` began a
-/// rotation.
+/// True if the operation that turned `before` into `after` began a change
+/// of transport keys.
 fn successor_begun(before: &State, after: &State) -> bool {
     before
         .identities
@@ -357,8 +383,8 @@ fn successor_begun(before: &State, after: &State) -> bool {
         .any(|(b, a)| b.successor.is_none() && a.successor.is_some())
 }
 
-/// True if `found` is `shown` with the successor card of a rotation that
-/// `shown` has begun but does not show, as it is not durable there.
+/// True if `found` is `shown` with the successor credential of a change
+/// that `shown` has begun but does not show, as it is not durable there.
 fn successor_shown(shown: &State, found: &State) -> bool {
     shown.identities.len() == found.identities.len()
         && shown
@@ -367,7 +393,7 @@ fn successor_shown(shown: &State, found: &State) -> bool {
             .zip(&found.identities)
             .all(|(s, f)| {
                 let mut f = f.clone();
-                if s.successor.is_none() && s.rotation != RotationState::None {
+                if s.successor.is_none() && s.change != ChangeState::None {
                     f.successor = None;
                 }
                 f == *s
@@ -393,13 +419,11 @@ fn creating_a_contact_is_atomic() {
 
 #[test]
 fn updating_a_card_is_atomic() {
+    // Contact 10 is known by its card alone: a newer card of the same keys
+    // takes its place, to be fetched.
     crash_everywhere(setup_rich, |installation| {
         Box::pin(async move {
-            first(&installation).import(&card(10, 10, 4)).await
-                == Ok(ImportOutcome::Evaluated {
-                    relation: Some(monolith_protocol::credential::CardRelation::NewerActiveKey),
-                    change: monolith_protocol::credential::CredentialChange::Advanced,
-                })
+            first(&installation).import(&card(10, 10, 4)).await == Ok(ImportOutcome::ToFetch)
         })
     });
 }
@@ -409,7 +433,7 @@ fn promoting_a_successor_is_atomic() {
     crash_everywhere(setup_rich, |installation| {
         Box::pin(async move {
             first(&installation)
-                .confirm_pending(&card(11, 13, 5))
+                .confirm_pending(&credential(11, 13, 5))
                 .await
                 .is_ok()
         })
@@ -445,9 +469,9 @@ fn creating_and_revoking_an_invitation_are_atomic() {
 }
 
 #[test]
-fn beginning_a_rotation_is_atomic() {
+fn beginning_a_change_of_keys_is_atomic() {
     crash_everywhere(setup_rich, |installation| {
-        Box::pin(async move { first(&installation).begin_rotation().await.is_ok() })
+        Box::pin(async move { first(&installation).begin_change().await.is_ok() })
     });
 }
 
@@ -474,7 +498,9 @@ fn creating_an_identity_is_atomic() {
 fn an_announced_successor_is_atomic() {
     // The EndpointUpdate arrives on a real session, and the write of what
     // it changes is stopped at every step. The history before it is built
-    // again for every stop.
+    // again for every stop. Bob is a new identity, as a user makes one, so
+    // that he can change his keys: he is another identity in every run,
+    // and so is what Alice holds of him.
     async fn up_to_the_announcement(
         network: &MockNetwork,
         base: &MemoryDir,
@@ -483,35 +509,33 @@ fn an_announced_successor_is_atomic() {
         common::Node,
         monolith_core::link::Link<tokio::io::DuplexStream>,
         monolith_core::link::Link<tokio::io::DuplexStream>,
-        ContactCard,
     ) {
         let mut alice =
             common::node_fixed(create(base), network, 1, 1, 1, common::fixed_endpoint(1)).await;
-        let bob = common::node_fixed(
-            Installation::ephemeral(),
-            network,
-            2,
-            2,
-            1,
-            common::fixed_endpoint(2),
-        )
-        .await;
+        let bob = common::fresh_node(network).await;
         befriend(&bob, &mut alice).await;
-        let successor = bob.identity.begin_rotation().await.unwrap();
+        bob.identity.begin_change().await.unwrap();
         let (bob_link, alice_link) = confirm_both(&bob, &mut alice).await;
-        (alice, bob, alice_link, bob_link, successor)
+        (alice, bob, alice_link, bob_link)
+    }
+    async fn announce(
+        bob: &common::Node,
+        bob_link: &mut monolith_core::link::Link<tokio::io::DuplexStream>,
+    ) {
+        let announcement = bob
+            .identity
+            .announcement_for(bob_link.session_ref())
+            .expect("an announcement is due");
+        bob_link.announce(announcement).await.unwrap();
     }
     run_exhaustive(async {
         let network = MockNetwork::new();
         let base = MemoryDir::new();
-        let (alice, _bob, mut alice_link, mut bob_link, successor) =
+        let (alice, bob, mut alice_link, mut bob_link) =
             up_to_the_announcement(&network, &base).await;
         let before = state(&alice.installation);
         let start = base.steps();
-        bob_link
-            .send(&Message::EndpointUpdate(Box::new(successor.clone())))
-            .await
-            .unwrap();
+        announce(&bob, &mut bob_link).await;
         step(&mut alice_link, &alice.identity).await.unwrap();
         let total = base.steps() - start;
         assert!(total >= 6, "{total}");
@@ -520,17 +544,13 @@ fn an_announced_successor_is_atomic() {
             for outcome in CrashOutcome::ALL {
                 let network = MockNetwork::new();
                 let dir = MemoryDir::new();
-                let (alice, _bob, mut alice_link, mut bob_link, successor) =
+                let (alice, bob, mut alice_link, mut bob_link) =
                     up_to_the_announcement(&network, &dir).await;
-                assert_eq!(state(&alice.installation), before);
+                let before = state(&alice.installation);
                 dir.crash_at(dir.steps() + step_number);
-                bob_link
-                    .send(&Message::EndpointUpdate(Box::new(successor)))
-                    .await
-                    .unwrap();
+                announce(&bob, &mut bob_link).await;
                 let received = alice_link.receive().await.unwrap();
                 let applied = alice.identity.apply(&received).await;
-                // Bob's successor key is new in every run.
                 let after_here = state(&alice.installation);
                 assert_ne!(after_here, before);
                 let found = state(&open(&dir.restart(outcome)));
@@ -554,25 +574,25 @@ fn concurrent_operations_on_one_contact_are_one_of_their_serial_orders() {
     // one of the 24 orders in which they could run one after the other.
     #[derive(Clone, Copy, Debug)]
     enum Op {
-        ImportNewKey,
-        ConfirmNewKey,
+        ImportNewKeys,
+        Verify,
         Block,
-        ImportNewerSameKey,
+        ImportNewerSameKeys,
     }
     const OPS: [Op; 4] = [
-        Op::ImportNewKey,
-        Op::ConfirmNewKey,
+        Op::ImportNewKeys,
+        Op::Verify,
         Op::Block,
-        Op::ImportNewerSameKey,
+        Op::ImportNewerSameKeys,
     ];
     type Outcome = (Vec<Result<(), StoreError>>, Option<ContactView>);
 
     async fn apply(local: &LocalIdentity, op: Op) -> Result<(), StoreError> {
         match op {
-            Op::ImportNewKey => local.import(&card(10, 12, 3)).await.map(|_| ()),
-            Op::ConfirmNewKey => local.confirm_pending(&card(10, 12, 3)).await,
+            Op::ImportNewKeys => local.import(&card(10, 12, 3)).await.map(|_| ()),
+            Op::Verify => local.set_verified(&id(10), true).await,
             Op::Block => local.block(&id(10)).await,
-            Op::ImportNewerSameKey => local.import(&card(10, 10, 2)).await.map(|_| ()),
+            Op::ImportNewerSameKeys => local.import(&card(10, 10, 2)).await.map(|_| ()),
         }
     }
 
@@ -718,10 +738,7 @@ fn a_block_that_races_an_admission_leaves_no_contact_session_standing() {
             if let Ok(answered) = answered {
                 // Admitted before the block: withdrawn by it. Admitted after:
                 // not a contact's at all.
-                assert!(
-                    answered.link.is_withdrawn()
-                        || !answered.admission.standing.is_contact_record()
-                );
+                assert!(answered.link.is_withdrawn() || !answered.admission.standing.is_contact());
             }
             assert_eq!(bob.identity.contact(&alice_id).unwrap().sessions, 0);
         });

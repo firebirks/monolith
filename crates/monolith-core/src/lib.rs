@@ -21,6 +21,7 @@ pub mod identity;
 pub mod link;
 pub mod messages;
 pub mod persist;
+mod quota;
 mod rates;
 pub mod requests;
 pub mod runtime;
@@ -92,12 +93,15 @@ impl From<monolith_storage::StateMode> for IdentityLifetime {
 }
 
 /// Maps a session state to what the user is shown for that peer.
-pub const fn peer_state_for(session: monolith_protocol::SessionState) -> PeerState {
-    use monolith_protocol::SessionState;
+pub const fn peer_state_for(session: monolith_protocol::v1::SessionState) -> PeerState {
+    use monolith_protocol::v1::SessionState;
 
     match session {
         SessionState::Connecting => PeerState::Connecting,
-        SessionState::CryptoHandshake | SessionState::IdentityAuth => PeerState::Handshaking,
+        SessionState::Fetch
+        | SessionState::CryptoHandshake
+        | SessionState::LogExchange
+        | SessionState::IdentityAuth => PeerState::Handshaking,
         SessionState::AuthenticatedUnknown => PeerState::AuthenticatedUnknown,
         SessionState::AuthenticatedContact => PeerState::Online,
         SessionState::Closing | SessionState::Closed => PeerState::Offline,
@@ -107,13 +111,15 @@ pub const fn peer_state_for(session: monolith_protocol::SessionState) -> PeerSta
 #[cfg(test)]
 mod tests {
     use super::*;
-    use monolith_protocol::SessionState;
+    use monolith_protocol::v1::SessionState;
 
     #[test]
     fn a_peer_is_online_only_in_an_authenticated_contact_session() {
         let states = [
             SessionState::Connecting,
+            SessionState::Fetch,
             SessionState::CryptoHandshake,
+            SessionState::LogExchange,
             SessionState::IdentityAuth,
             SessionState::AuthenticatedUnknown,
             SessionState::AuthenticatedContact,

@@ -9,10 +9,10 @@
     clippy::arithmetic_side_effects
 )]
 
-use monolith_identity::{
-    Fingerprint, IdentityPublicKey, IdentitySecretKey, OnionServiceKey, Signature,
-    TransportPublicKey, base32,
+use monolith_identity::v1::{
+    COMPOSITE_SIGNATURE_LEN, CompositeSecretKey, CompositeSignature, Identity, SignatureContext,
 };
+use monolith_identity::{OnionServiceKey, TransportPublicKey, base32};
 use proptest::collection::vec;
 use proptest::prelude::*;
 
@@ -50,6 +50,20 @@ fn is_valid_transport_key(bytes: &[u8; 32]) -> bool {
         (prime_high, prime_low - 1),
     ];
     canonical && !small_order.contains(&(high, low))
+}
+
+/// The Ed25519 public key made from `seed`.
+fn ed25519(seed: &[u8; 32]) -> ed25519_dalek::VerifyingKey {
+    ed25519_dalek::SigningKey::from_bytes(seed).verifying_key()
+}
+
+/// The composite key made from `seed`, which serves as both halves of the
+/// kept private key.
+fn composite(seed: &[u8; 32]) -> CompositeSecretKey {
+    let mut kept = [0_u8; 64];
+    kept[..32].copy_from_slice(seed);
+    kept[32..].copy_from_slice(seed);
+    CompositeSecretKey::from_seed(&kept).unwrap()
 }
 
 fn unhex(text: &str) -> [u8; 32] {
@@ -141,14 +155,11 @@ proptest! {
         seed in any::<[u8; 32]>(),
         other in any::<[u8; 32]>(),
     ) {
-        let edwards = ed25519_dalek::VerifyingKey::from_bytes(
-            IdentitySecretKey::from_seed(&seed).public_key().as_bytes(),
-        )
-        .unwrap();
+        let edwards = ed25519(&seed);
         let converted = edwards.to_montgomery().to_bytes();
         let key = TransportPublicKey::from_bytes(&converted).unwrap();
         prop_assert!(key.is_montgomery_form_of(edwards.as_bytes()));
-        let stranger = IdentitySecretKey::from_seed(&other).public_key();
+        let stranger = ed25519(&other);
         prop_assume!(stranger.as_bytes() != edwards.as_bytes());
         prop_assert!(!key.is_montgomery_form_of(stranger.as_bytes()));
         // Arbitrary bytes are a point about half of the time, and never
@@ -187,10 +198,10 @@ proptest! {
     }
 
     #[test]
-    fn generated_keys_are_valid_for_both_purposes(seed in any::<[u8; 32]>()) {
-        let public = IdentitySecretKey::from_seed(&seed).public_key();
-        prop_assert_eq!(IdentityPublicKey::from_bytes(public.as_bytes()).unwrap(), public);
-        prop_assert!(OnionServiceKey::from_bytes(public.as_bytes()).is_ok());
+    fn generated_keys_are_valid_onion_service_keys(seed in any::<[u8; 32]>()) {
+        let public = ed25519(&seed);
+        let key = OnionServiceKey::from_bytes(public.as_bytes()).unwrap();
+        prop_assert_eq!(key.as_bytes(), public.as_bytes());
     }
 
     #[test]
@@ -202,16 +213,33 @@ proptest! {
         // Two kinds of input: arbitrary bytes, about half of which decode
         // to a point and one in eight of those to a point in the prime-order
         // subgroup, and a valid key with one bit flipped, which stays close
-        // to the valid encodings. Both key types accept a string exactly
-        // when the definition of PROTOCOL.md section 10.1 holds for it.
-        let mut flipped = *IdentitySecretKey::from_seed(&seed).public_key().as_bytes();
+        // to the valid encodings. An onion service key, decoded as the
+        // Ed25519 component of a composite key is, is accepted exactly when
+        // the definition of PROTOCOL.md section 10.1 holds for it.
+        let mut flipped = ed25519(&seed).to_bytes();
         flipped[bit / 8] ^= 1 << (bit % 8);
         for bytes in [arbitrary, flipped] {
             let expected = is_valid_key(&bytes);
-            prop_assert_eq!(IdentityPublicKey::from_bytes(&bytes).is_ok(), expected);
             prop_assert_eq!(OnionServiceKey::from_bytes(&bytes).is_ok(), expected);
         }
     }
+
+    #[test]
+    fn fingerprints_differ_between_identities(a in any::<[u8; 32]>(), b in any::<[u8; 32]>()) {
+        let first = Identity::from_bytes(a);
+        let second = Identity::from_bytes(b);
+        prop_assume!(first != second);
+        prop_assert_ne!(first.to_full_fingerprint(), second.to_full_fingerprint());
+        prop_assert_eq!(first.to_full_fingerprint().len(), 64);
+        prop_assert_eq!(first.to_compact_fingerprint().len(), 29);
+        prop_assert!(first.to_full_fingerprint().starts_with(&first.to_compact_fingerprint()));
+    }
+}
+
+// A composite key takes an ML-DSA-65 key generation, so these run fewer
+// cases.
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(16))]
 
     #[test]
     fn signatures_verify_only_for_the_signed_message(
@@ -219,36 +247,36 @@ proptest! {
         message in vec(any::<u8>(), 0..200),
         other in vec(any::<u8>(), 0..200),
     ) {
-        let secret = IdentitySecretKey::from_seed(&seed);
+        let secret = composite(&seed);
         let public = secret.public_key();
-        let signature = secret.sign(&message);
-        prop_assert!(public.verify(&message, &signature).is_ok());
+        let signature = secret.sign(SignatureContext::KeyEvent, &message).unwrap();
+        prop_assert!(public.verify(SignatureContext::KeyEvent, &message, &signature).is_ok());
+        // Under the other context, the same message does not verify.
+        prop_assert!(public.verify(SignatureContext::Credential, &message, &signature).is_err());
         if other != message {
-            prop_assert!(public.verify(&other, &signature).is_err());
+            prop_assert!(public.verify(SignatureContext::KeyEvent, &other, &signature).is_err());
         }
     }
 
     #[test]
     fn arbitrary_signatures_do_not_verify(
         seed in any::<[u8; 32]>(),
-        first in any::<[u8; 32]>(),
-        second in any::<[u8; 32]>(),
+        filler in any::<u64>(),
         message in vec(any::<u8>(), 0..64),
     ) {
-        let public = IdentitySecretKey::from_seed(&seed).public_key();
-        let mut bytes = [0_u8; 64];
-        bytes[..32].copy_from_slice(&first);
-        bytes[32..].copy_from_slice(&second);
-        prop_assert!(public.verify(&message, &Signature::from_bytes(bytes)).is_err());
-    }
-
-    #[test]
-    fn fingerprints_differ_between_identities(a in any::<[u8; 32]>(), b in any::<[u8; 32]>()) {
-        let first = IdentitySecretKey::from_seed(&a).public_key();
-        let second = IdentitySecretKey::from_seed(&b).public_key();
-        prop_assume!(first != second);
-        prop_assert_ne!(Fingerprint::of(&first), Fingerprint::of(&second));
-        prop_assert_eq!(Fingerprint::of(&first).to_full_text().len(), 64);
-        prop_assert_eq!(Fingerprint::of(&first).to_compact_text().len(), 29);
+        let secret = composite(&seed);
+        let mut bytes = [0_u8; COMPOSITE_SIGNATURE_LEN];
+        let mut state = filler;
+        for byte in &mut bytes {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            *byte = (state >> 56) as u8;
+        }
+        let signature = CompositeSignature::from_bytes(bytes);
+        prop_assert!(
+            secret
+                .public_key()
+                .verify(SignatureContext::KeyEvent, &message, &signature)
+                .is_err()
+        );
     }
 }

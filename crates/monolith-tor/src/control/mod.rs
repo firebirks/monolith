@@ -409,7 +409,6 @@ fn names_cookie_file(named: &Path, configured: &Path, fold_case: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use monolith_identity::IdentitySecretKey;
 
     fn reply(bytes: &[u8]) -> Reply {
         let (used, reply) = ReplyParser::new().feed(bytes).unwrap();
@@ -418,7 +417,7 @@ mod tests {
     }
 
     fn service_id() -> ServiceId {
-        let key = IdentitySecretKey::from_seed(&[5; 32]).public_key();
+        let key = ed25519_dalek::SigningKey::from_bytes(&[5; 32]).verifying_key();
         ServiceId::from_key(&OnionServiceKey::from_bytes(key.as_bytes()).unwrap())
     }
 

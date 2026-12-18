@@ -20,7 +20,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use monolith_core::messages::{Acknowledgement, MessageState, Receipt, Refusal};
-use monolith_identity::{IdentityPublicKey, IdentitySecretKey};
+use monolith_identity::v1::Identity;
 use monolith_protocol::body::MessageId;
 use monolith_protocol::limits::{
     MAX_QUEUED_MESSAGES_PER_CONTACT, MAX_QUEUED_MESSAGES_PER_IDENTITY,
@@ -38,8 +38,8 @@ fn record(identity: usize, contact: usize) -> ContactId {
     ContactId::from_bytes([0x10 + u8::try_from(identity * 2 + contact).unwrap(); 16]).unwrap()
 }
 
-fn peer(index: usize) -> IdentityPublicKey {
-    IdentitySecretKey::from_seed(&[0x40 + u8::try_from(index).unwrap(); 32]).public_key()
+fn peer(index: usize) -> Identity {
+    Identity::from_bytes([0x40 + u8::try_from(index).unwrap(); 32])
 }
 
 fn id(byte: u8) -> MessageId {
@@ -232,7 +232,7 @@ impl Model {
 
 /// The state as the model would hold it.
 fn project(state: &MessageState) -> Model {
-    let peers: Vec<IdentityPublicKey> = (0..3).map(peer).collect();
+    let peers: Vec<Identity> = (0..3).map(peer).collect();
     let mut model = Model::default();
     for stored in state.contents().identities {
         let i = usize::from(stored.identity.as_bytes()[0] - 1);

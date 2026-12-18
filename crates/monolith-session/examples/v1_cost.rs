@@ -1,7 +1,7 @@
-//! Costs of the session handshakes, for the regression table of
-//! `docs/REGRESSION.md`: the classical XK of the crate root and the
-//! Protocol v1 hybrid XK of `monolith_session::v1`, run in one process with
-//! the same build.
+//! Costs of the session handshake and the fetch of Protocol v1, for the
+//! regression table of `docs/REGRESSION.md`. The classical XK it is
+//! compared with is measured by this tool at a commit before the switch of
+//! Stage 3, where it ran both (`docs/REGRESSION.md` section 3).
 //!
 //! It prints the median and the 90th percentile of the wall-clock time of
 //! each operation over the given number of runs (default 201), in
@@ -33,18 +33,11 @@
 use std::time::{Duration, Instant};
 
 use monolith_identity::v1::{KeyEvent, KeyLog};
-use monolith_identity::{EndpointEpoch, IdentitySecretKey, OnionServiceKey};
-use monolith_protocol::card::EndpointSet;
-use monolith_protocol::credential::Credentials;
-use monolith_protocol::session::PeerRecord;
 use monolith_protocol::v1::{Card, Credential, HeldIdentity, RecordView};
 use monolith_session::v1::{
     self, Authentication, Confirmation, FetchOutcome, InboundAdmission, InboundStream,
     MESSAGE1_LEN, MESSAGE2_LEN, MESSAGE3_LEN, MESSAGE4_LEN, OutboundFetch, StreamStart,
     TransportSecretKeys,
-};
-use monolith_session::{
-    HandshakeInitiator, HandshakeResponder, LocalParty, OutboundAdmission, TransportSecretKey,
 };
 
 const VECTORS: &str = include_str!("../../../docs/vectors/protocol-v1.txt");
@@ -109,73 +102,6 @@ fn time<T>(samples: &mut Vec<Duration>, f: impl FnOnce() -> T) -> T {
     let out = f();
     samples.push(start.elapsed());
     out
-}
-
-fn classical_party(seed: u8) -> LocalParty {
-    let endpoint = IdentitySecretKey::from_seed(&[seed.wrapping_add(100); 32]).public_key();
-    LocalParty::issue(
-        &IdentitySecretKey::from_seed(&[seed; 32]),
-        TransportSecretKey::from_bytes(&[seed ^ 0xA5; 32]).expect("key"),
-        EndpointEpoch::FIRST,
-        EndpointSet::single(OnionServiceKey::from_bytes(endpoint.as_bytes()).expect("key")),
-    )
-    .expect("party")
-}
-
-fn classical(runs: usize) {
-    let alice = classical_party(0x10);
-    let bob = classical_party(0x51);
-    let (mut initiator, mut responder, mut refusal) = (Vec::new(), Vec::new(), Vec::new());
-    let mut sizes = (0, 0, 0);
-    for _ in 0..runs {
-        let now = Instant::now();
-        let (first, m1) = time(&mut initiator, || {
-            HandshakeInitiator::start(&alice, bob.card(), now)
-        })
-        .expect("1");
-        let (waiting, m2) = time(&mut responder, || {
-            HandshakeResponder::new(&bob, now)
-                .expect("responder")
-                .read_message_1(&m1, now)
-        })
-        .expect("2");
-        let m3 = time(&mut initiator, || {
-            let outbound = first.read_message_2(&m2, now).expect("read 2");
-            let mut held = Credentials::new(bob.card().clone());
-            match outbound
-                .admit(PeerRecord::Accepted(&mut held))
-                .expect("admit")
-            {
-                OutboundAdmission::Granted { message_3, .. } => *message_3.as_bytes(),
-                _ => panic!("refused"),
-            }
-        });
-        time(&mut responder, || waiting.read_message_3(&m3, now)).expect("3");
-        sizes = (m1.len(), m2.len(), m3.len());
-
-        let mut junk = m1;
-        junk[0] ^= 1;
-        let fresh = HandshakeResponder::new(&bob, now).expect("responder");
-        time(&mut refusal, || fresh.read_message_1(&junk, now).is_err());
-    }
-    let n = initiator.len() / 2;
-    let sum = |v: &[Duration], i: usize| v[2 * i] + v[2 * i + 1];
-    report(
-        "classical XK, initiator (messages 1 to 3)",
-        (0..n).map(|i| sum(&initiator, i)).collect(),
-    );
-    report(
-        "classical XK, responder (messages 1 to 3)",
-        (0..n).map(|i| sum(&responder, i)).collect(),
-    );
-    report("classical XK, refusing a damaged message 1", refusal);
-    println!(
-        "\nclassical XK sizes: {} / {} / {} bytes, {} in all\n",
-        sizes.0,
-        sizes.1,
-        sizes.2,
-        sizes.0 + sizes.1 + sizes.2
-    );
 }
 
 fn hybrid(runs: usize) {
@@ -310,9 +236,6 @@ fn main() {
         .map(|n| n.parse().expect("a number of runs"))
         .unwrap_or(201);
     println!("runs: {runs}\n");
-    println!("| Operation | median us | p90 us |");
-    println!("| --- | ---: | ---: |");
-    classical(runs);
     println!("| Operation | median us | p90 us |");
     println!("| --- | ---: | ---: |");
     hybrid(runs);

@@ -31,9 +31,9 @@ use monolith_core::api::{
 use monolith_core::budget::Budgets;
 use monolith_core::identity::{Installation, LocalIdentity};
 use monolith_core::runtime::{Runtime, RuntimeOptions};
-use monolith_protocol::card::ContactCard;
-use monolith_protocol::contact::RecordKind;
 use monolith_protocol::limits::MAX_ACTIVE_INVITATIONS;
+use monolith_protocol::v1::Card;
+use monolith_protocol::v1::RecordKind;
 use monolith_storage::dir::{CrashOutcome, MemoryDir};
 use monolith_storage::vault::{KdfParams, Passphrase};
 use monolith_tor::{Bootstrap, MockNetwork, MockTorBackend};
@@ -182,6 +182,46 @@ fn a_request_is_listed_with_the_senders_fingerprint_and_accepted_by_its_handle()
 }
 
 #[test]
+fn a_request_and_its_first_message_run_in_the_stack_of_a_main_thread() {
+    // The command line runs its runtime on the main thread, whose stack is
+    // 1 MiB on Windows. A request, its acceptance and the delivery of the
+    // first message, with their fetches, handshakes and log pages, run in
+    // that stack in a build without optimization, whose frames are larger
+    // than those of a release build. A stack that overflows ends the whole
+    // test process.
+    const MAIN_THREAD_STACK: usize = 1024 * 1024;
+    let delivered = std::thread::Builder::new()
+        .stack_size(MAIN_THREAD_STACK)
+        .spawn(|| {
+            run_paused(async {
+                let network = MockNetwork::new();
+                let a = Peer::start(&network, 1).await;
+                let b = Peer::start(&network, 2).await;
+                b.runtime
+                    .set_request_mode(&b.id(), RequestMode::Open)
+                    .await
+                    .unwrap();
+                let mut events = b.runtime.subscribe();
+                let at_a = request_with_card(&a, &b.card()).await;
+                event(&mut events, |event| {
+                    matches!(event, Event::RequestReceived { queued: true, .. })
+                })
+                .await;
+                let request = b.runtime.requests(&b.id()).unwrap()[0].request;
+                b.runtime.accept_request(&request).await.unwrap();
+                until(|| {
+                    a.runtime.messages(&a.id(), &at_a, None, 10).unwrap()[0].status
+                        == MessageStatus::Delivered
+                })
+                .await;
+            });
+        })
+        .unwrap()
+        .join();
+    assert!(delivered.is_ok());
+}
+
+#[test]
 fn a_request_handle_of_one_identity_names_nothing_at_another() {
     run_paused(async {
         let network = MockNetwork::new();
@@ -292,8 +332,8 @@ fn an_invitation_is_listed_shown_again_and_revoked_by_its_handle() {
             .create_invitation(&b.id(), Some("Friends"))
             .await
             .unwrap();
-        let parsed = ContactCard::from_text(&card).unwrap();
-        assert!(parsed.invitation().is_some());
+        let parsed = Card::from_text(&card).unwrap();
+        assert!(parsed.capability().is_some());
         assert_eq!(parsed.identity(), b.identity.identity());
         let listed = b.runtime.invitations(&b.id()).unwrap();
         assert_eq!(listed.len(), 1);

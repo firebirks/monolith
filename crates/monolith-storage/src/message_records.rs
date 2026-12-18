@@ -26,7 +26,7 @@
 
 use std::collections::HashSet;
 
-use monolith_identity::IdentityPublicKey;
+use monolith_identity::v1::Identity;
 use monolith_protocol::ProtocolError;
 use monolith_protocol::body::MessageId;
 use monolith_protocol::codec::{Reader, Writer};
@@ -162,7 +162,7 @@ pub struct StoredConversation {
     pub contact: ContactId,
     /// The remote identity of that record, so that the conversation can be
     /// shown after the record is gone.
-    pub peer: IdentityPublicKey,
+    pub peer: Identity,
     /// The sequence the next entry gets. Above every stored one.
     pub next_sequence: u64,
     /// Identifiers of received messages the user deleted, oldest first, so
@@ -360,8 +360,10 @@ impl StoredConversation {
 
     fn decode(reader: &mut Reader<'_>, totals: &mut Totals) -> Result<Self, StorageError> {
         let contact = ContactId::from_bytes(reader.array().map_err(format)?)?;
-        let peer = IdentityPublicKey::from_bytes(&reader.array().map_err(format)?)
-            .map_err(|_| StorageError::BadFormat)?;
+        // Any 32 bytes name an identity, a digest: whether they are the
+        // identity of the record is checked against the vault when the
+        // store is opened.
+        let peer = Identity::from_bytes(reader.array().map_err(format)?);
         let next_sequence = reader.u64().map_err(format)?;
         let count = usize::from(reader.u16().map_err(format)?);
         if count > ceiling::FORGOTTEN_PER_CONVERSATION {
@@ -449,10 +451,8 @@ mod tests {
     )]
 
     use super::*;
-    use monolith_identity::IdentitySecretKey;
-
-    fn peer(seed: u8) -> IdentityPublicKey {
-        IdentitySecretKey::from_seed(&[seed; 32]).public_key()
+    fn peer(seed: u8) -> Identity {
+        Identity::from_bytes([seed; 32])
     }
 
     fn entry(sequence: u64, kind: EntryKind, id: u8, text: &str) -> StoredEntry {
@@ -608,19 +608,15 @@ mod tests {
         );
         // A contact identifier of zero bytes.
         let contact = 2 + 4 + 1 + 16 + 2;
-        let mut changed = bytes.clone();
+        let mut changed = bytes;
         changed[contact..contact + 16].fill(0);
         assert_eq!(
             MessageContents::decode(&changed),
             Err(StorageError::BadFormat)
         );
-        // A peer that is not a valid identity key.
-        let mut changed = bytes;
-        changed[contact + 16..contact + 48].fill(0);
-        assert_eq!(
-            MessageContents::decode(&changed),
-            Err(StorageError::BadFormat)
-        );
+        // Every peer of 32 bytes is read as an identity, a digest: whether
+        // it is the identity of its record is checked against the vault
+        // (`MessageState::reconcile` in the core).
     }
 
     #[test]

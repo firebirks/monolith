@@ -71,6 +71,11 @@ pub trait VaultDir {
     /// than `max` bytes, before reading it.
     fn read(&self, name: &str, max: u64) -> Result<Option<Vec<u8>>, StorageError>;
 
+    /// Reads the first `len` bytes of the file `name`, or all of it if it
+    /// is shorter, and nothing more. Returns `None` if there is no such
+    /// file. Nothing is changed.
+    fn read_start(&self, name: &str, len: usize) -> Result<Option<Vec<u8>>, StorageError>;
+
     /// Creates the file `name`, which must not exist, writes `bytes` into
     /// it and flushes it to stable storage.
     fn write_new(&self, name: &str, bytes: &[u8]) -> Result<(), StorageError>;
@@ -110,6 +115,10 @@ pub trait VaultDir {
 impl<T: VaultDir + ?Sized> VaultDir for Box<T> {
     fn read(&self, name: &str, max: u64) -> Result<Option<Vec<u8>>, StorageError> {
         (**self).read(name, max)
+    }
+
+    fn read_start(&self, name: &str, len: usize) -> Result<Option<Vec<u8>>, StorageError> {
+        (**self).read_start(name, len)
     }
 
     fn write_new(&self, name: &str, bytes: &[u8]) -> Result<(), StorageError> {
@@ -155,6 +164,10 @@ impl<T: VaultDir + ?Sized> VaultDir for Box<T> {
 impl<T: VaultDir + ?Sized> VaultDir for Arc<T> {
     fn read(&self, name: &str, max: u64) -> Result<Option<Vec<u8>>, StorageError> {
         (**self).read(name, max)
+    }
+
+    fn read_start(&self, name: &str, len: usize) -> Result<Option<Vec<u8>>, StorageError> {
+        (**self).read_start(name, len)
     }
 
     fn write_new(&self, name: &str, bytes: &[u8]) -> Result<(), StorageError> {
@@ -612,6 +625,18 @@ impl VaultDir for MemoryDir {
             return Err(StorageError::TooLarge);
         }
         Ok(Some(content))
+    }
+
+    fn read_start(&self, name: &str, len: usize) -> Result<Option<Vec<u8>>, StorageError> {
+        let mut state = self.state();
+        if state.crashed {
+            return Err(StorageError::Io);
+        }
+        if !state.names.contains_key(name) {
+            return Ok(None);
+        }
+        let content = &state.node(name)?.content;
+        Ok(Some(content.iter().take(len).copied().collect()))
     }
 
     fn write_new(&self, name: &str, bytes: &[u8]) -> Result<(), StorageError> {

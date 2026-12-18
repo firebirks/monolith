@@ -2,64 +2,75 @@
 //! of one data directory.
 //!
 //! A [`LocalIdentity`] is the context of one identity (`ARCHITECTURE.md`
-//! section 1.1): its keys and the parties made from them, its contact
-//! store, its active set of invitation capabilities and its pending
-//! requests, its budget for strangers and its handshake and contact
-//! session budgets, and the isolation group of each of its contacts.
-//! Nothing in it is shared with another identity, and nothing in it is
-//! process-wide state (S40 to S46).
+//! section 1.1): its own key event log and the keys of its head, its
+//! transport keys and the credential that states them, the parties made
+//! from them, its contact store, its active set of invitation capabilities
+//! and its pending requests, its budget for strangers and its handshake and
+//! contact session budgets, and the isolation group of each of its
+//! contacts. Nothing in it is shared with another identity, and nothing in
+//! it is process-wide state (S40 to S46).
 //!
 //! An [`Installation`] holds the identities and where their durable state
-//! goes: nowhere, in ephemeral mode, or one vault for all of them. It is
-//! the only owner of the vault; a change of any identity is written by
-//! writing the state of the installation ([`crate::persist`]).
+//! goes: nowhere, in ephemeral mode, or one vault for all of them, with the
+//! kit file beside it for the recovery kits that wait for the user
+//! (`monolith_storage::kits`, S80). It is the only owner of the vault; a
+//! change of any identity is written by writing the state of the
+//! installation ([`crate::persist`]).
 
 use core::fmt;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
-use monolith_identity::{EndpointEpoch, IdentityPublicKey, IdentitySecretKey, OnionServiceKey};
+use monolith_identity::v1::{
+    CompositeSecretKey, Identity, KeyEvent, KeyLog, KitSheet, Offer, RecoveryKit, SecondHistory,
+};
+use monolith_identity::{EndpointEpoch, OnionServiceKey};
+use monolith_protocol::ProtocolError;
 use monolith_protocol::body::MessageId;
-use monolith_protocol::body::{ContactRequest, Message};
-use monolith_protocol::card::{ContactCard, EndpointSet, InvitationCapability};
-use monolith_protocol::contact::{RecordKind, RequestMode};
-use monolith_protocol::credential::CredentialChange;
+use monolith_protocol::card::InvitationCapability;
+use monolith_protocol::contact::RequestMode;
 use monolith_protocol::limits::{
     INVITATION_CAPABILITY_LEN, MAX_CONTACT_SESSIONS, MAX_INBOUND_HANDSHAKES, MAX_LOCAL_IDENTITIES,
     MAX_UNKNOWN_SESSIONS,
 };
-use monolith_protocol::session::Action;
-use monolith_protocol::text::ChatText;
-use monolith_protocol::text::DisplayName;
-use monolith_session::{
-    Admitted, InboundPeer, LocalParty, OutboundAdmission, OutboundPeer, SessionError,
-    TransportSecretKey,
+use monolith_protocol::text::{ChatText, DisplayName};
+use monolith_protocol::v1::body::{ContactRequest, EndpointUpdate, Message};
+use monolith_protocol::v1::session::Action;
+use monolith_protocol::v1::{Card, Credential, LogPage, RecordKind, VerifiedCredential};
+use monolith_session::SessionError;
+use monolith_session::v1::{
+    InboundAdmission, InboundPeer, LocalParty, OutboundAdmission, OutboundPeer,
+    TRANSPORT_SECRET_KEYS_LEN, TransportSecretKeys,
 };
 use monolith_storage::StorageError;
 use monolith_storage::blob::StagingKey;
 use monolith_storage::dir::VaultDir;
+use monolith_storage::kits::{self, KitFileKey, PendingKit};
 use monolith_storage::message_records::MessageContents;
 use monolith_storage::messages::MessageFile;
-use monolith_storage::record::{
-    self, ContactId, Contents, IdentityId, ONION_SECRET_LEN, PayloadVersion, StoredIdentity,
-    StoredRotation,
-};
+use monolith_storage::record::{ContactId, IdentityId, ONION_SECRET_LEN};
 use monolith_storage::transfers::TransferFile;
+use monolith_storage::v1::{
+    Contents, KitState, StoredChange, StoredIdentity, identity_accounted_len,
+};
 use monolith_storage::vault::{KdfParams, Passphrase, Recovery, Vault};
 use monolith_tor::{IsolationGroup, OnionServiceSecret, TorError};
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, watch};
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 use crate::blobs::{Blobs, DiskLock};
-use crate::contacts::{ContactStore, ContactView, ImportOutcome, Progress, StoreError};
-use crate::dialplan;
+use crate::contacts::{Announced, ContactStore, ContactView, ImportOutcome, Progress, StoreError};
+use crate::dialplan::Plan;
 use crate::link::{Arrived, Withdrawal};
 use crate::messages::{
     Acknowledgement, ConversationView, EntryView, MessageState, Messages, Receipt, Refusal,
 };
 use crate::persist::{CommitError, Durability, Serialized, Store, Write};
-use crate::requests::{Dropped, InvitationId, Invitations, PendingRequest, RequestId, Requests};
+use crate::quota::{By, Quota};
+use crate::requests::{
+    Dropped, InvitationId, Invitations, PendingRequest, RequestId, Requests, Sender,
+};
 use crate::strangers::Strangers;
 use crate::transfers::{Limits, TransferState, Transfers};
 
@@ -71,77 +82,131 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 fn random<const N: usize>() -> Result<Zeroizing<[u8; N]>, StoreError> {
     let mut bytes = Zeroizing::new([0_u8; N]);
-    getrandom::fill(bytes.as_mut_slice())
-        .map_err(|_| StoreError::Commit(CommitError::Storage(StorageError::Randomness)))?;
+    getrandom::fill(bytes.as_mut_slice()).map_err(|_| randomness())?;
     Ok(bytes)
 }
 
+const fn randomness() -> StoreError {
+    StoreError::Commit(CommitError::Storage(StorageError::Randomness))
+}
+
+const fn invalid_key() -> StoreError {
+    StoreError::Protocol(ProtocolError::InvalidKey)
+}
+
 /// A number for a new instance of a local identity, drawn at random: the
-/// handles an instance gives out (an invitation, a rotation) carry it, so
-/// that another identity, or another instance of the same keys, made after
-/// a deletion or when the vault is opened again, refuses them.
+/// handles an instance gives out (an invitation, a change of transport
+/// keys) carry it, so that another identity, or another instance of the
+/// same keys, made after a deletion or when the vault is opened again,
+/// refuses them.
 fn new_instance() -> Result<u64, StoreError> {
     random::<8>().map(|bytes| u64::from_be_bytes(*bytes))
 }
 
-/// The local party of `seed` with the transport key `transport`, at
-/// `epoch`, reachable at `endpoint`. The secrets have to be ones the vault
-/// accepts when it reads them back (`record::is_usable_secret`): whatever
-/// is issued here may be written there.
-fn issue(
-    seed: &[u8; 32],
-    transport: &[u8; 32],
-    epoch: EndpointEpoch,
-    endpoint: OnionServiceKey,
-) -> Result<Arc<LocalParty>, StoreError> {
-    if !record::is_usable_secret(seed) || !record::is_usable_secret(transport) {
-        return Err(StoreError::Protocol(
-            monolith_protocol::ProtocolError::InvalidKey,
-        ));
-    }
-    let secret = TransportSecretKey::from_bytes(transport)
-        .map_err(|_| StoreError::Protocol(monolith_protocol::ProtocolError::InvalidKey))?;
-    LocalParty::issue(
-        &IdentitySecretKey::from_seed(seed),
-        secret,
-        epoch,
-        EndpointSet::single(endpoint),
-    )
-    .map(Arc::new)
-    .map_err(|_| StoreError::Protocol(monolith_protocol::ProtocolError::InvalidKey))
+/// Whether `bytes` can be a stored secret: not all zero, as no random
+/// source gives and an unfilled buffer does. What is issued here is what
+/// the vault reads back.
+fn usable(bytes: &[u8]) -> bool {
+    bytes.iter().any(|byte| *byte != 0)
 }
 
-/// A change of the local transport key in progress (`docs/PROTOCOL.md`
-/// section 11.4, changing the transport key).
-struct Rotation {
-    /// Which rotation of the identity this is. The progress contacts make
-    /// is recorded for it, and counts for no other.
-    id: RotationId,
-    transport: Zeroizing<[u8; 32]>,
-    epoch: EndpointEpoch,
+/// The log a party presents with `credential`: the identity's own log. A
+/// restoring identity whose log went past the key state of its credential,
+/// the backup's, presents the log up to that state, and its contacts give
+/// it the rest (`docs/PROTOCOL.md` section 4.8); any other credential has
+/// to be under the head, or the last one before an abandonment.
+fn presented(
+    log: &KeyLog,
+    credential: &VerifiedCredential,
+    restoring: bool,
+) -> Result<KeyLog, StoreError> {
+    let position = log
+        .position(credential.key_state())
+        .ok_or_else(invalid_key)?;
+    let head = log.head().sequence();
+    let last = if log.head().is_abandoned() {
+        head.checked_sub(1)
+    } else {
+        Some(head)
+    };
+    if Some(position) == last {
+        return Ok(log.clone());
+    }
+    if !restoring {
+        return Err(invalid_key());
+    }
+    let count = usize::try_from(position)
+        .ok()
+        .and_then(|position| position.checked_add(1))
+        .ok_or_else(invalid_key)?;
+    let events = log.events().get(..count).ok_or_else(invalid_key)?.to_vec();
+    KeyLog::new(&log.identity(), events).map_err(|_| invalid_key())
+}
+
+/// The local party of the transport secret keys of `transport`, stated by
+/// `credential` under `log`, the identity's own log. `retired` names the
+/// transport keys retired last, whose card still fetches the credential
+/// (`docs/PROTOCOL.md` section 18.2); a restoring identity takes the pages
+/// of section 4.8.
+fn party(
+    transport: &[u8; TRANSPORT_SECRET_KEYS_LEN],
+    credential: &VerifiedCredential,
+    log: &KeyLog,
+    retired: Option<&[u8; 32]>,
+    restoring: bool,
+) -> Result<Arc<LocalParty>, StoreError> {
+    if !usable(transport) {
+        return Err(invalid_key());
+    }
+    let log = presented(log, credential, restoring)?;
+    let keys = TransportSecretKeys::from_seed(transport).map_err(|_| invalid_key())?;
+    LocalParty::new(keys, credential.clone(), log)
+        .map(|party| Arc::new(party.retiring(retired).restoring(restoring)))
+        .map_err(|_| invalid_key())
+}
+
+/// A change of the local transport keys in progress (`docs/PROTOCOL.md`
+/// section 11.4, changing the transport keys).
+struct TransportChange {
+    /// Which change of the identity this is. The progress contacts make is
+    /// recorded for it, and counts for no other.
+    id: ChangeId,
+    transport: Zeroizing<[u8; TRANSPORT_SECRET_KEYS_LEN]>,
+    /// The successor credential, under the head of the identity's log.
+    credential: VerifiedCredential,
     party: Arc<LocalParty>,
-    /// The generation that makes the new key and its card durable. The
-    /// successor is announced only once it is: a crash must not lose a
+    /// The generation that makes the new keys and their credential durable.
+    /// The successor is announced only once it is: a crash must not lose a
     /// successor a contact may already hold. `u64::MAX` while it is being
-    /// stamped; 0 for a rotation read from the vault.
+    /// stamped; 0 for a change read from the vault.
     begun: u64,
-    /// The identity answers with the new key.
+    /// The identity answers with the new keys.
     switched: bool,
-    /// The generation that makes the switch durable. The new key is used
+    /// The generation that makes the switch durable. The new keys are used
     /// only once it is.
     switched_at: u64,
 }
 
-impl Rotation {
+impl TransportChange {
     /// The successor may be announced: it is durable.
     const fn announced_from(&self, durable: u64) -> bool {
         durable >= self.begun
     }
 
-    /// The switch to the new key is made and durable.
+    /// The switch to the new keys is made and durable.
     const fn switched_by(&self, durable: u64) -> bool {
         self.switched && durable >= self.switched_at
     }
+}
+
+/// The recovery kit of the head of the identity's own log, as far as the
+/// device knows it (`docs/IDENTITY_LIFECYCLE.md` section 5.2).
+struct Kit {
+    state: KitState,
+    /// The secret, while the kit waits for the user and the device holds
+    /// it. It is in the kit file, never in the vault (S80). A vault opened
+    /// without the kit file (a backup) has a waiting kit and no secret.
+    secret: Option<Zeroizing<[u8; 32]>>,
 }
 
 /// The secret material of a local identity and the parties made from it.
@@ -151,73 +216,91 @@ impl Rotation {
 /// erased when dropped, because the vault has to hold them; nothing else
 /// reads them.
 struct Keys {
-    seed: Zeroizing<[u8; 32]>,
-    transport: Zeroizing<[u8; 32]>,
+    /// The identity's own log, verified from its inception.
+    log: KeyLog,
+    /// A second history of the identity that a contact showed.
+    conflict: Option<SecondHistory>,
+    /// Restored from a backup: the identity signs no credential under the
+    /// key state of the backup, and takes the pages of its own log that its
+    /// contacts give (`docs/PROTOCOL.md` sections 4.8 and 19.3).
+    restoring: bool,
+    kit: Kit,
+    /// The authority keys of the head. `None` once the identity is
+    /// abandoned.
+    authority: Option<CompositeSecretKey>,
+    transport: Zeroizing<[u8; TRANSPORT_SECRET_KEYS_LEN]>,
+    credential: VerifiedCredential,
     onion: Option<Zeroizing<[u8; ONION_SECRET_LEN]>>,
-    epoch: EndpointEpoch,
-    endpoint: OnionServiceKey,
+    /// The commitment to the transport keys retired last.
+    retired: Option<[u8; 32]>,
     party: Arc<LocalParty>,
-    rotation: Option<Rotation>,
+    change: Option<TransportChange>,
     /// The instance of the identity these keys belong to.
     instance: u64,
-    /// The number of the next rotation of this instance.
-    rotations: u64,
+    /// The number of the next change of transport keys of this instance.
+    changes: u64,
 }
 
 impl Keys {
-    /// A number for a new rotation, one no earlier rotation of this
-    /// identity had in this process.
-    const fn next_rotation(&mut self) -> RotationId {
-        let id = RotationId {
+    /// A number for a new change of transport keys, one no earlier change
+    /// of this identity had in this process.
+    const fn next_change(&mut self) -> ChangeId {
+        let id = ChangeId {
             instance: self.instance,
-            number: self.rotations,
+            number: self.changes,
         };
-        self.rotations = self.rotations.saturating_add(1);
+        self.changes = self.changes.saturating_add(1);
         id
     }
 
-    /// The rotation in progress, if any.
-    fn rotation_id(&self) -> Option<RotationId> {
-        self.rotation.as_ref().map(|rotation| rotation.id)
+    /// The change in progress, if any.
+    fn change_id(&self) -> Option<ChangeId> {
+        self.change.as_ref().map(|change| change.id)
     }
 
     /// The party that answers, with `durable` the generation on disk.
     fn answering(&self, durable: u64) -> Arc<LocalParty> {
-        match &self.rotation {
-            Some(rotation) if rotation.switched_by(durable) => rotation.party.clone(),
+        match &self.change {
+            Some(change) if change.switched_by(durable) => change.party.clone(),
             _ => self.party.clone(),
         }
     }
+
+    /// Signs nothing: the identity is restoring, abandoned, or its
+    /// authority keys are gone.
+    fn signs_nothing(&self) -> bool {
+        self.restoring || self.authority.is_none() || self.log.head().is_abandoned()
+    }
 }
 
-/// One local rotation, as its identity numbers them: progress recorded for
-/// one rotation never counts for another, of this identity or of another.
-/// Each identity starts its numbers at random. Local, and not kept across
-/// a restart; a rotation read from the vault gets a new number.
+/// One local change of transport keys, as its identity numbers them:
+/// progress recorded for one change never counts for another, of this
+/// identity or of another. Each identity starts its numbers at random.
+/// Local, and not kept across a restart; a change read from the vault gets
+/// a new number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct RotationId {
+pub struct ChangeId {
     instance: u64,
     number: u64,
 }
 
-/// A successor card to announce on one session, with what its completion
-/// ([`LocalIdentity::mark_announced`]) is checked against: the rotation it
-/// belongs to, the contact it is for (that very contact, not another one
-/// made later for the same identity) and the session it goes out on. Only
-/// [`LocalIdentity::announcement_for`] makes one.
+/// A successor credential to announce on one session, with what its
+/// completion ([`LocalIdentity::mark_announced`]) is checked against: the
+/// change it belongs to, the contact it is for (that very contact, not
+/// another one made later for the same identity) and the session it goes
+/// out on. Only [`LocalIdentity::announcement_for`] makes one.
 #[derive(Clone)]
 pub struct Announcement {
-    card: ContactCard,
-    rotation: RotationId,
-    peer: ContactCard,
+    update: EndpointUpdate,
+    change: ChangeId,
+    peer: VerifiedCredential,
     pub(crate) withdrawal: Withdrawal,
     contact: u64,
 }
 
-/// Proof that the successor card of an [`Announcement`] was written on the
-/// session it was made for. Only [`crate::link::Link::announce`] makes
-/// one, and only it makes an announcement count
-/// ([`LocalIdentity::mark_announced`]).
+/// Proof that the update of an [`Announcement`] was written on the session
+/// it was made for. Only [`crate::link::Link::announce`] makes one, and
+/// only it makes an announcement count ([`LocalIdentity::mark_announced`]).
 #[derive(Debug)]
 pub struct Sent {
     pub(crate) announcement: Announcement,
@@ -231,36 +314,54 @@ impl Sent {
 }
 
 impl Announcement {
-    /// The successor card, to send in an EndpointUpdate.
-    pub const fn card(&self) -> &ContactCard {
-        &self.card
+    /// The EndpointUpdate that carries the successor credential.
+    pub const fn update(&self) -> &EndpointUpdate {
+        &self.update
     }
 
-    /// The rotation it belongs to.
-    pub const fn rotation(&self) -> RotationId {
-        self.rotation
+    /// The change it belongs to.
+    pub const fn change(&self) -> ChangeId {
+        self.change
     }
 }
 
 impl fmt::Debug for Announcement {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Announcement")
-            .field("rotation", &self.rotation)
+            .field("change", &self.change)
             .finish_non_exhaustive()
     }
 }
 
-/// Where a local rotation stands.
+/// Where a local change of transport keys stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RotationState {
-    /// No rotation.
+pub enum ChangeState {
+    /// No change.
     None,
-    /// The new key exists and is announced to contacts on sessions of the
-    /// old key; the identity still answers with the old key.
+    /// The new keys exist and are announced to contacts on sessions of the
+    /// old keys; the identity still answers with the old keys.
     Announcing,
-    /// The identity answers with the new key, and dials with it every
-    /// contact that holds it as the announced successor.
+    /// The identity answers with the new keys, and dials with them every
+    /// contact that holds them as the announced successor.
     Switched,
+}
+
+/// Where the recovery kit of the identity stands
+/// (`docs/IDENTITY_LIFECYCLE.md` section 5.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KitStanding {
+    /// The kit waits for the user to confirm it; the device holds its
+    /// secret. Until then a theft of the device is a theft of the identity.
+    Waiting,
+    /// The kit waits for the user, and the device no longer holds it: a
+    /// vault opened without its kit file, a backup. The user may still
+    /// confirm a sheet it kept.
+    WaitingElsewhere,
+    /// The user confirmed the kit; the device erased it.
+    Confirmed,
+    /// The user declined the kit: the identity can never rotate, be
+    /// recovered or be abandoned.
+    Declined,
 }
 
 struct Settings {
@@ -273,49 +374,70 @@ struct Settings {
 pub struct Applied {
     /// A requested contact accepted.
     pub accepted: bool,
-    /// What an EndpointUpdate did to the credentials of the contact.
-    pub announced: Option<CredentialChange>,
+    /// What an EndpointUpdate, or the LogPage that answered a LogRequest,
+    /// did to the contact.
+    pub announced: Option<Announced>,
     /// What became of a contact request from a stranger.
     pub request: Option<Result<(), Dropped>>,
-    /// The contact confirmed a session made with the new key of a local
-    /// rotation.
+    /// The contact confirmed a session made with the new keys of a local
+    /// change of transport keys.
     pub promoted_successor: bool,
+    /// A page of the identity's own log, given to a restoring initiator
+    /// (`docs/PROTOCOL.md` section 4.8): what it did to the log.
+    pub restored: Option<OwnLog>,
+}
+
+/// What a page of its own log did to a restoring identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnLog {
+    /// Nothing: the identity holds it already.
+    Held,
+    /// The log was taken: the identity knows of a later head.
+    Taken,
+    /// The page starts after the log held: a later connection brings the
+    /// rest.
+    Ask,
+    /// The page shows a second history of the identity: it is in conflict,
+    /// and rotates nothing until the user decides (section 19.3).
+    Conflict,
+    /// The log did not fit the vault and was not kept.
+    NotKept,
 }
 
 /// What the store needs to know about one session, to announce a successor
 /// on it ([`LocalIdentity::announcement_for`]) and to apply what arrived on
 /// it ([`crate::link::Arrived`]). Only a link makes one
-/// ([`crate::link::Link::session_ref`]), and
-/// only the identity whose contact store admitted the session accepts it:
-/// a session of one local identity changes nothing at another, nor at a
-/// later identity of the same keys (S40).
+/// ([`crate::link::Link::session_ref`]), and only the identity whose
+/// contact store admitted the session accepts it: a session of one local
+/// identity changes nothing at another, nor at a later identity of the same
+/// keys (S40).
 #[derive(Clone, Copy, Debug)]
 pub struct SessionRef<'a> {
-    /// The card that stands for the peer.
-    pub(crate) peer: &'a ContactCard,
+    /// The credential the peer authenticated with.
+    pub(crate) peer: &'a VerifiedCredential,
     /// The local card the session was made with.
-    pub(crate) local: &'a ContactCard,
+    pub(crate) local: &'a Card,
     /// The withdrawal of its link.
     pub(crate) withdrawal: &'a Withdrawal,
 }
 
-/// What to dial for a contact: with which local card, and which cards.
-/// It holds no party: the party, which holds the transport key, stays in
-/// this crate, and [`crate::link::dial`] makes the plan again itself, with
-/// the party, when it dials.
+/// What to do to reach a contact: the card to fetch the credential with,
+/// or the credentials to dial, in order. It holds no party: the party,
+/// which holds the transport keys, stays in this crate, and
+/// [`crate::link::dial`] makes the plan again itself, with the party, when
+/// it dials.
 #[derive(Clone)]
 pub struct DialPlan {
     /// The local card the contact is dialed with.
-    local: ContactCard,
-    /// The cards to dial, in order. Empty if the user has to confirm where
-    /// to connect first.
-    pub cards: Vec<ContactCard>,
+    local: Card,
+    /// What to do.
+    pub plan: Plan,
 }
 
 impl DialPlan {
-    /// The local card the contact is dialed with: of the old key or, after
-    /// a switch it was announced, of the new one.
-    pub const fn local_card(&self) -> &ContactCard {
+    /// The local card the contact is dialed with: of the old keys or, after
+    /// a switch it was announced, of the new ones.
+    pub const fn local_card(&self) -> &Card {
         &self.local
     }
 }
@@ -323,7 +445,8 @@ impl DialPlan {
 impl fmt::Debug for DialPlan {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DialPlan")
-            .field("cards", &self.cards.len())
+            .field("fetch", &self.plan.fetch.is_some())
+            .field("dial", &self.plan.dial.len())
             .finish_non_exhaustive()
     }
 }
@@ -334,11 +457,11 @@ impl fmt::Debug for DialPlan {
 /// handle dropped), the identity is closed as if it were deleted
 /// ([`Self::is_closed`]): it refuses every change
 /// ([`StoreError::Failed`]), admits nobody, withdraws its sessions and
-/// hands out no party, secret or signed card; what it decided could no
+/// hands out no party, secret or credential; what it decided could no
 /// longer be made durable. Keep the installation for as long as the
 /// identity is used.
 pub struct LocalIdentity {
-    identity: IdentityPublicKey,
+    identity: Identity,
     /// The durable identifier of the identity, kept in the vault: what is
     /// bound to it beyond the process (its messages) is bound to this
     /// identity and to no other made later of the same keys.
@@ -351,9 +474,10 @@ pub struct LocalIdentity {
     pub(crate) strangers: Strangers,
     pub(crate) handshakes: Arc<Semaphore>,
     pub(crate) contact_sessions: Arc<Semaphore>,
-    isolation: Mutex<HashMap<IdentityPublicKey, IsolationGroup>>,
+    isolation: Mutex<HashMap<Identity, IsolationGroup>>,
     shared: Weak<Shared>,
     durability: Arc<Durability>,
+    quota: Arc<Quota>,
     /// Turns true when the identity is closed.
     closed: watch::Sender<bool>,
     /// The generation that makes the identity durable in its installation:
@@ -373,18 +497,26 @@ impl fmt::Debug for LocalIdentity {
     }
 }
 
+/// What a new [`LocalIdentity`] is made of.
+struct Parts {
+    id: IdentityId,
+    keys: Keys,
+    settings: Settings,
+    contacts: ContactStore,
+    invitations: Invitations,
+}
+
 impl LocalIdentity {
-    fn new(
-        id: IdentityId,
-        keys: Keys,
-        settings: Settings,
-        contacts: ContactStore,
-        invitations: Invitations,
-        shared: Weak<Shared>,
-        durability: Arc<Durability>,
-    ) -> Self {
+    fn new(parts: Parts, shared: &Arc<Shared>) -> Self {
+        let Parts {
+            id,
+            keys,
+            settings,
+            contacts,
+            invitations,
+        } = parts;
         Self {
-            identity: *keys.party.identity(),
+            identity: keys.log.identity(),
             id,
             keys: Mutex::new(keys),
             settings: Mutex::new(settings),
@@ -395,8 +527,9 @@ impl LocalIdentity {
             handshakes: Arc::new(Semaphore::new(MAX_INBOUND_HANDSHAKES)),
             contact_sessions: Arc::new(Semaphore::new(MAX_CONTACT_SESSIONS)),
             isolation: Mutex::new(HashMap::new()),
-            shared,
-            durability,
+            shared: Arc::downgrade(shared),
+            durability: shared.durability.clone(),
+            quota: shared.quota.clone(),
             closed: watch::Sender::new(false),
             added_at: AtomicU64::new(0),
             #[cfg(test)]
@@ -418,7 +551,7 @@ impl LocalIdentity {
     const fn hook(&self, _point: &'static str) {}
 
     /// The identity.
-    pub const fn identity(&self) -> &IdentityPublicKey {
+    pub const fn identity(&self) -> &Identity {
         &self.identity
     }
 
@@ -432,16 +565,42 @@ impl LocalIdentity {
         lock(&self.keys).instance
     }
 
-    /// The card of the key the identity answers with: what the user hands
-    /// to others, without a capability.
-    pub fn card(&self) -> ContactCard {
+    /// The card of the credential the identity answers with: what the user
+    /// hands to others, without a capability.
+    pub fn card(&self) -> Card {
         let durable = self.durability.durable();
-        lock(&self.keys).answering(durable).card().clone()
+        lock(&self.keys).answering(durable).card()
+    }
+
+    /// The credential the identity answers with.
+    pub fn credential(&self) -> VerifiedCredential {
+        let durable = self.durability.durable();
+        lock(&self.keys).answering(durable).credential().clone()
+    }
+
+    /// The identity's own log.
+    pub fn log(&self) -> KeyLog {
+        lock(&self.keys).log.clone()
     }
 
     /// The endpoint of the identity: its Onion Service.
     pub fn endpoint(&self) -> OnionServiceKey {
-        lock(&self.keys).endpoint
+        *lock(&self.keys).credential.endpoint()
+    }
+
+    /// Returns true if the identity is restoring from a backup.
+    pub fn is_restoring(&self) -> bool {
+        lock(&self.keys).restoring
+    }
+
+    /// Returns true once the identity's own log ends in its abandonment.
+    pub fn is_abandoned(&self) -> bool {
+        lock(&self.keys).log.head().is_abandoned()
+    }
+
+    /// A second history of the identity that a contact showed it, if any.
+    pub fn own_conflict(&self) -> Option<SecondHistory> {
+        lock(&self.keys).conflict.clone()
     }
 
     /// The secret of the Onion Service, to publish it again after Tor lost
@@ -463,10 +622,11 @@ impl LocalIdentity {
         &self.strangers
     }
 
-    /// The party that answers inbound handshakes, for [`crate::link::answer`]
-    /// and nothing else: it holds the transport key, and does not leave this
-    /// crate. Fails with [`StoreError::Failed`] once the identity was
-    /// closed: its keys are used for nothing more.
+    /// The party that answers inbound handshakes and fetches, for
+    /// [`crate::link::answer`] and nothing else: it holds the transport
+    /// keys, and does not leave this crate. Fails with
+    /// [`StoreError::Failed`] once the identity was closed: its keys are
+    /// used for nothing more.
     pub(crate) fn answering_party(&self) -> Result<Arc<LocalParty>, StoreError> {
         let durable = self.durability.durable();
         let keys = lock(&self.keys);
@@ -504,26 +664,36 @@ impl LocalIdentity {
     }
 
     /// Closes the identity: before it is removed from its installation, or
-    /// when its installation closes. From here on nothing that holds or uses one of its secrets is
-    /// handed out: the copies of the secret bytes it kept for the vault
-    /// are erased, the capabilities and the pending requests are dropped,
-    /// and every getter of a secret, a party or a signed card fails or
-    /// returns nothing. A party that was handed out earlier, to a
-    /// handshake in progress, keeps its transport key until it is dropped,
-    /// and so do the parties this object holds, until it is dropped.
+    /// when its installation closes. From here on nothing that holds or
+    /// uses one of its secrets is handed out: the copies of the secret
+    /// bytes it kept for the vault are erased, the capabilities and the
+    /// pending requests are dropped, and every getter of a secret, a party
+    /// or a credential fails or returns nothing. A party that was handed
+    /// out earlier, to a handshake in progress, keeps its transport keys
+    /// until it is dropped, and so do the parties this object holds, until
+    /// it is dropped. The room the identity took in the vault is given
+    /// back.
     fn close(&self) {
+        let own = {
+            let keys = lock(&self.keys);
+            identity_accounted_len(keys.log.events().len())
+        };
+        if !self.contacts.is_closed() {
+            self.quota.change(own, 0, By::User);
+        }
         self.contacts.close();
         {
             let mut keys = lock(&self.keys);
-            keys.seed.zeroize();
-            keys.transport.zeroize();
+            *keys.transport = [0; TRANSPORT_SECRET_KEYS_LEN];
+            keys.authority = None;
             keys.onion = None;
-            // From here on it shows the card it answered with, which is
-            // public and grants nothing.
+            keys.kit.secret = None;
+            // From here on it shows the credential it answered with, which
+            // is public and grants nothing.
             let durable = self.durability.durable();
-            if let Some(rotation) = keys.rotation.take() {
-                if rotation.switched_by(durable) {
-                    keys.party = rotation.party;
+            if let Some(change) = keys.change.take() {
+                if change.switched_by(durable) {
+                    keys.party = change.party;
                 }
             }
         }
@@ -562,22 +732,23 @@ impl LocalIdentity {
         &self,
         peer: InboundPeer,
         withdrawal: &Withdrawal,
-    ) -> Result<(Admitted, u64), SessionError> {
-        self.contacts.admit_inbound(peer, withdrawal)
+    ) -> Result<(InboundAdmission, u64), SessionError> {
+        self.contacts
+            .admit_inbound(peer, withdrawal, crate::link::now())
     }
 
-    pub(crate) fn admit_outbound(
+    pub(crate) fn admit_outbound<'k>(
         &self,
-        peer: OutboundPeer,
+        peer: OutboundPeer<'k>,
         withdrawal: &Withdrawal,
-    ) -> Result<(OutboundAdmission, u64), SessionError> {
+    ) -> Result<(OutboundAdmission<'k>, u64), SessionError> {
         self.contacts.admit_outbound(peer, withdrawal)
     }
 
     /// The isolation group for `contact`: one per pair of this identity
     /// and that contact, made on first use and kept for the life of the
     /// process (S42). Never written anywhere.
-    pub fn isolation(&self, contact: &IdentityPublicKey) -> Result<IsolationGroup, TorError> {
+    pub fn isolation(&self, contact: &Identity) -> Result<IsolationGroup, TorError> {
         let mut groups = lock(&self.isolation);
         if let Some(group) = groups.get(contact) {
             return Ok(group.clone());
@@ -590,7 +761,7 @@ impl LocalIdentity {
     // --- Contacts -------------------------------------------------------
 
     /// The user imported `card`. Durable when this returns.
-    pub async fn import(&self, card: &ContactCard) -> Result<ImportOutcome, StoreError> {
+    pub async fn import(&self, card: &Card) -> Result<ImportOutcome, StoreError> {
         let (outcome, generation) = {
             // The queue is locked across the change of the record and the
             // removal of the sender's request, so that a request queued
@@ -605,23 +776,27 @@ impl LocalIdentity {
         Ok(outcome)
     }
 
-    /// The user confirmed `card`, shown as the pending successor of a
+    /// The user confirmed `credential`, shown as the pending successor of a
     /// contact. Durable when this returns.
-    pub async fn confirm_pending(&self, card: &ContactCard) -> Result<(), StoreError> {
-        let generation = self.contacts.confirm_pending(card)?;
+    pub async fn confirm_pending(&self, credential: &VerifiedCredential) -> Result<(), StoreError> {
+        let generation = self.contacts.confirm_pending(credential)?;
         self.commit(generation).await
     }
 
-    /// The user confirmed `card`, the active card of a contact, for
-    /// dialing. Durable when this returns.
-    pub async fn confirm_dial(&self, card: &ContactCard) -> Result<(), StoreError> {
-        let generation = self.contacts.confirm_dial(card)?;
+    /// The user confirmed `endpoint`, the endpoint of the active credential
+    /// of the contact `identity`, for dialing. Durable when this returns.
+    pub async fn confirm_dial(
+        &self,
+        identity: &Identity,
+        endpoint: &OnionServiceKey,
+    ) -> Result<(), StoreError> {
+        let generation = self.contacts.confirm_dial(identity, endpoint)?;
         self.commit(generation).await
     }
 
     /// Blocks `identity`. Its sessions as a contact are withdrawn at once;
     /// durable when this returns.
-    pub async fn block(&self, identity: &IdentityPublicKey) -> Result<(), StoreError> {
+    pub async fn block(&self, identity: &Identity) -> Result<(), StoreError> {
         let generation = {
             // As for an import: one step with the queue locked.
             let mut requests = lock(&self.requests);
@@ -634,19 +809,19 @@ impl LocalIdentity {
     }
 
     /// Unblocks `identity`. Durable when this returns.
-    pub async fn unblock(&self, identity: &IdentityPublicKey) -> Result<(), StoreError> {
+    pub async fn unblock(&self, identity: &Identity) -> Result<(), StoreError> {
         let generation = self.contacts.unblock(identity)?;
         self.commit(generation).await
     }
 
     /// Every blocked identity.
-    pub fn blocked(&self) -> Vec<IdentityPublicKey> {
+    pub fn blocked(&self) -> Vec<Identity> {
         self.contacts.blocked()
     }
 
     /// Deletes the contact `identity`. Its sessions are withdrawn at once;
     /// durable when this returns.
-    pub async fn delete(&self, identity: &IdentityPublicKey) -> Result<(), StoreError> {
+    pub async fn delete(&self, identity: &Identity) -> Result<(), StoreError> {
         let generation = self.contacts.delete(identity)?;
         self.commit(generation).await
     }
@@ -654,7 +829,7 @@ impl LocalIdentity {
     /// Marks the verification of a contact. Durable when this returns.
     pub async fn set_verified(
         &self,
-        identity: &IdentityPublicKey,
+        identity: &Identity,
         verified: bool,
     ) -> Result<(), StoreError> {
         let generation = self.contacts.set_verified(identity, verified)?;
@@ -691,71 +866,75 @@ impl LocalIdentity {
     }
 
     /// What is held about `identity`.
-    pub fn contact(&self, identity: &IdentityPublicKey) -> Option<ContactView> {
+    pub fn contact(&self, identity: &Identity) -> Option<ContactView> {
         let keys = lock(&self.keys);
-        self.contacts.view(identity, keys.rotation_id())
+        self.contacts.view(identity, keys.change_id())
     }
 
     /// Every remote identity with a record.
-    pub fn known(&self) -> Vec<IdentityPublicKey> {
+    pub fn known(&self) -> Vec<Identity> {
         self.contacts.identities()
     }
 
     /// The kind of record of `identity`.
-    pub fn kind(&self, identity: &IdentityPublicKey) -> RecordKind {
+    pub fn kind(&self, identity: &Identity) -> RecordKind {
         self.contacts.kind(identity)
     }
 
-    /// What to dial for `identity`, or `None` if it is not a contact or
+    /// What to do to reach `identity`, or `None` if it is not a contact or
     /// the local identity was deleted.
-    pub fn dial_plan(&self, identity: &IdentityPublicKey) -> Option<DialPlan> {
-        let (local, cards) = self.dial_party(identity)?;
+    pub fn dial_plan(&self, identity: &Identity) -> Option<DialPlan> {
+        let (local, plan) = self.dial_party(identity)?;
         Some(DialPlan {
-            local: local.card().clone(),
-            cards,
+            local: local.card(),
+            plan,
         })
     }
 
     /// The plan of [`Self::dial_plan`] with the party to dial with, for
     /// [`crate::link::dial`] alone.
-    pub(crate) fn dial_party(
-        &self,
-        identity: &IdentityPublicKey,
-    ) -> Option<(Arc<LocalParty>, Vec<ContactCard>)> {
+    pub(crate) fn dial_party(&self, identity: &Identity) -> Option<(Arc<LocalParty>, Plan)> {
         let durable = self.durability.durable();
         let keys = lock(&self.keys);
         if self.is_closed() {
             return None;
         }
-        let view = self.contacts.view(identity, keys.rotation_id())?;
-        let credentials = view.credentials?;
-        let dial = view.dial?;
-        let cards = dialplan::plan(&credentials, &dial);
-        // During a rotation, a contact that holds the new key as the
-        // announced successor is dialed with it once the identity has
-        // switched, durably; any other contact with the old key, on whose
-        // session the successor is announced.
-        let local = match &keys.rotation {
-            Some(rotation) if rotation.switched_by(durable) && view.successor_announced => {
-                rotation.party.clone()
+        let plan = self.contacts.plan(identity)?;
+        let view = self.contacts.view(identity, keys.change_id())?;
+        // During a change of transport keys, a contact that holds the new
+        // keys as the announced successor is dialed with them once the
+        // identity has switched, durably; any other contact with the old
+        // keys, on whose session the successor is announced.
+        let local = match &keys.change {
+            Some(change) if change.switched_by(durable) && view.successor_announced => {
+                change.party.clone()
             }
             _ => keys.party.clone(),
         };
-        Some((local, cards))
+        Some((local, plan))
+    }
+
+    /// Every contact the identity's own events are carried to: those whose
+    /// record still opens sessions.
+    pub fn reachable(&self) -> Vec<Identity> {
+        self.contacts.reachable()
     }
 
     // --- Messages -------------------------------------------------------
 
     /// Applies what a received message changes in the durable state, in
     /// the store and only while its session stands for the contact:
-    /// `MarkAccepted`, an EndpointUpdate, a contact request from a
-    /// stranger, and the confirmation of a session made with the new key
-    /// of a local rotation. Only what a link returned is applied, for the
-    /// session it arrived on: the message and the actions are the ones
-    /// that session delivered and decided, while its link lives and once:
-    /// an apply that is cancelled counts as done, and a second one fails
-    /// with [`StoreError::AlreadyApplied`]. Durable when this returns; the
-    /// caller carries out the visible actions of the message afterwards.
+    /// `MarkAccepted`, an EndpointUpdate or the LogPage that answers a
+    /// LogRequest, a contact request from a stranger, the confirmation of a
+    /// session made with the new keys of a local change of transport keys,
+    /// and a page of the identity's own log given to it while it restores.
+    /// Only what a link returned is applied, for the session it arrived on:
+    /// the message and the actions are the ones that session delivered and
+    /// decided, while its link lives and once: an apply that is cancelled
+    /// counts as done, and a second one fails with
+    /// [`StoreError::AlreadyApplied`]. Durable when this returns; the
+    /// caller carries out the visible actions of the message afterwards,
+    /// a LogRequest the result asks for included.
     pub async fn apply(&self, arrived: &Arrived) -> Result<Applied, StoreError> {
         let session = arrived.session_ref();
         let received = arrived.received();
@@ -779,42 +958,107 @@ impl LocalIdentity {
             applied.accepted = true;
         }
         if received.actions.contains(&Action::Deliver) {
-            if let Message::EndpointUpdate(card) = &received.message {
-                let (change, depends) =
+            let page = match &received.message {
+                Message::EndpointUpdate(update) => Some((update.page(), Some(&**update))),
+                Message::LogPage(page) => Some((&**page, arrived.update.as_ref())),
+                _ => None,
+            };
+            if let Some((page, update)) = page {
+                let (announced, depends) =
                     self.contacts
-                        .announce(session.peer, card, session.withdrawal)?;
-                applied.announced = Some(change);
+                        .announce(session.peer, page, update, session.withdrawal)?;
+                applied.announced = Some(announced);
                 generation = depends;
             }
         }
         if received.actions.contains(&Action::ConsiderRequest) {
             if let Message::ContactRequest(request) = &received.message {
-                applied.request = Some(self.consider(request)?);
+                applied.request =
+                    Some(self.consider(request, session.peer, arrived.log.as_ref())?);
             }
         }
         if received.actions.contains(&Action::Confirmed) {
-            // The rotation whose new key the session was made with, read
-            // and marked with the keys held: the mark is for that rotation
-            // and no other. It is made in the step that finds the session
-            // standing for the contact it was admitted for.
+            // The change whose new keys the session was made with, read and
+            // marked with the keys held: the mark is for that change and no
+            // other. It is made in the step that finds the session standing
+            // for the contact it was admitted for.
             let keys = lock(&self.keys);
-            if let Some(rotation) = keys
-                .rotation
+            if let Some(change) = keys
+                .change
                 .as_ref()
-                .filter(|rotation| rotation.party.card() == session.local)
+                .filter(|change| change.party.card() == *session.local)
             {
                 self.hook("confirming");
                 if let Some(depends) =
                     self.contacts
-                        .mark_promoted_on(session.peer, session.withdrawal, rotation.id)?
+                        .mark_promoted_on(session.peer, session.withdrawal, change.id)?
                 {
                     generation = depends;
                     applied.promoted_successor = true;
                 }
             }
         }
+        if received.actions.contains(&Action::Restore) {
+            if let Message::LogPage(page) = &received.message {
+                let (restored, depends) = self.take_own_page(page)?;
+                applied.restored = Some(restored);
+                generation = generation.max(depends);
+            }
+        }
         self.commit(generation).await?;
         Ok(applied)
+    }
+
+    /// Takes a page of the identity's own log that a contact gave it while
+    /// it restores (`docs/PROTOCOL.md` section 4.8): as any page of a log
+    /// (section 17.2), from the log it holds. A longer log is taken, in
+    /// the room the user's own changes may use; a second history marks the
+    /// identity in conflict, and it rotates nothing until the user decides.
+    fn take_own_page(&self, page: &LogPage) -> Result<(OwnLog, u64), StoreError> {
+        let mut keys = lock(&self.keys);
+        if !keys.restoring || self.is_closed() {
+            return Ok((OwnLog::Held, self.durability.applied()));
+        }
+        let offer = keys
+            .log
+            .offer(page.events())
+            .map_err(|_| StoreError::Protocol(ProtocolError::InvalidValue))?;
+        let outcome = match offer {
+            Offer::Held => OwnLog::Held,
+            Offer::Ask(_) => OwnLog::Ask,
+            Offer::SecondHistory(evidence) => {
+                if keys.conflict.is_none() {
+                    keys.conflict = Some(evidence);
+                    self.durability.bump();
+                }
+                OwnLog::Conflict
+            }
+            Offer::Longer(longer) => {
+                // The parties go on presenting the backup's credential with
+                // the log up to its key state: the contacts give the rest.
+                let presented = party(
+                    &keys.transport,
+                    &keys.credential,
+                    &longer,
+                    keys.retired.as_ref(),
+                    true,
+                )?;
+                let before = identity_accounted_len(keys.log.events().len());
+                let after = identity_accounted_len(longer.events().len());
+                if !self.quota.change(before, after, By::User) {
+                    return Ok((OwnLog::NotKept, self.durability.applied()));
+                }
+                // The authority keys the device holds are those of the
+                // backup's state, which is no longer the head: they sign
+                // nothing more, and are dropped.
+                keys.log = longer;
+                keys.authority = None;
+                keys.party = presented;
+                self.durability.bump();
+                OwnLog::Taken
+            }
+        };
+        Ok((outcome, self.durability.applied()))
     }
 
     // --- Conversations ----------------------------------------------------
@@ -845,20 +1089,20 @@ impl LocalIdentity {
 
     /// The durable identifier of the contact record `identity` has now, if
     /// it is a requested or accepted contact.
-    pub fn contact_id(&self, identity: &IdentityPublicKey) -> Option<ContactId> {
+    pub fn contact_id(&self, identity: &Identity) -> Option<ContactId> {
         self.contacts.contact_id(identity)
     }
 
     /// Every requested or accepted contact, by the durable identifier of
     /// its record.
-    pub fn contact_records(&self) -> Vec<(ContactId, IdentityPublicKey)> {
+    pub fn contact_records(&self) -> Vec<(ContactId, Identity)> {
         self.contacts.contact_ids()
     }
 
     /// The remote identity of the contact record `contact`, if it is still
     /// the record of its identity: a record deleted or blocked, or made
     /// again since, is not.
-    pub fn current_record(&self, contact: &ContactId) -> Option<IdentityPublicKey> {
+    pub fn current_record(&self, contact: &ContactId) -> Option<Identity> {
         if self.is_closed() {
             return None;
         }
@@ -871,7 +1115,7 @@ impl LocalIdentity {
 
     /// Returns true if `contact` is still the record of `peer`: what
     /// [`Self::current_record`] tells, read from the slot of `peer` alone.
-    pub fn is_current(&self, contact: &ContactId, peer: &IdentityPublicKey) -> bool {
+    pub fn is_current(&self, contact: &ContactId, peer: &Identity) -> bool {
         !self.is_closed() && self.contacts.contact_id(peer) == Some(*contact)
     }
 
@@ -972,10 +1216,10 @@ impl LocalIdentity {
             .standing_contact(session.peer, session.withdrawal)
     }
 
-    /// Returns true if `card` states the active transport key of its
+    /// Returns true if `credential` states the active transport keys of its
     /// contact.
-    pub(crate) fn is_active_key(&self, card: &ContactCard) -> bool {
-        self.contacts.is_active_key(card)
+    pub(crate) fn is_active_credential(&self, credential: &VerifiedCredential) -> bool {
+        self.contacts.is_active(credential)
     }
 
     /// The contact record a link's session stands for, if any. Read under
@@ -1104,7 +1348,7 @@ impl LocalIdentity {
     }
 
     /// The conversations that have queued messages.
-    pub fn conversations_with_queue(&self) -> Vec<(ContactId, IdentityPublicKey)> {
+    pub fn conversations_with_queue(&self) -> Vec<(ContactId, Identity)> {
         self.messages()
             .map(|messages| messages.read(|state| state.with_queue(&self.id)))
             .unwrap_or_default()
@@ -1184,10 +1428,21 @@ impl LocalIdentity {
     // fails, and never left queued for a sender that is a contact or
     // blocked by then.
 
-    /// Decides what becomes of a contact request from a stranger.
-    /// Fails with [`StoreError::Failed`] if the identity was deleted.
-    fn consider(&self, request: &ContactRequest) -> Result<Result<(), Dropped>, StoreError> {
+    /// Decides what becomes of a contact request from a stranger that
+    /// authenticated with `credential` and brought `log`. Fails with
+    /// [`StoreError::Failed`] if the identity was deleted.
+    fn consider(
+        &self,
+        request: &ContactRequest,
+        credential: &VerifiedCredential,
+        log: Option<&KeyLog>,
+    ) -> Result<Result<(), Dropped>, StoreError> {
         self.hook("considering");
+        // The session of a stranger holds the log its pages brought; one
+        // without is a contact's, whose request is not considered.
+        let Some(log) = log else {
+            return Ok(Err(Dropped::Contact));
+        };
         let mode = lock(&self.settings).request_mode;
         let durable = self.durability.durable();
         let invitations = lock(&self.invitations);
@@ -1198,9 +1453,10 @@ impl LocalIdentity {
         if self.is_closed() {
             return Err(StoreError::Failed);
         }
-        let kind = self.contacts.kind(request.card.identity());
+        let kind = self.contacts.kind(credential.identity());
         self.hook("consider");
-        Ok(requests.consider(request, kind, mode, &invitations, durable))
+        let sender = Sender { credential, log };
+        Ok(requests.consider(request, sender, kind, mode, &invitations, durable))
     }
 
     /// The pending contact requests.
@@ -1226,12 +1482,14 @@ impl LocalIdentity {
     }
 
     /// The user accepted the request `request`: its sender becomes an
-    /// accepted contact with the card of that request. A request that no
-    /// longer waits, also when its sender has queued another since, is
-    /// [`StoreError::NotFound`]. Durable when this returns.
+    /// accepted contact with the credential and the log of that request. A
+    /// request that no longer waits, also when its sender has queued
+    /// another since, is [`StoreError::NotFound`]. Durable when this
+    /// returns.
     pub async fn accept_request(&self, request: RequestId) -> Result<(), StoreError> {
         let generation = self.answer_request(request, |pending| {
-            self.contacts.accept_request(&pending.card)
+            self.contacts
+                .accept_request(&pending.credential, &pending.log)
         })?;
         self.commit(generation).await
     }
@@ -1262,7 +1520,7 @@ impl LocalIdentity {
     pub async fn create_invitation(
         &self,
         label: Option<DisplayName>,
-    ) -> Result<(InvitationId, ContactCard), StoreError> {
+    ) -> Result<(InvitationId, Card), StoreError> {
         self.invitation_with(label, false).await
     }
 
@@ -1277,7 +1535,7 @@ impl LocalIdentity {
     pub async fn labelled_invitation(
         &self,
         label: DisplayName,
-    ) -> Result<(InvitationId, ContactCard), StoreError> {
+    ) -> Result<(InvitationId, Card), StoreError> {
         self.invitation_with(Some(label), true).await
     }
 
@@ -1285,11 +1543,9 @@ impl LocalIdentity {
         &self,
         label: Option<DisplayName>,
         reuse: bool,
-    ) -> Result<(InvitationId, ContactCard), StoreError> {
+    ) -> Result<(InvitationId, Card), StoreError> {
         self.check_open()?;
         let capability = InvitationCapability::from_bytes(*random::<INVITATION_CAPABILITY_LEN>()?);
-        // A card can be made for it: checked before anything changes.
-        self.card_with(Some(capability.clone()))?;
         let (id, generation) = {
             let mut invitations = lock(&self.invitations);
             let found = label
@@ -1308,7 +1564,7 @@ impl LocalIdentity {
         };
         self.commit(generation).await?;
         self.hook("invitation durable");
-        // Signed now, with the key the identity answers with once the
+        // Made now, with the credential the identity answers with once the
         // capability is durable, a switch made durable meanwhile included,
         // and only while the capability is still in the active set: one
         // revoked meanwhile is carried by no card.
@@ -1318,7 +1574,7 @@ impl LocalIdentity {
 
     /// The card that carries the capability `id`, again. Fails with
     /// [`StoreError::Failed`] once the identity was deleted.
-    pub fn invitation_card(&self, id: InvitationId) -> Result<ContactCard, StoreError> {
+    pub fn invitation_card(&self, id: InvitationId) -> Result<Card, StoreError> {
         if self.is_closed() {
             return Err(StoreError::Failed);
         }
@@ -1376,115 +1632,158 @@ impl LocalIdentity {
         lock(&self.settings).label.clone()
     }
 
-    /// A card of the key the identity answers with, with `capability`,
-    /// signed with the identity key. Never for a deleted identity.
-    fn card_with(
-        &self,
-        capability: Option<InvitationCapability>,
-    ) -> Result<ContactCard, StoreError> {
+    /// A card of the credential the identity answers with, with
+    /// `capability`. Never for a deleted identity.
+    fn card_with(&self, capability: Option<InvitationCapability>) -> Result<Card, StoreError> {
         let durable = self.durability.durable();
         let keys = lock(&self.keys);
         if self.is_closed() {
             return Err(StoreError::Failed);
         }
         let party = keys.answering(durable);
-        let card = party.card();
-        ContactCard::sign(
-            &IdentitySecretKey::from_seed(&keys.seed),
-            *card.transport(),
-            card.epoch(),
-            card.endpoints().clone(),
+        Ok(Card::for_credential(
+            party.credential().credential(),
             capability,
-        )
-        .map_err(StoreError::Protocol)
+        ))
     }
 
-    // --- Rotation -------------------------------------------------------
+    // --- The identity's own credential and log ------------------------------
 
-    /// Where a local rotation stands, as decided. What reaches a peer
-    /// follows a step only once it is durable: the announcement of the
-    /// successor ([`Self::announcement_for`]), and the key the identity
-    /// answers and dials with after the switch.
-    pub fn rotation(&self) -> RotationState {
-        match &lock(&self.keys).rotation {
-            None => RotationState::None,
-            Some(rotation) if rotation.switched => RotationState::Switched,
-            Some(_) => RotationState::Announcing,
+    /// The EndpointUpdate a responder sends once a session is confirmed,
+    /// and either side sends when its log or its credential changes
+    /// (`docs/PROTOCOL.md` section 8.8): the credential of the party the
+    /// session was made with, `local`, and the last page of the log. `None`
+    /// once the identity was closed, or for a card of no party it holds.
+    pub fn update_for(&self, local: &Card) -> Option<EndpointUpdate> {
+        let keys = lock(&self.keys);
+        if self.is_closed() {
+            return None;
+        }
+        let parties =
+            core::iter::once(&keys.party).chain(keys.change.as_ref().map(|change| &change.party));
+        let party = parties.into_iter().find(|party| party.card() == *local)?;
+        EndpointUpdate::new(party.log(), party.credential().credential()).ok()
+    }
+
+    /// The identity's own log as the party of `local` presents it: what a
+    /// LogPage that answers a LogRequest is taken from.
+    pub fn presented_log(&self, local: &Card) -> Option<KeyLog> {
+        let keys = lock(&self.keys);
+        if self.is_closed() {
+            return None;
+        }
+        let parties =
+            core::iter::once(&keys.party).chain(keys.change.as_ref().map(|change| &change.party));
+        let party = parties.into_iter().find(|party| party.card() == *local)?;
+        Some(party.log().clone())
+    }
+
+    // --- Changing the transport keys ------------------------------------
+
+    /// Where a local change of transport keys stands, as decided. What
+    /// reaches a peer follows a step only once it is durable: the
+    /// announcement of the successor ([`Self::announcement_for`]), and the
+    /// keys the identity answers and dials with after the switch.
+    pub fn change(&self) -> ChangeState {
+        match &lock(&self.keys).change {
+            None => ChangeState::None,
+            Some(change) if change.switched => ChangeState::Switched,
+            Some(_) => ChangeState::Announcing,
         }
     }
 
-    /// The rotation in progress, for [`Self::mark_announced`].
-    pub fn rotation_id(&self) -> Option<RotationId> {
-        lock(&self.keys).rotation_id()
+    /// The change in progress, for [`Self::mark_announced`].
+    pub fn change_id(&self) -> Option<ChangeId> {
+        lock(&self.keys).change_id()
     }
 
-    /// The successor card of a rotation in progress: what is announced in
-    /// an EndpointUpdate on sessions of the old key, once it is durable.
+    /// The successor credential of a change in progress: what is announced
+    /// in an EndpointUpdate on sessions of the old keys, once it is
+    /// durable.
     ///
-    /// `None` until the beginning of the rotation is durable: the card is
-    /// handed out nowhere before a crash can no longer lose it.
-    pub fn successor_card(&self) -> Option<ContactCard> {
+    /// `None` until the beginning of the change is durable: the credential
+    /// is handed out nowhere before a crash can no longer lose it.
+    pub fn successor(&self) -> Option<VerifiedCredential> {
         let durable = self.durability.durable();
         lock(&self.keys)
-            .rotation
+            .change
             .as_ref()
-            .filter(|rotation| rotation.announced_from(durable))
-            .map(|rotation| rotation.party.card().clone())
+            .filter(|change| change.announced_from(durable))
+            .map(|change| change.credential.clone())
     }
 
-    /// Begins a change of the transport key: a new key, generated
-    /// independently of the others, and the successor card for it at the
-    /// next epoch. Both are durable before this returns, so a crash never
-    /// loses a successor that was already announced. The identity goes on
-    /// answering with the old key.
-    pub async fn begin_rotation(&self) -> Result<ContactCard, StoreError> {
+    /// Begins a change of the transport keys: new keys, generated
+    /// independently of the others, and the successor credential for them
+    /// at the next epoch under the head. Both are durable before this
+    /// returns, so a crash never loses a successor that was already
+    /// announced. The identity goes on answering with the old keys.
+    ///
+    /// Refused with [`StoreError::NotNow`] while the identity signs
+    /// nothing: restoring from a backup (`docs/PROTOCOL.md` section 11.4,
+    /// "Restoring a backup"), or abandoned.
+    pub async fn begin_change(&self) -> Result<VerifiedCredential, StoreError> {
         self.check_open()?;
-        let transport = random::<32>()?;
-        let (card, id) = {
+        let new = TransportSecretKeys::generate().map_err(|_| randomness())?;
+        let transport = new.to_seed();
+        let (credential, id) = {
             let mut keys = lock(&self.keys);
-            if keys.rotation.is_some() {
-                return Err(StoreError::NotThatCard);
+            if keys.change.is_some() {
+                return Err(StoreError::NotThatCredential);
             }
-            let epoch = keys.epoch.next().ok_or(StoreError::Full)?;
-            let party = issue(&keys.seed, &transport, epoch, keys.endpoint)?;
-            if party.card().transport() == keys.party.card().transport() {
-                return Err(StoreError::Protocol(
-                    monolith_protocol::ProtocolError::InvalidKey,
-                ));
+            if keys.signs_nothing() {
+                return Err(StoreError::NotNow);
             }
-            let card = party.card().clone();
-            // A number no earlier rotation of this identity had: what
+            let authority = keys.authority.as_ref().ok_or(StoreError::NotNow)?;
+            let epoch = keys.credential.epoch().next().ok_or(StoreError::Full)?;
+            if new.public_keys().commitment() == *keys.credential.transport_commitment() {
+                return Err(invalid_key());
+            }
+            let credential = Credential::issue(
+                keys.log.head(),
+                authority,
+                epoch,
+                new.public_keys(),
+                keys.credential.endpoint(),
+            )?;
+            let party = party(
+                &transport,
+                &credential,
+                &keys.log,
+                Some(keys.credential.transport_commitment()),
+                keys.restoring,
+            )?;
+            // A number no earlier change of this identity had: what
             // contacts did for an earlier one does not count for it.
-            let id = keys.next_rotation();
-            keys.rotation = Some(Rotation {
+            let id = keys.next_change();
+            keys.change = Some(TransportChange {
                 id,
                 transport,
-                epoch,
+                credential: credential.clone(),
                 party,
                 begun: u64::MAX,
                 switched: false,
                 switched_at: u64::MAX,
             });
-            (card, id)
+            (credential, id)
         };
         let generation = self.durability.bump();
-        if let Some(rotation) = lock(&self.keys).rotation.as_mut() {
-            // Only the rotation this call made.
-            if rotation.id == id {
-                rotation.begun = generation;
+        if let Some(change) = lock(&self.keys).change.as_mut() {
+            // Only the change this call made.
+            if change.id == id {
+                change.begun = generation;
             }
         }
         self.commit(generation).await?;
-        Ok(card)
+        Ok(credential)
     }
 
-    /// The successor card to announce on the confirmed session `session`,
-    /// with the rotation it belongs to, if one is due there: a rotation is
-    /// in progress, the session was made with the old key, it still stands
-    /// for the contact, and the contact was not sent the successor of this
-    /// rotation yet (`docs/PROTOCOL.md` section 11.4, steps 3 and 5). The
-    /// caller sends the card in an EndpointUpdate and then calls
-    /// [`Self::mark_announced`] with the rotation.
+    /// The successor credential to announce on the confirmed session
+    /// `session`, with the change it belongs to, if one is due there: a
+    /// change is in progress, the session was made with the old keys, it
+    /// still stands for the contact, and the contact was not sent the
+    /// successor of this change yet (`docs/PROTOCOL.md` section 11.4, steps
+    /// 3 and 5). The caller sends the update ([`crate::link::Link::announce`])
+    /// and then calls [`Self::mark_announced`] with what it returns.
     pub fn announcement_for(&self, session: SessionRef<'_>) -> Option<Announcement> {
         if !self.contacts.admitted(session.withdrawal) {
             return None;
@@ -1494,22 +1793,26 @@ impl LocalIdentity {
         if self.is_closed() {
             return None;
         }
-        let rotation = keys.rotation.as_ref()?;
-        if keys.party.card() != session.local || !rotation.announced_from(durable) {
+        let change = keys.change.as_ref()?;
+        if keys.party.card() != *session.local || !change.announced_from(durable) {
             return None;
         }
         let view = self
             .contacts
-            .view(session.peer.identity(), Some(rotation.id))?;
+            .view(session.peer.identity(), Some(change.id))?;
         let contact = self.contacts.contact_instance(session.peer.identity())?;
-        (view.kind == RecordKind::Accepted
-            && !view.successor_announced
-            && self
+        if view.kind != RecordKind::Accepted
+            || view.successor_announced
+            || !self
                 .contacts
-                .session_stands(session.peer, session.withdrawal))
-        .then(|| Announcement {
-            card: rotation.party.card().clone(),
-            rotation: rotation.id,
+                .session_stands(session.peer, session.withdrawal)
+        {
+            return None;
+        }
+        let update = EndpointUpdate::new(&keys.log, change.credential.credential()).ok()?;
+        Some(Announcement {
+            update,
+            change: change.id,
             peer: session.peer.clone(),
             withdrawal: session.withdrawal.clone(),
             contact,
@@ -1518,23 +1821,23 @@ impl LocalIdentity {
 
     /// The successor of an announcement was sent on its session: `sent`,
     /// which only [`crate::link::Link::announce`] makes once it wrote the
-    /// update, says so. Recorded
-    /// only while what it was made for still holds: its rotation is the one
-    /// in progress, the record of the peer is the very contact it was made
-    /// for, and its session still stands for that contact. A completion
-    /// that comes after any of them changed (the rotation ended, the
-    /// contact was deleted, blocked or made again, the session withdrawn)
-    /// counts for nothing and returns false; the successor is announced
-    /// again on a later session. Durable when this returns true.
+    /// update, says so. Recorded only while what it was made for still
+    /// holds: its change is the one in progress, the record of the peer is
+    /// the very contact it was made for, and its session still stands for
+    /// that contact. A completion that comes after any of them changed (the
+    /// change ended, the contact was deleted, blocked or made again, the
+    /// session withdrawn) counts for nothing and returns false; the
+    /// successor is announced again on a later session. Durable when this
+    /// returns true.
     pub async fn mark_announced(&self, sent: &Sent) -> Result<bool, StoreError> {
         let announcement = &sent.announcement;
         self.check_open()?;
         let generation = {
             let keys = lock(&self.keys);
             if keys
-                .rotation
+                .change
                 .as_ref()
-                .is_none_or(|held| held.id != announcement.rotation)
+                .is_none_or(|held| held.id != announcement.change)
             {
                 return Ok(false);
             }
@@ -1542,7 +1845,7 @@ impl LocalIdentity {
                 &announcement.peer,
                 &announcement.withdrawal,
                 announcement.contact,
-                announcement.rotation,
+                announcement.change,
             )?;
             let Some(generation) = marked else {
                 return Ok(false);
@@ -1553,42 +1856,34 @@ impl LocalIdentity {
         Ok(true)
     }
 
-    /// Switches the rotation `rotation`, which must be the one in progress,
-    /// to answering with the new key (step 4). The policy of
+    /// Switches the change `change`, which must be the one in progress, to
+    /// answering with the new keys (step 4). The policy of
     /// `docs/DESIGN_QUESTIONS.md` section 11: once every accepted contact
-    /// was sent the successor of this rotation, or when the user says so
+    /// was sent the successor of this change, or when the user says so
     /// (`force`). The condition is read with the keys held, against the
-    /// rotation it switches. Returns false if the switch is not due yet.
-    pub async fn switch_rotation(
-        &self,
-        rotation: RotationId,
-        force: bool,
-    ) -> Result<bool, StoreError> {
+    /// change it switches. Returns false if the switch is not due yet.
+    pub async fn switch_change(&self, change: ChangeId, force: bool) -> Result<bool, StoreError> {
         self.check_open()?;
-        let named = rotation;
+        let named = change;
         let generation = {
             let mut keys = lock(&self.keys);
-            let Some(rotation) = keys.rotation.as_mut() else {
+            let Some(change) = keys.change.as_mut() else {
                 return Err(StoreError::NotFound);
             };
-            // A decision for another rotation changes nothing here.
-            if rotation.id != named {
+            // A decision for another change changes nothing here.
+            if change.id != named {
                 return Ok(false);
             }
-            if !force
-                && !self
-                    .contacts
-                    .every_accepted(rotation.id, Progress::Announced)
-            {
+            if !force && !self.contacts.every_accepted(change.id, Progress::Announced) {
                 return Ok(false);
             }
-            if !rotation.switched {
-                rotation.switched = true;
-                rotation.switched_at = u64::MAX;
+            if !change.switched {
+                change.switched = true;
+                change.switched_at = u64::MAX;
             }
             let generation = self.durability.bump();
-            if rotation.switched_at == u64::MAX {
-                rotation.switched_at = generation;
+            if change.switched_at == u64::MAX {
+                change.switched_at = generation;
             }
             generation
         };
@@ -1596,76 +1891,198 @@ impl LocalIdentity {
         Ok(true)
     }
 
-    /// Ends the rotation `rotation`, which must be the one in progress
-    /// (step 5): the old key is dropped and the new one
-    /// is the only one. Due once every accepted contact confirmed a session
-    /// with the new key of this rotation, or when the user says so
-    /// (`force`), and in any case only after a switch that is durable: the
-    /// new key is then in use and stored, so ending the rotation hands out
-    /// nothing the vault could lose. The condition is read with the keys
+    /// Ends the change `change`, which must be the one in progress (step
+    /// 5): the old keys are retired and the new ones are the only ones.
+    /// Due once every accepted contact confirmed a session with the new
+    /// keys of this change, or when the user says so (`force`), and in any
+    /// case only after a switch that is durable: the new keys are then in
+    /// use and stored, so ending the change hands out nothing the vault
+    /// could lose. The holder of a card of the old keys can still fetch the
+    /// credential (section 18.2). The condition is read with the keys
     /// held. Returns false if it is not due yet.
-    pub async fn finish_rotation(
-        &self,
-        rotation: RotationId,
-        force: bool,
-    ) -> Result<bool, StoreError> {
+    pub async fn finish_change(&self, change: ChangeId, force: bool) -> Result<bool, StoreError> {
         self.check_open()?;
-        let named = rotation;
+        let named = change;
         let durable = self.durability.durable();
         let generation = {
             let mut keys = lock(&self.keys);
-            let Some(rotation) = keys.rotation.as_ref() else {
+            let Some(change) = keys.change.as_ref() else {
                 return Err(StoreError::NotFound);
             };
-            // A decision for another rotation changes nothing here.
-            if rotation.id != named {
+            // A decision for another change changes nothing here.
+            if change.id != named {
                 return Ok(false);
             }
-            let due = force
-                || self
-                    .contacts
-                    .every_accepted(rotation.id, Progress::Promoted);
-            if !due || !rotation.switched_by(durable) {
+            let due = force || self.contacts.every_accepted(change.id, Progress::Promoted);
+            if !due || !change.switched_by(durable) {
                 return Ok(false);
             }
-            let Some(rotation) = keys.rotation.take() else {
+            let Some(change) = keys.change.take() else {
                 return Err(StoreError::NotFound);
             };
-            keys.transport = rotation.transport;
-            keys.epoch = rotation.epoch;
-            keys.party = rotation.party;
+            keys.retired = Some(*keys.credential.transport_commitment());
+            keys.transport = change.transport;
+            keys.credential = change.credential;
+            keys.party = change.party;
             self.durability.bump()
         };
         self.commit(generation).await?;
         Ok(true)
     }
 
+    // --- The recovery kit -----------------------------------------------
+
+    /// Where the recovery kit of the head stands.
+    pub fn kit(&self) -> KitStanding {
+        let keys = lock(&self.keys);
+        match keys.kit.state {
+            KitState::Waiting if keys.kit.secret.is_some() => KitStanding::Waiting,
+            KitState::Waiting => KitStanding::WaitingElsewhere,
+            KitState::Confirmed => KitStanding::Confirmed,
+            KitState::Declined => KitStanding::Declined,
+        }
+    }
+
+    /// The sheet of the kit that waits for the user, to show it: its QR
+    /// form and its typed form. `None` once the device no longer holds it.
+    pub fn kit_sheet(&self) -> Option<KitSheet> {
+        let keys = lock(&self.keys);
+        if self.is_closed() || keys.kit.state != KitState::Waiting {
+            return None;
+        }
+        let secret = keys.kit.secret.as_ref()?;
+        let kit = RecoveryKit::from_secret(secret).ok()?;
+        KitSheet::for_head(keys.log.head(), kit).ok()
+    }
+
+    /// The secret of the kit that waits, for the kit file.
+    fn pending_kit(&self) -> Option<PendingKit> {
+        let keys = lock(&self.keys);
+        if keys.kit.state != KitState::Waiting {
+            return None;
+        }
+        keys.kit.secret.as_ref().map(|secret| PendingKit {
+            identity: self.id,
+            secret: secret.clone(),
+        })
+    }
+
+    /// The user read the kit back, as a sheet or typed: it is the kit the
+    /// head committed to, and the device erases its copy
+    /// (`docs/IDENTITY_LIFECYCLE.md` section 5.2). A kit of another state
+    /// or another identity is refused with [`StoreError::WrongKit`].
+    /// Durable when this returns, and the kit file no longer holds it.
+    pub async fn confirm_kit(&self, kit: &RecoveryKit) -> Result<(), StoreError> {
+        self.end_kit(Some(kit)).await
+    }
+
+    /// The user declined the kit: the device erases it all the same, and
+    /// the identity can never rotate, be recovered or be abandoned
+    /// (`docs/IDENTITY_LIFECYCLE.md` section 5.2). Durable when this
+    /// returns, and the kit file no longer holds it.
+    pub async fn decline_kit(&self) -> Result<(), StoreError> {
+        self.end_kit(None).await
+    }
+
+    async fn end_kit(&self, confirmed: Option<&RecoveryKit>) -> Result<(), StoreError> {
+        self.check_open()?;
+        let shared = self.shared.upgrade().ok_or(StoreError::Failed)?;
+        let writing = shared.kit_writes.lock().await;
+        let generation = {
+            let mut keys = lock(&self.keys);
+            if keys.kit.state != KitState::Waiting {
+                return Err(StoreError::NotNow);
+            }
+            if let Some(kit) = confirmed {
+                if !kit.matches_head(keys.log.head()) {
+                    return Err(StoreError::WrongKit);
+                }
+            }
+            keys.kit = Kit {
+                state: if confirmed.is_some() {
+                    KitState::Confirmed
+                } else {
+                    KitState::Declined
+                },
+                secret: None,
+            };
+            self.durability.bump()
+        };
+        self.commit(generation).await?;
+        // The vault no longer depends on it: the kit file is written
+        // without it.
+        shared
+            .write_kits(&writing, None)
+            .await
+            .map_err(|error| StoreError::Commit(CommitError::Storage(error)))
+    }
+
+    /// The user says that this identity was restored from a backup
+    /// (`docs/IDENTITY_LIFECYCLE.md` section 6.2, step 1): from now on it
+    /// signs no credential under the key state it holds, and the sessions
+    /// it opens take the pages of its own log that its contacts give
+    /// (`docs/PROTOCOL.md` section 4.8). A change of transport keys in
+    /// progress is dropped: its credential was signed under that state.
+    /// Durable when this returns.
+    pub async fn mark_restoring(&self) -> Result<(), StoreError> {
+        self.check_open()?;
+        let generation = {
+            let mut keys = lock(&self.keys);
+            if keys.restoring {
+                return Ok(());
+            }
+            let party = party(
+                &keys.transport,
+                &keys.credential,
+                &keys.log,
+                keys.retired.as_ref(),
+                true,
+            )?;
+            keys.restoring = true;
+            keys.change = None;
+            keys.party = party;
+            self.durability.bump()
+        };
+        self.commit(generation).await
+    }
+
     // --- Storage ----------------------------------------------------------
 
     /// The state of the identity to write, in one cut: the keys, the
-    /// rotation in progress, the settings, the active set and every record
-    /// with the progress of that rotation are read with all of their locks
+    /// change in progress, the settings, the active set and every record
+    /// with the progress of that change are read with all of their locks
     /// held, so no operation is seen half done and no progress of another
-    /// rotation is joined to this one.
-    fn snapshot(&self) -> StoredIdentity {
+    /// change is joined to this one.
+    fn snapshot(&self) -> Result<StoredIdentity, StorageError> {
         self.hook("snapshot");
         let keys = lock(&self.keys);
         let settings = lock(&self.settings);
         let invitations = lock(&self.invitations);
-        let rotation = keys.rotation_id();
+        let change = keys.change_id();
         self.hook("snapshot reads");
-        let (contacts, blocked, declined) = self.contacts.snapshot(rotation);
-        StoredIdentity {
-            id: Some(self.id),
-            identity_seed: keys.seed.clone(),
-            transport_secret: keys.transport.clone(),
+        let (contacts, blocked, declined) = self.contacts.snapshot(change);
+        let authority = match &keys.authority {
+            Some(authority) => Some(
+                CompositeSecretKey::from_seed(&authority.to_seed())
+                    .map_err(|_| StorageError::Internal)?,
+            ),
+            None => None,
+        };
+        Ok(StoredIdentity {
+            id: self.id,
+            log: keys.log.clone(),
+            conflict: keys.conflict.clone(),
+            restoring: keys.restoring,
+            kit: keys.kit.state,
+            authority,
+            transport: keys.transport.clone(),
+            credential: keys.credential.clone(),
             onion_secret: keys.onion.clone(),
-            epoch: keys.epoch,
-            endpoint: keys.endpoint,
-            rotation: keys.rotation.as_ref().map(|rotation| StoredRotation {
-                transport_secret: rotation.transport.clone(),
-                epoch: rotation.epoch,
-                switched: rotation.switched,
+            retired: keys.retired,
+            change: keys.change.as_ref().map(|change| StoredChange {
+                transport: change.transport.clone(),
+                credential: change.credential.clone(),
+                switched: change.switched,
             }),
             request_mode: settings.request_mode,
             label: settings.label.clone(),
@@ -1673,21 +2090,23 @@ impl LocalIdentity {
             contacts,
             blocked,
             declined,
-        }
+        })
     }
 
-    /// The public keys of the identity: identity key, transport keys and
-    /// Onion Service key, for the check that no two local identities share
-    /// one (S39).
+    /// The public keys of the identity: the identity, the transport keys
+    /// of each component and the Onion Service key, for the check that no
+    /// two local identities share one (S39).
     fn public_keys(&self) -> Vec<[u8; 32]> {
         let keys = lock(&self.keys);
         let mut public = vec![
             *self.identity.as_bytes(),
-            *keys.party.card().transport().as_bytes(),
-            *keys.endpoint.as_bytes(),
+            *keys.credential.transport().x25519().as_bytes(),
+            *keys.credential.transport_commitment(),
+            *keys.credential.endpoint().as_bytes(),
         ];
-        if let Some(rotation) = &keys.rotation {
-            public.push(*rotation.party.card().transport().as_bytes());
+        if let Some(change) = &keys.change {
+            public.push(*change.credential.transport().x25519().as_bytes());
+            public.push(*change.credential.transport_commitment());
         }
         public
     }
@@ -1764,16 +2183,33 @@ fn now_seconds() -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
+/// The kit file of a vault: where the secrets of the kits that wait for the
+/// user are kept, beside the vault and never in it (S80).
+struct KitFile {
+    dir: SharedDir,
+    key: KitFileKey,
+    disk: DiskLock,
+}
+
 /// What all identities of an installation share: the durable state and
 /// the identities themselves.
 pub(crate) struct Shared {
     durability: Arc<Durability>,
     store: Store,
+    /// The room the records of every identity take in the vault.
+    quota: Arc<Quota>,
     /// The messages of every identity, in their own store.
     messages: Arc<Messages>,
     /// The transfers of every identity, in their own store, and their
     /// staged files.
     transfers: Arc<Transfers>,
+    /// The kit file, for an installation with a vault.
+    kits: Option<Arc<KitFile>>,
+    /// One write of the kit file at a time, and what follows it in the
+    /// state before the next one starts: a kit is in the file before the
+    /// vault holds the event that commits to it, and every write holds
+    /// every kit that waits.
+    kit_writes: AsyncMutex<()>,
     identities: Mutex<Vec<Arc<LocalIdentity>>>,
     /// One identity is created or deleted at a time.
     changes: AsyncMutex<()>,
@@ -1819,7 +2255,7 @@ impl Shared {
                 // The generation first: the state read after it holds every
                 // change up to it.
                 let covered = shared.durability.applied();
-                let contents = shared.contents();
+                let contents = shared.contents()?;
                 Ok((covered, contents.encode()?))
             }),
             // Nothing can be made durable any more: every session is
@@ -1842,35 +2278,95 @@ impl Shared {
         }
     }
 
-    fn contents(&self) -> Contents {
-        Contents {
-            version: PayloadVersion::V2,
-            identities: lock(&self.identities)
-                .iter()
-                .map(|identity| identity.snapshot())
-                .collect(),
-        }
+    fn contents(&self) -> Result<Contents, StorageError> {
+        let identities = lock(&self.identities)
+            .iter()
+            .map(|identity| identity.snapshot())
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Contents { identities })
+    }
+
+    /// Writes the kit file with the kit of every identity that waits, and
+    /// `extra`, a kit of an identity not listed yet. The caller holds
+    /// `kit_writes` (`_writing`) from before this until the state the file
+    /// was written for is in place. Without a vault nothing is written.
+    async fn write_kits(
+        &self,
+        _writing: &tokio::sync::MutexGuard<'_, ()>,
+        extra: Option<PendingKit>,
+    ) -> Result<(), StorageError> {
+        let Some(file) = self.kits.clone() else {
+            return Ok(());
+        };
+        let mut kits: Vec<PendingKit> = lock(&self.identities)
+            .iter()
+            .filter_map(|identity| identity.pending_kit())
+            .collect();
+        kits.extend(extra);
+        tokio::task::spawn_blocking(move || {
+            let _disk = lock(&file.disk);
+            kits::write(&file.dir, &file.key, &kits)
+        })
+        .await
+        .map_err(|_| StorageError::Internal)?
     }
 }
 
-/// The key material of a local identity, for
-/// [`Installation::restore_identity`]. Erased when dropped.
-pub struct IdentityKeys {
-    /// The seed of the identity key.
-    pub seed: Zeroizing<[u8; 32]>,
-    /// The bytes of the transport secret key.
-    pub transport: Zeroizing<[u8; 32]>,
-    /// The secret of the Onion Service, in Tor's format.
-    pub onion: Option<Zeroizing<[u8; ONION_SECRET_LEN]>>,
-    /// The epoch of the local card.
-    pub epoch: EndpointEpoch,
-    /// The Onion Service.
-    pub endpoint: OnionServiceKey,
+/// A copy of `stored`, for [`Installation::check`].
+fn copied(stored: &StoredIdentity) -> Result<StoredIdentity, InstallationError> {
+    let authority = match &stored.authority {
+        Some(authority) => Some(
+            CompositeSecretKey::from_seed(&authority.to_seed())
+                .map_err(|_| InstallationError::Invalid)?,
+        ),
+        None => None,
+    };
+    Ok(StoredIdentity {
+        id: stored.id,
+        log: stored.log.clone(),
+        conflict: stored.conflict.clone(),
+        restoring: stored.restoring,
+        kit: stored.kit,
+        authority,
+        transport: stored.transport.clone(),
+        credential: stored.credential.clone(),
+        onion_secret: stored.onion_secret.clone(),
+        retired: stored.retired,
+        change: stored.change.as_ref().map(|change| StoredChange {
+            transport: change.transport.clone(),
+            credential: change.credential.clone(),
+            switched: change.switched,
+        }),
+        request_mode: stored.request_mode,
+        label: stored.label.clone(),
+        invitations: stored.invitations.clone(),
+        contacts: stored.contacts.clone(),
+        blocked: stored.blocked.clone(),
+        declined: stored.declined.clone(),
+    })
 }
 
-impl fmt::Debug for IdentityKeys {
+/// What a backup holds of a local identity, for
+/// [`Installation::restore_identity`]: its log, the authority keys and
+/// the transport keys of its time, the credential that states them, and
+/// its Onion Service. Never a recovery kit (S80). Erased when dropped.
+pub struct IdentityMaterial {
+    /// The identity's own log.
+    pub log: KeyLog,
+    /// The authority keys of the head of `log`, if the backup holds them.
+    pub authority: Option<CompositeSecretKey>,
+    /// The seed of the transport secret keys.
+    pub transport: Zeroizing<[u8; TRANSPORT_SECRET_KEYS_LEN]>,
+    /// The credential that states the transport keys, under an event of
+    /// `log`.
+    pub credential: VerifiedCredential,
+    /// The secret of the Onion Service, in Tor's format.
+    pub onion: Option<Zeroizing<[u8; ONION_SECRET_LEN]>>,
+}
+
+impl fmt::Debug for IdentityMaterial {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("IdentityKeys([redacted])")
+        f.write_str("IdentityMaterial([redacted])")
     }
 }
 
@@ -1904,20 +2400,24 @@ impl fmt::Debug for Installation {
 
 /// Why an installation could not be opened or changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum InstallationError {
     /// The vault failed.
     Storage(StorageError),
+    /// The data directory holds the profile of a build of the classical
+    /// protocol: an earlier, unreleased build. It was recognized by the
+    /// first ten bytes of its vault and nothing else of it was read,
+    /// changed or removed (`docs/DESIGN_QUESTIONS.md`, PQ-17). This build
+    /// cannot use it.
+    ClassicalProfile,
     /// A change could not be made durable, or the installation failed.
     Store(StoreError),
     /// The vault holds an identity that shares a key with another one, or
     /// one whose keys do not make a valid party (S39).
     Invalid,
-    /// `MAX_LOCAL_IDENTITIES` identities exist.
+    /// `MAX_LOCAL_IDENTITIES` identities exist, or the vault has no room
+    /// for another (`docs/RESOURCE_LIMITS.md` section 14.4).
     Full,
-    /// The message store beside a vault of payload version 1 holds
-    /// messages: it belongs to another vault, such as one this vault was
-    /// restored over. Nothing is repaired.
-    MessageStore,
     /// The message store in place does not authenticate though the vault
     /// did, with the key the vault holds for it: it was changed or
     /// damaged, and the passphrase is not the cause. Nothing is repaired.
@@ -1932,10 +2432,12 @@ impl fmt::Display for InstallationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Storage(error) => write!(f, "{error}"),
+            Self::ClassicalProfile => f.write_str(
+                "this profile was made by an earlier, unreleased build and cannot be used",
+            ),
             Self::Store(error) => write!(f, "{error}"),
             Self::Invalid => f.write_str("invalid identity in the vault"),
             Self::Full => f.write_str("too many local identities"),
-            Self::MessageStore => f.write_str("the message store is not of this vault"),
             Self::MessageStoreChanged => f.write_str("the message store was changed or damaged"),
             Self::TransferStoreChanged => f.write_str("the transfer store was changed or damaged"),
         }
@@ -1946,7 +2448,10 @@ impl core::error::Error for InstallationError {}
 
 impl From<StorageError> for InstallationError {
     fn from(error: StorageError) -> Self {
-        Self::Storage(error)
+        match error {
+            StorageError::ClassicalProfile => Self::ClassicalProfile,
+            error => Self::Storage(error),
+        }
     }
 }
 
@@ -1959,24 +2464,39 @@ impl From<StoreError> for InstallationError {
 /// The vault of an installation, in whatever directory.
 pub type BoxedDir = Box<dyn VaultDir + Send + Sync>;
 
-/// The directory of an installation, shared by the vault, the message
-/// store, the transfer store and the staged files of transfers, which
-/// write files of their own names in it under its one lock.
+/// The directory of an installation, shared by the vault, the kit file,
+/// the message store, the transfer store and the staged files of
+/// transfers, which write files of their own names in it under its one
+/// lock.
 type SharedDir = crate::blobs::SharedDir;
 
+/// The stores of an installation.
+struct Stores {
+    store: Store,
+    messages: Arc<Messages>,
+    transfers: Arc<Transfers>,
+    kits: Option<Arc<KitFile>>,
+    used: usize,
+}
+
 impl Installation {
-    fn with_store(
-        store: Store,
-        messages: Arc<Messages>,
-        transfers: Arc<Transfers>,
-        mode: Mode,
-    ) -> Self {
+    fn with_stores(stores: Stores, mode: Mode) -> Self {
+        let Stores {
+            store,
+            messages,
+            transfers,
+            kits,
+            used,
+        } = stores;
         Self {
             shared: Arc::new(Shared {
                 durability: Durability::new(),
                 store,
+                quota: Arc::new(Quota::new(used)),
                 messages,
                 transfers,
+                kits,
+                kit_writes: AsyncMutex::new(()),
                 identities: Mutex::new(Vec::new()),
                 changes: AsyncMutex::new(()),
                 failures: watch::Sender::new(0),
@@ -1988,23 +2508,25 @@ impl Installation {
 
     /// An installation that writes nothing. Its transfers are staged in
     /// memory, under a key drawn now and kept nowhere; if the random source
-    /// fails, no file can be staged.
+    /// fails, no file can be staged. The kits that wait for the user stay
+    /// in memory.
     pub fn ephemeral() -> Self {
-        Self::with_store(
-            Store::Ephemeral,
-            Messages::new(Store::Ephemeral, MessageState::new()),
-            Self::transfers_in_memory(StagingKey::random().ok()),
-            Mode::Ephemeral,
-        )
+        Self::with_stores(Self::in_memory(StagingKey::random().ok()), Mode::Ephemeral)
     }
 
-    fn transfers_in_memory(key: Option<StagingKey>) -> Arc<Transfers> {
-        Transfers::new(
-            Store::Ephemeral,
-            TransferState::new(Limits::ephemeral()),
-            Blobs::in_memory(key),
-            Vec::new(),
-        )
+    fn in_memory(key: Option<StagingKey>) -> Stores {
+        Stores {
+            store: Store::Ephemeral,
+            messages: Messages::new(Store::Ephemeral, MessageState::new()),
+            transfers: Transfers::new(
+                Store::Ephemeral,
+                TransferState::new(Limits::ephemeral()),
+                Blobs::in_memory(key),
+                Vec::new(),
+            ),
+            kits: None,
+            used: Contents::default().accounted_len(),
+        }
     }
 
     /// Returns true if the vault was opened without its message store,
@@ -2016,15 +2538,17 @@ impl Installation {
     }
 
     /// Creates a new, empty vault in `dir`, and the empty message store
-    /// beside it.
+    /// beside it. Beside the vault of a build of the classical protocol it
+    /// fails with [`InstallationError::ClassicalProfile`], and nothing is
+    /// written.
     pub fn create(
         dir: BoxedDir,
         passphrase: &Passphrase,
         params: KdfParams,
     ) -> Result<Self, InstallationError> {
         let dir: SharedDir = Arc::from(dir);
-        let plaintext = Contents::default().encode()?;
-        let vault = Vault::create(dir.clone(), passphrase, params, &plaintext)?;
+        let contents = Contents::default();
+        let vault = Vault::create(dir.clone(), passphrase, params, &contents.encode()?)?;
         let state = MessageState::new();
         let file = MessageFile::create(
             dir.clone(),
@@ -2033,60 +2557,77 @@ impl Installation {
         )?;
         let (transfers, _, _) = TransferFile::open(dir.clone(), vault.transfer_store_key()?)?;
         let disk: DiskLock = Arc::new(Mutex::new(()));
+        let kits = Arc::new(KitFile {
+            dir: dir.clone(),
+            key: vault.kit_file_key()?,
+            disk: disk.clone(),
+        });
         let blobs = Blobs::on_disk(dir, vault.staging_key()?, disk.clone());
-        Ok(Self::with_store(
-            Store::vault(Box::new(Serialized {
-                writer: vault,
-                disk: disk.clone(),
-            })),
-            Messages::new(
-                Store::vault(Box::new(Serialized {
-                    writer: file,
+        Ok(Self::with_stores(
+            Stores {
+                store: Store::vault(Box::new(Serialized {
+                    writer: vault,
                     disk: disk.clone(),
                 })),
-                state,
-            ),
-            Transfers::new(
-                Store::vault(Box::new(Serialized {
-                    writer: transfers,
-                    disk,
-                })),
-                TransferState::new(Limits::persistent()),
-                blobs,
-                Vec::new(),
-            ),
+                messages: Messages::new(
+                    Store::vault(Box::new(Serialized {
+                        writer: file,
+                        disk: disk.clone(),
+                    })),
+                    state,
+                ),
+                transfers: Transfers::new(
+                    Store::vault(Box::new(Serialized {
+                        writer: transfers,
+                        disk,
+                    })),
+                    TransferState::new(Limits::persistent()),
+                    blobs,
+                    Vec::new(),
+                ),
+                kits: Some(kits),
+                used: contents.accounted_len(),
+            },
             Mode::Persistent,
         ))
     }
 
     /// Opens the vault in `dir` and rebuilds every identity in it.
     ///
-    /// The message store beside it is opened with it and matched against
-    /// it (`docs/adr/0008-message-store.md`): what is left of a deleted
+    /// The vault of a build of the classical protocol is recognized by its
+    /// first ten bytes and refused with
+    /// [`InstallationError::ClassicalProfile`] before anything else in the
+    /// directory is read, and nothing is changed (PQ-17).
+    ///
+    /// Every log is verified from its inception and every credential under
+    /// the event it names, as the vault is read; what [`Self::create_identity`]
+    /// would refuse (two identities that share a key, keys that make no
+    /// party) is refused before anything is written. The kit file is read,
+    /// and a kit that matches the head of no identity whose kit waits is
+    /// dropped: it was written for an event that never became durable.
+    ///
+    /// The message store beside it is opened with it and matched against it
+    /// (`docs/adr/0008-message-store.md`): what is left of a deleted
     /// identity is dropped, a conversation of a record of another identity
     /// is refused. Where no store is in place, an empty one is made, also
-    /// over what an interrupted creation left: a vault of payload version
-    /// 1, of Phase 4, never had one, and a copy of the vault alone is a
-    /// backup of its identities; when the vault holds identities, that is
-    /// reported ([`Self::message_store_missing`]). A vault of version 1
-    /// beside a store that holds messages is refused
-    /// ([`InstallationError::MessageStore`]). The store is read and checked
-    /// before a vault of version 1 is written as version 2, with the
-    /// identifiers its records got. A store in place that does not open
-    /// fails the installation: nothing is repaired by guessing.
+    /// over what an interrupted creation left; a copy of the vault alone is
+    /// a backup of its identities, and when the vault holds identities that
+    /// is reported ([`Self::message_store_missing`]). A store in place that
+    /// does not open fails the installation: nothing is repaired by
+    /// guessing.
     pub fn open(
         dir: BoxedDir,
         passphrase: &Passphrase,
     ) -> Result<(Self, Recovery), InstallationError> {
         let dir: SharedDir = Arc::from(dir);
-        let (mut vault, plaintext, recovery) = Vault::open(dir.clone(), passphrase)?;
+        let (vault, plaintext, recovery) = Vault::open(dir.clone(), passphrase)?;
         // Everything the vault holds is checked before anything is
         // written: a vault that does not open is left as it was.
-        Self::check(Contents::decode(&plaintext)?)?;
-        let mut contents = Contents::decode(&plaintext)?;
+        let contents = Contents::decode(&plaintext)?;
+        drop(plaintext);
+        Self::check(&contents)?;
+        let used = contents.accounted_len();
         let key = vault.message_store_key()?;
-        let nothing_to_lose =
-            contents.version == PayloadVersion::V1 || contents.identities.is_empty();
         let (mut file, stored, missing) = if MessageFile::in_place(&dir)? {
             // The vault authenticated, so the passphrase is right.
             let (file, plaintext, _) =
@@ -2113,42 +2654,19 @@ impl Installation {
                         vault.message_store_key()?,
                         &empty.encode()?,
                     )?;
-                    (file, empty, !nothing_to_lose)
+                    (file, empty, !contents.identities.is_empty())
                 }
                 Err(error) => return Err(error.into()),
             }
         };
-        // A store with messages beside a vault of version 1 belongs to
-        // another vault, such as one this vault was restored over.
-        if contents.version == PayloadVersion::V1 && !stored.identities.is_empty() {
-            return Err(InstallationError::MessageStore);
-        }
-        if contents.version == PayloadVersion::V1 {
-            // The records get their identifiers now, and the vault holds
-            // them before anything can refer to them.
-            for identity in &mut contents.identities {
-                identity.id = Some(IdentityId::generate()?);
-                for contact in &mut identity.contacts {
-                    contact.id = Some(ContactId::generate()?);
-                }
-            }
-            contents.version = PayloadVersion::V2;
-            vault.write(&contents.encode()?)?;
-        }
-        let mut records: HashMap<IdentityId, Vec<(ContactId, IdentityPublicKey)>> = HashMap::new();
+        let mut records: HashMap<IdentityId, Vec<(ContactId, Identity)>> = HashMap::new();
         for identity in &contents.identities {
-            let id = identity.id.ok_or(InstallationError::Invalid)?;
             let contacts = identity
                 .contacts
                 .iter()
-                .map(|contact| {
-                    contact
-                        .id
-                        .map(|record| (record, *contact.credentials.identity()))
-                        .ok_or(InstallationError::Invalid)
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            records.insert(id, contacts);
+                .map(|contact| (contact.id, *contact.held.identity()))
+                .collect();
+            records.insert(identity.id, contacts);
         }
         let mut state = MessageState::load(stored);
         if state.reconcile(&records)? {
@@ -2181,36 +2699,46 @@ impl Installation {
             transfer_file.write(&transfer_state.records())?;
         }
         let disk: DiskLock = Arc::new(Mutex::new(()));
+        let kit_file = KitFile {
+            dir: dir.clone(),
+            key: vault.kit_file_key()?,
+            disk: disk.clone(),
+        };
+        let pending = kits::read(&kit_file.dir, &kit_file.key)?;
         let blobs = Blobs::on_disk(dir.clone(), vault.staging_key()?, disk.clone());
         blobs.clean(&transfer_state.blobs())?;
-        let mut installation = Self::with_store(
-            Store::vault(Box::new(Serialized {
-                writer: vault,
-                disk: disk.clone(),
-            })),
-            Messages::new(
-                Store::vault(Box::new(Serialized {
-                    writer: file,
+        let mut installation = Self::with_stores(
+            Stores {
+                store: Store::vault(Box::new(Serialized {
+                    writer: vault,
                     disk: disk.clone(),
                 })),
-                state,
-            ),
-            Transfers::new(
-                Store::vault(Box::new(Serialized {
-                    writer: transfer_file,
-                    disk,
-                })),
-                transfer_state,
-                blobs,
-                interrupted,
-            ),
+                messages: Messages::new(
+                    Store::vault(Box::new(Serialized {
+                        writer: file,
+                        disk: disk.clone(),
+                    })),
+                    state,
+                ),
+                transfers: Transfers::new(
+                    Store::vault(Box::new(Serialized {
+                        writer: transfer_file,
+                        disk,
+                    })),
+                    transfer_state,
+                    blobs,
+                    interrupted,
+                ),
+                kits: Some(Arc::new(kit_file)),
+                used,
+            },
             Mode::Persistent,
         );
         installation.message_store_missing = missing;
         {
             let mut identities = lock(&installation.shared.identities);
             for stored in contents.identities {
-                let identity = installation.restore(stored)?;
+                let identity = installation.restore(stored, &pending)?;
                 if identities
                     .iter()
                     .any(|held| held.shares_a_key_with(&identity))
@@ -2220,23 +2748,35 @@ impl Installation {
                 identities.push(Arc::new(identity));
             }
         }
+        // The kits no identity waits for go: written for an event that
+        // never became durable, or for a kit confirmed or declined since.
+        let kept = lock(&installation.shared.identities)
+            .iter()
+            .filter(|identity| identity.pending_kit().is_some())
+            .count();
+        if kept != pending.len() {
+            if let Some(file) = &installation.shared.kits {
+                let kits: Vec<PendingKit> = lock(&installation.shared.identities)
+                    .iter()
+                    .filter_map(|identity| identity.pending_kit())
+                    .collect();
+                let _disk = lock(&file.disk);
+                kits::write(&file.dir, &file.key, &kits)?;
+            }
+        }
         Ok((installation, recovery))
     }
 
     /// Rebuilds the identities of `contents` in an installation of their
     /// own that writes nothing, and drops them: what [`Self::open`] would
     /// refuse is refused here, before the vault or the message store is
-    /// written.
-    fn check(contents: Contents) -> Result<(), InstallationError> {
-        let staging = Self::with_store(
-            Store::Ephemeral,
-            Messages::new(Store::Ephemeral, MessageState::new()),
-            Self::transfers_in_memory(None),
-            Mode::Ephemeral,
-        );
+    /// written. The logs were verified as the vault was read, once: the
+    /// copies are not verified again.
+    fn check(contents: &Contents) -> Result<(), InstallationError> {
+        let staging = Self::with_stores(Self::in_memory(None), Mode::Ephemeral);
         let mut identities: Vec<LocalIdentity> = Vec::new();
-        for stored in contents.identities {
-            let identity = staging.restore(stored)?;
+        for stored in &contents.identities {
+            let identity = staging.restore(copied(stored)?, &[])?;
             if identities
                 .iter()
                 .any(|held| held.shares_a_key_with(&identity))
@@ -2248,83 +2788,124 @@ impl Installation {
         Ok(())
     }
 
-    fn restore(&self, stored: StoredIdentity) -> Result<LocalIdentity, InstallationError> {
+    fn restore(
+        &self,
+        stored: StoredIdentity,
+        pending: &[PendingKit],
+    ) -> Result<LocalIdentity, InstallationError> {
         let instance = new_instance()?;
-        let party = issue(
-            &stored.identity_seed,
-            &stored.transport_secret,
-            stored.epoch,
-            stored.endpoint,
-        )
-        .map_err(|_| InstallationError::Invalid)?;
-        let rotation = match stored.rotation {
-            Some(rotation) => Some(Rotation {
-                // The first number of this identity in this process: the
-                // marks stored with the rotation are read back with it.
-                id: RotationId {
-                    instance,
-                    number: 0,
-                },
-                party: issue(
-                    &stored.identity_seed,
-                    &rotation.transport_secret,
-                    rotation.epoch,
-                    stored.endpoint,
-                )
-                .ok()
-                // The new key is another key, not the old one in another
-                // form: X25519 clamps, so two secrets can be one key.
-                .filter(|new| new.card().transport() != party.card().transport())
-                .ok_or(InstallationError::Invalid)?,
-                transport: rotation.transport_secret,
-                epoch: rotation.epoch,
-                // Read from the vault: durable.
-                begun: 0,
-                switched: rotation.switched,
-                switched_at: 0,
-            }),
+        let StoredIdentity {
+            id,
+            log,
+            conflict,
+            restoring,
+            kit,
+            authority,
+            transport,
+            credential,
+            onion_secret,
+            retired,
+            change,
+            request_mode,
+            label,
+            invitations,
+            contacts,
+            blocked,
+            declined,
+        } = stored;
+        let current = party(&transport, &credential, &log, retired.as_ref(), restoring)
+            .map_err(|_| InstallationError::Invalid)?;
+        let change = match change {
+            Some(change) => {
+                // The successor is under the state of the credential it
+                // follows, at a later epoch, and states other keys. A
+                // restoring identity signed none.
+                let follows = !restoring
+                    && change.credential.key_state() == credential.key_state()
+                    && change.credential.epoch() > credential.epoch()
+                    && change.credential.transport_commitment()
+                        != credential.transport_commitment();
+                if !follows {
+                    return Err(InstallationError::Invalid);
+                }
+                Some(TransportChange {
+                    // The first number of this identity in this process:
+                    // the marks stored with the change are read back with
+                    // it.
+                    id: ChangeId {
+                        instance,
+                        number: 0,
+                    },
+                    party: party(
+                        &change.transport,
+                        &change.credential,
+                        &log,
+                        Some(credential.transport_commitment()),
+                        false,
+                    )
+                    .map_err(|_| InstallationError::Invalid)?,
+                    transport: change.transport,
+                    credential: change.credential,
+                    // Read from the vault: durable.
+                    begun: 0,
+                    switched: change.switched,
+                    switched_at: 0,
+                })
+            }
             None => None,
         };
-        let identity = *party.identity();
+        // The kit of the head, if the kit file holds it.
+        let secret = if kit == KitState::Waiting {
+            pending
+                .iter()
+                .find(|held| {
+                    held.identity == id
+                        && RecoveryKit::from_secret(&held.secret)
+                            .is_ok_and(|kit| kit.matches_head(log.head()))
+                })
+                .map(|held| held.secret.clone())
+        } else {
+            None
+        };
+        let identity = log.identity();
         let contacts = ContactStore::load(
             identity,
             self.shared.durability.clone(),
-            rotation.as_ref().map(|rotation| rotation.id),
-            stored.contacts,
-            &stored.blocked,
-            &stored.declined,
+            self.shared.quota.clone(),
+            change.as_ref().map(|change| change.id),
+            contacts,
+            &blocked,
+            &declined,
         )
         .map_err(|_| InstallationError::Invalid)?;
         let keys = Keys {
-            seed: stored.identity_seed,
-            transport: stored.transport_secret,
-            onion: stored.onion_secret,
-            epoch: stored.epoch,
-            endpoint: stored.endpoint,
-            party,
-            rotation,
+            log,
+            conflict,
+            restoring,
+            kit: Kit { state: kit, secret },
+            authority,
+            transport,
+            credential,
+            onion: onion_secret,
+            retired,
+            party: current,
+            change,
             instance,
-            rotations: 1,
-        };
-        // An identity read from a vault of version 1 got its identifier
-        // when the vault was opened; one made by hand without one gets one
-        // now.
-        let id = match stored.id {
-            Some(id) => id,
-            None => IdentityId::generate()?,
+            changes: 1,
         };
         Ok(LocalIdentity::new(
-            id,
-            keys,
-            Settings {
-                request_mode: stored.request_mode,
-                label: stored.label,
+            Parts {
+                id,
+                keys,
+                settings: Settings {
+                    request_mode,
+                    label,
+                },
+                contacts,
+                invitations: Invitations::load(invitations, instance)
+                    .map_err(|_| InstallationError::Invalid)?,
             },
-            contacts,
-            Invitations::load(stored.invitations, instance)
-                .map_err(|_| InstallationError::Invalid)?,
-            Arc::downgrade(&self.shared),
-            self.shared.durability.clone(),
+            &self.shared,
         ))
     }
 
@@ -2373,12 +2954,19 @@ impl Installation {
     }
 
     /// Creates a local identity whose Onion Service is `endpoint`, with the
-    /// secret Tor returned for it. The identity key and the transport key
-    /// are generated here, independently, from the random source of the
-    /// operating system. An identity that would share a key with another
-    /// local identity is refused (S39). The identity and its Onion Service
-    /// key are durable before this returns, so the card is never shown for
-    /// an identity a crash could lose.
+    /// secret Tor returned for it (`docs/PROTOCOL.md` sections 16.1 and
+    /// 19): its authority keys and its transport keys from the random
+    /// source of the operating system, a recovery kit, the inception that
+    /// commits to the kit, and the credential at epoch 1 that states the
+    /// transport keys and the endpoint. An identity that would share a key
+    /// with another local identity is refused (S39), and so is one the
+    /// vault has no room for ([`InstallationError::Full`]).
+    ///
+    /// The kit is in the kit file before the vault holds the inception that
+    /// commits to it (S80), and waits there for the user
+    /// ([`LocalIdentity::kit_sheet`], [`LocalIdentity::confirm_kit`]). The
+    /// identity and its Onion Service key are durable before this returns,
+    /// so its card is never shown for an identity a crash could lose.
     pub async fn create_identity(
         &self,
         endpoint: OnionServiceKey,
@@ -2386,113 +2974,193 @@ impl Installation {
         label: Option<DisplayName>,
     ) -> Result<Arc<LocalIdentity>, InstallationError> {
         let _change = self.shared.changes.lock().await;
-        if onion.is_some_and(|secret| !record::is_usable_secret(secret.expose())) {
+        if onion.is_some_and(|secret| !usable(secret.expose())) {
             return Err(InstallationError::Invalid);
         }
         let instance = new_instance()?;
-        let seed = random::<32>()?;
-        let transport = random::<32>()?;
-        let party = issue(&seed, &transport, EndpointEpoch::FIRST, endpoint)?;
-        let id = *party.identity();
-        let keys = Keys {
-            seed,
-            transport,
-            onion: onion.map(|secret| Zeroizing::new(*secret.expose())),
-            epoch: EndpointEpoch::FIRST,
-            endpoint,
-            party,
-            rotation: None,
-            instance,
-            rotations: 0,
-        };
-        let identity = Arc::new(LocalIdentity::new(
-            IdentityId::generate()?,
-            keys,
-            Settings {
-                request_mode: RequestMode::default(),
-                label,
+        let authority = CompositeSecretKey::generate().map_err(|_| randomness())?;
+        let kit = RecoveryKit::generate().map_err(|_| randomness())?;
+        let inception =
+            KeyEvent::inception(&authority, &kit).map_err(|_| InstallationError::Invalid)?;
+        let log = KeyLog::of_inception(inception).map_err(|_| InstallationError::Invalid)?;
+        let keys = TransportSecretKeys::generate().map_err(|_| randomness())?;
+        let credential = Credential::issue(
+            log.head(),
+            &authority,
+            EndpointEpoch::FIRST,
+            keys.public_keys(),
+            &endpoint,
+        )
+        .map_err(|_| InstallationError::Invalid)?;
+        let transport = keys.to_seed();
+        drop(keys);
+        let current = party(&transport, &credential, &log, None, false)?;
+        let id = IdentityId::generate()?;
+        let secret = Zeroizing::new(*kit.secret());
+        drop(kit);
+        let identity = log.identity();
+        let local = Arc::new(LocalIdentity::new(
+            Parts {
+                id,
+                keys: Keys {
+                    log,
+                    conflict: None,
+                    restoring: false,
+                    kit: Kit {
+                        state: KitState::Waiting,
+                        secret: Some(secret.clone()),
+                    },
+                    authority: Some(authority),
+                    transport,
+                    credential,
+                    onion: onion.map(|secret| Zeroizing::new(*secret.expose())),
+                    retired: None,
+                    party: current,
+                    change: None,
+                    instance,
+                    changes: 0,
+                },
+                settings: Settings {
+                    request_mode: RequestMode::default(),
+                    label,
+                },
+                contacts: ContactStore::new(
+                    identity,
+                    self.shared.durability.clone(),
+                    self.shared.quota.clone(),
+                ),
+                invitations: Invitations::new(instance),
             },
-            ContactStore::new(id, self.shared.durability.clone()),
-            Invitations::new(instance),
-            Arc::downgrade(&self.shared),
-            self.shared.durability.clone(),
+            &self.shared,
         ));
-        self.add(identity).await
+        let writing = self.shared.kit_writes.lock().await;
+        self.shared
+            .write_kits(
+                &writing,
+                Some(PendingKit {
+                    identity: id,
+                    secret,
+                }),
+            )
+            .await?;
+        let generation = match self.insert(&local) {
+            Ok(generation) => generation,
+            Err(error) => {
+                // The kit of an identity that was not made goes again.
+                let _ = self.shared.write_kits(&writing, None).await;
+                return Err(error);
+            }
+        };
+        drop(writing);
+        self.shared.commit(generation).await?;
+        Ok(local)
     }
 
-    /// Restores a local identity from its key material: a backup, or an
-    /// identity moved from another installation. The same rules as for
-    /// [`Self::create_identity`] apply: the keys must make a valid party,
-    /// and none of them may be held by another local identity (S39). The
-    /// bytes must have come from a cryptographically secure random source
-    /// when the identity was first made.
+    /// Restores a local identity from what a backup holds of it
+    /// (`docs/IDENTITY_LIFECYCLE.md` section 6.3): its log, verified from
+    /// its inception, the authority keys of its head if the backup holds
+    /// them, its transport keys and the credential that states them, and
+    /// its Onion Service. The identity is restoring: it signs no credential
+    /// under the key state it holds, and takes the pages of its own log
+    /// that its contacts give (`docs/PROTOCOL.md` sections 4.8 and 19.3).
+    /// Its kit waits for the user, who may hold a sheet; the device holds
+    /// none. The same rules as for [`Self::create_identity`] apply: the keys
+    /// must make a valid party, and none of them may be held by another
+    /// local identity (S39).
     pub async fn restore_identity(
         &self,
-        keys: IdentityKeys,
+        material: IdentityMaterial,
         label: Option<DisplayName>,
     ) -> Result<Arc<LocalIdentity>, InstallationError> {
         let _change = self.shared.changes.lock().await;
-        if keys
-            .onion
+        let IdentityMaterial {
+            log,
+            authority,
+            transport,
+            credential,
+            onion,
+        } = material;
+        if onion
             .as_ref()
-            .is_some_and(|onion| !record::is_usable_secret(onion.as_slice()))
+            .is_some_and(|onion| !usable(onion.as_slice()))
         {
             return Err(InstallationError::Invalid);
         }
-        let party = issue(&keys.seed, &keys.transport, keys.epoch, keys.endpoint)
+        // The authority keys, if any, are those of the head.
+        let head_keys = log.head().authority_keys();
+        if authority
+            .as_ref()
+            .is_some_and(|authority| head_keys != Some(authority.public_key()))
+        {
+            return Err(InstallationError::Invalid);
+        }
+        let current = party(&transport, &credential, &log, None, true)
             .map_err(|_| InstallationError::Invalid)?;
-        let id = *party.identity();
+        let identity = log.identity();
         let instance = new_instance()?;
         // A new identifier, also for keys a deleted identity had: what was
         // bound to that identity stays with it.
-        let identity = Arc::new(LocalIdentity::new(
-            IdentityId::generate()?,
-            Keys {
-                seed: keys.seed,
-                transport: keys.transport,
-                onion: keys.onion,
-                epoch: keys.epoch,
-                endpoint: keys.endpoint,
-                party,
-                rotation: None,
-                instance,
-                rotations: 0,
+        let local = Arc::new(LocalIdentity::new(
+            Parts {
+                id: IdentityId::generate()?,
+                keys: Keys {
+                    log,
+                    conflict: None,
+                    restoring: true,
+                    kit: Kit {
+                        state: KitState::Waiting,
+                        secret: None,
+                    },
+                    authority,
+                    transport,
+                    credential,
+                    onion,
+                    retired: None,
+                    party: current,
+                    change: None,
+                    instance,
+                    changes: 0,
+                },
+                settings: Settings {
+                    request_mode: RequestMode::default(),
+                    label,
+                },
+                contacts: ContactStore::new(
+                    identity,
+                    self.shared.durability.clone(),
+                    self.shared.quota.clone(),
+                ),
+                invitations: Invitations::new(instance),
             },
-            Settings {
-                request_mode: RequestMode::default(),
-                label,
-            },
-            ContactStore::new(id, self.shared.durability.clone()),
-            Invitations::new(instance),
-            Arc::downgrade(&self.shared),
-            self.shared.durability.clone(),
+            &self.shared,
         ));
-        self.add(identity).await
+        let generation = self.insert(&local)?;
+        self.shared.commit(generation).await?;
+        Ok(local)
     }
 
-    async fn add(
-        &self,
-        identity: Arc<LocalIdentity>,
-    ) -> Result<Arc<LocalIdentity>, InstallationError> {
-        let generation = {
-            let mut identities = lock(&self.shared.identities);
-            if identities.len() >= MAX_LOCAL_IDENTITIES {
-                return Err(InstallationError::Full);
-            }
-            if identities
-                .iter()
-                .any(|held| held.shares_a_key_with(&identity))
-            {
-                return Err(InstallationError::Invalid);
-            }
-            identity.added_at.store(u64::MAX, Ordering::SeqCst);
-            identities.push(identity.clone());
-            let generation = self.shared.durability.bump();
-            identity.added_at.store(generation, Ordering::SeqCst);
-            generation
-        };
-        self.shared.commit(generation).await?;
-        Ok(identity)
+    /// Puts a new identity in the list, in the room of the vault, and
+    /// stamps it. Returns the generation that makes it durable.
+    fn insert(&self, identity: &Arc<LocalIdentity>) -> Result<u64, InstallationError> {
+        let mut identities = lock(&self.shared.identities);
+        if identities.len() >= MAX_LOCAL_IDENTITIES {
+            return Err(InstallationError::Full);
+        }
+        if identities
+            .iter()
+            .any(|held| held.shares_a_key_with(identity))
+        {
+            return Err(InstallationError::Invalid);
+        }
+        let own = identity_accounted_len(lock(&identity.keys).log.events().len());
+        if !self.shared.quota.change(0, own, By::User) {
+            return Err(InstallationError::Full);
+        }
+        identity.added_at.store(u64::MAX, Ordering::SeqCst);
+        identities.push(identity.clone());
+        let generation = self.shared.durability.bump();
+        identity.added_at.store(generation, Ordering::SeqCst);
+        Ok(generation)
     }
 
     /// Every local identity.
@@ -2510,7 +3178,7 @@ impl Installation {
     }
 
     /// The local identity `identity`.
-    pub fn identity(&self, identity: &IdentityPublicKey) -> Option<Arc<LocalIdentity>> {
+    pub fn identity(&self, identity: &Identity) -> Option<Arc<LocalIdentity>> {
         let durable = self.shared.durability.durable();
         lock(&self.shared.identities)
             .iter()
@@ -2521,13 +3189,14 @@ impl Installation {
     }
 
     /// Deletes the local identity `identity`: its keys, its Onion Service
-    /// key, its capabilities and its contact state, and nothing of any
-    /// other. Its sessions are withdrawn. Durable when this returns. It is
-    /// that instance which is deleted: once it is gone, a deletion of it
+    /// key, its kit, its capabilities and its contact state, and nothing of
+    /// any other. Its sessions are withdrawn. Durable when this returns. It
+    /// is that instance which is deleted: once it is gone, a deletion of it
     /// finds nothing ([`StoreError::NotFound`]), also when an identity of
     /// the same keys was made again since.
     pub async fn delete_identity(&self, identity: &LocalIdentity) -> Result<(), InstallationError> {
         let _change = self.shared.changes.lock().await;
+        let writing = self.shared.kit_writes.lock().await;
         {
             let mut identities = lock(&self.shared.identities);
             let position = identities
@@ -2547,6 +3216,9 @@ impl Installation {
             .commit(generation)
             .await
             .map_err(|error| InstallationError::Store(StoreError::Commit(error)))?;
+        // Its kit goes from the kit file once the vault no longer holds it.
+        self.shared.write_kits(&writing, None).await?;
+        drop(writing);
         // Its messages and its transfers go once the vault no longer holds
         // it. A crash in between leaves them to the next opening, which
         // drops them.
@@ -2586,26 +3258,32 @@ impl From<CommitError> for InstallationError {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use monolith_session::Received;
+    use std::sync::LazyLock;
+
+    use monolith_identity::v1::{COMPOSITE_SECRET_KEY_LEN, KIT_SECRET_LEN};
+    use monolith_session::v1::{
+        FETCH_LENGTH_LEN, FetchOutcome, HandshakeInitiator, InboundStream, OutboundFetch, Received,
+        StreamStart,
+    };
 
     use super::*;
 
     /// A step placed at a point of an operation (`LocalIdentity::hooks`).
     type Hook = Box<dyn FnOnce() + Send>;
 
-    /// Marks `contact` as sent the successor of the rotation in progress,
-    /// as a completion of an announcement does.
-    fn mark(identity: &LocalIdentity, contact: &IdentityPublicKey) {
+    /// Marks `contact` as sent the successor of the change in progress, as
+    /// a completion of an announcement does.
+    fn mark(identity: &LocalIdentity, contact: &Identity) {
         let keys = lock(&identity.keys);
-        let rotation = keys.rotation_id().unwrap();
+        let change = keys.change_id().unwrap();
         identity
             .contacts
-            .mark_rotation(contact, rotation, Progress::Announced)
+            .mark_change(contact, change, Progress::Announced)
             .unwrap();
     }
 
-    impl RotationId {
-        /// The rotation `number` of the instance `instance`.
+    impl ChangeId {
+        /// The change `number` of the instance `instance`.
         pub(crate) const fn for_test(instance: u64, number: u64) -> Self {
             Self { instance, number }
         }
@@ -2620,47 +3298,150 @@ mod tests {
     }
 
     fn endpoint(seed: u8) -> OnionServiceKey {
-        OnionServiceKey::from_bytes(
-            IdentitySecretKey::from_seed(&[seed.wrapping_add(100); 32])
-                .public_key()
-                .as_bytes(),
-        )
-        .unwrap()
+        let key =
+            ed25519_dalek::SigningKey::from_bytes(&[seed.wrapping_add(100); 32]).verifying_key();
+        OnionServiceKey::from_bytes(key.as_bytes()).unwrap()
     }
 
-    fn keys(seed: u8) -> IdentityKeys {
-        IdentityKeys {
-            seed: Zeroizing::new([seed; 32]),
-            transport: Zeroizing::new([seed ^ 0xA5; 32]),
+    /// The authority keys and the log of the identity of `seed`, made once:
+    /// composite signatures are hedged, and every party of one seed holds
+    /// the same log.
+    fn history(seed: u8) -> Arc<(CompositeSecretKey, KeyLog)> {
+        type Made = HashMap<u8, Arc<(CompositeSecretKey, KeyLog)>>;
+        static MADE: LazyLock<Mutex<Made>> = LazyLock::new(Mutex::default);
+        lock(&MADE)
+            .entry(seed)
+            .or_insert_with(|| {
+                let authority =
+                    CompositeSecretKey::from_seed(&[seed; COMPOSITE_SECRET_KEY_LEN]).unwrap();
+                let kit = RecoveryKit::from_secret(&[seed ^ 0x33; KIT_SECRET_LEN]).unwrap();
+                let log =
+                    KeyLog::of_inception(KeyEvent::inception(&authority, &kit).unwrap()).unwrap();
+                Arc::new((authority, log))
+            })
+            .clone()
+    }
+
+    fn transport(seed: u8) -> [u8; TRANSPORT_SECRET_KEYS_LEN] {
+        [seed ^ 0xA5; TRANSPORT_SECRET_KEYS_LEN]
+    }
+
+    /// The credential of the identity of `seed` for the transport keys of
+    /// `keys`, at `epoch`, made once.
+    fn credential(seed: u8, keys: u8, epoch: u64) -> VerifiedCredential {
+        type Made = HashMap<(u8, u8, u64), VerifiedCredential>;
+        static MADE: LazyLock<Mutex<Made>> = LazyLock::new(Mutex::default);
+        lock(&MADE)
+            .entry((seed, keys, epoch))
+            .or_insert_with(|| {
+                let history = history(seed);
+                let secret = TransportSecretKeys::from_seed(&transport(keys)).unwrap();
+                Credential::issue(
+                    history.1.head(),
+                    &history.0,
+                    EndpointEpoch::new(epoch).unwrap(),
+                    secret.public_keys(),
+                    &endpoint(seed),
+                )
+                .unwrap()
+            })
+            .clone()
+    }
+
+    fn log(seed: u8) -> KeyLog {
+        history(seed).1.clone()
+    }
+
+    /// What a backup of the identity of `seed` holds: an identity restored
+    /// from it signs nothing until section 19.3 lets it.
+    fn keys(seed: u8) -> IdentityMaterial {
+        IdentityMaterial {
+            log: log(seed),
+            authority: Some(CompositeSecretKey::from_seed(&history(seed).0.to_seed()).unwrap()),
+            transport: Zeroizing::new(transport(seed)),
+            credential: credential(seed, seed, 1),
             onion: Some(Zeroizing::new([seed; ONION_SECRET_LEN])),
-            epoch: EndpointEpoch::FIRST,
-            endpoint: endpoint(seed),
         }
+    }
+
+    /// A new identity, made as a user makes one: it signs, and changes its
+    /// transport keys.
+    fn fresh(installation: &Installation, seed: u8) -> Arc<LocalIdentity> {
+        run(installation.create_identity(
+            endpoint(seed),
+            Some(&OnionServiceSecret::from_bytes(&[seed; ONION_SECRET_LEN])),
+            None,
+        ))
+        .unwrap()
     }
 
     /// The party of a remote identity of seed `seed`.
     fn party(seed: u8) -> LocalParty {
-        LocalParty::issue(
-            &IdentitySecretKey::from_seed(&[seed; 32]),
-            TransportSecretKey::from_bytes(&[seed ^ 0xA5; 32]).unwrap(),
-            EndpointEpoch::FIRST,
-            EndpointSet::single(endpoint(seed)),
+        LocalParty::new(
+            TransportSecretKeys::from_seed(&transport(seed)).unwrap(),
+            credential(seed, seed, 1),
+            log(seed),
         )
         .unwrap()
     }
 
     /// The card of a stranger of seed `seed`.
-    fn stranger(seed: u8) -> ContactCard {
-        party(seed).card().clone()
+    fn stranger(seed: u8) -> Card {
+        Card::for_credential(credential(seed, seed, 1).credential(), None)
     }
 
-    fn request(card: &ContactCard) -> ContactRequest {
+    fn request(card: &Card) -> ContactRequest {
         ContactRequest {
             card: card.clone(),
             invitation: None,
-            display_name: monolith_protocol::text::DisplayName::new("Carol").unwrap(),
+            display_name: DisplayName::new("Carol").unwrap(),
             introduction: monolith_protocol::text::IntroductionText::new("hello").unwrap(),
         }
+    }
+
+    /// `identity` fetches the log and the credential of `peer` with its
+    /// card, as a dial does first, over no stream: a requested contact that
+    /// holds them.
+    fn fetch(identity: &LocalIdentity, peer: &LocalParty) {
+        let now = std::time::Instant::now();
+        let fetch = OutboundFetch::start(&peer.card(), None, now).unwrap();
+        let StreamStart::Answer(answer) = InboundStream::new(peer, now)
+            .read_start(fetch.request(), now)
+            .unwrap()
+        else {
+            panic!("the request was taken for message 1");
+        };
+        let (field, rest) = answer.as_bytes().split_at(FETCH_LENGTH_LEN);
+        assert_eq!(
+            fetch.answer_length(field.try_into().unwrap()).unwrap(),
+            rest.len()
+        );
+        let FetchOutcome::Fetched(fetched) = fetch.read_answer(rest, now).unwrap() else {
+            panic!("the answer was not the whole log");
+        };
+        identity.contacts.fetched(&fetched).unwrap();
+    }
+
+    /// `identity` dials `peer` with `local` and is admitted, over no
+    /// stream: the session of a link, up to message 3.
+    fn admitted(identity: &LocalIdentity, local: &LocalParty, peer: &LocalParty) -> Withdrawal {
+        let now = std::time::Instant::now();
+        let (initiator, message_1) =
+            HandshakeInitiator::start(local, peer.credential(), now).unwrap();
+        let StreamStart::Handshake(responder) = InboundStream::new(peer, now)
+            .read_start(message_1.first_chunk().unwrap(), now)
+            .unwrap()
+        else {
+            panic!("message 1 was taken for a request");
+        };
+        let (_, message_2) = responder
+            .read_message_1(message_1.last_chunk().unwrap(), now)
+            .unwrap();
+        let outbound = initiator.read_message_2(&message_2, now).unwrap();
+        let withdrawal = Withdrawal::new();
+        let (admission, _) = identity.admit_outbound(outbound, &withdrawal).unwrap();
+        assert!(matches!(admission, OutboundAdmission::Granted { .. }));
+        withdrawal
     }
 
     #[test]
@@ -2759,63 +3540,66 @@ mod tests {
             }
         });
         lock(&identity.hooks).insert("consider", step);
-        let _ = identity.consider(&request(&carol));
+        let _ = identity.consider(&request(&carol), &credential(3, 3, 1), Some(&log(3)));
         let blocked = lock(&thread).take().unwrap();
         blocked.join().unwrap();
         assert_eq!(identity.kind(&carol_id), RecordKind::Blocked);
         assert!(identity.requests().is_empty());
     }
 
-    #[test]
-    fn a_snapshot_never_joins_the_progress_of_one_rotation_to_another() {
-        // Bob was sent the successor of rotation R1. Right before the state
-        // is read for a write, R1 ends and R2 begins. What is written holds
-        // R2 and none of R1's progress: after a crash, R2 must not take
-        // Bob for announced.
-        let installation = Installation::ephemeral();
-        let identity = run(installation.restore_identity(keys(1), None)).unwrap();
-        let bob = stranger(2);
-        identity.contacts.accept_request(&bob).unwrap();
-        run(identity.begin_rotation()).unwrap();
-        // Bob was sent the successor (marked as its completion marks it).
-        mark(&identity, bob.identity());
-        let step: Hook = Box::new({
-            let identity = identity.clone();
-            move || {
-                assert!(
-                    run(identity.switch_rotation(identity.rotation_id().unwrap(), true)).unwrap()
-                );
-                assert!(
-                    run(identity.finish_rotation(identity.rotation_id().unwrap(), true)).unwrap()
-                );
-                run(identity.begin_rotation()).unwrap();
-            }
-        });
-        lock(&identity.hooks).insert("snapshot", step);
-        let stored = identity.snapshot();
-        let rotation = stored.rotation.as_ref().unwrap();
-        assert_eq!(rotation.epoch, EndpointEpoch::new(3).unwrap());
-        let held = stored
+    /// Bob, an accepted contact of `identity`.
+    fn accept_bob(identity: &LocalIdentity) -> Identity {
+        identity
             .contacts
-            .iter()
-            .find(|contact| contact.credentials.identity() == bob.identity())
+            .accept_request(&credential(2, 2, 1), &log(2))
             .unwrap();
-        assert!(!held.successor_announced);
-        assert!(!held.successor_promoted);
+        *credential(2, 2, 1).identity()
     }
 
     #[test]
-    fn a_snapshot_is_one_cut_while_a_rotation_changes() {
-        // Bob was sent the successor of rotation R1. Between the reads of a
-        // snapshot, another thread ends R1 and begins R2. Either the change
-        // waits until the snapshot is taken, and R1 is stored with its
-        // progress, or it is all in: never R2 with the progress of R1.
+    fn a_snapshot_never_joins_the_progress_of_one_change_to_another() {
+        // Bob was sent the successor of change C1. Right before the state
+        // is read for a write, C1 ends and C2 begins. What is written holds
+        // C2 and none of C1's progress: after a crash, C2 must not take Bob
+        // for announced.
         let installation = Installation::ephemeral();
-        let identity = run(installation.restore_identity(keys(1), None)).unwrap();
-        let bob = stranger(2);
-        identity.contacts.accept_request(&bob).unwrap();
-        run(identity.begin_rotation()).unwrap();
-        mark(&identity, bob.identity());
+        let identity = fresh(&installation, 1);
+        let bob = accept_bob(&identity);
+        run(identity.begin_change()).unwrap();
+        // Bob was sent the successor (marked as its completion marks it).
+        mark(&identity, &bob);
+        let step: Hook = Box::new({
+            let identity = identity.clone();
+            move || {
+                assert!(run(identity.switch_change(identity.change_id().unwrap(), true)).unwrap());
+                assert!(run(identity.finish_change(identity.change_id().unwrap(), true)).unwrap());
+                run(identity.begin_change()).unwrap();
+            }
+        });
+        lock(&identity.hooks).insert("snapshot", step);
+        let stored = identity.snapshot().unwrap();
+        let change = stored.change.as_ref().unwrap();
+        assert_eq!(change.credential.epoch(), EndpointEpoch::new(3).unwrap());
+        let held = stored
+            .contacts
+            .iter()
+            .find(|contact| contact.held.identity() == &bob)
+            .unwrap();
+        assert!(!held.announced);
+        assert!(!held.promoted);
+    }
+
+    #[test]
+    fn a_snapshot_is_one_cut_while_a_change_moves_on() {
+        // Bob was sent the successor of change C1. Between the reads of a
+        // snapshot, another thread ends C1 and begins C2. Either the change
+        // waits until the snapshot is taken, and C1 is stored with its
+        // progress, or it is all in: never C2 with the progress of C1.
+        let installation = Installation::ephemeral();
+        let identity = fresh(&installation, 1);
+        let bob = accept_bob(&identity);
+        run(identity.begin_change()).unwrap();
+        mark(&identity, &bob);
         let thread = Arc::new(Mutex::new(None));
         let step: Hook = Box::new({
             let identity = identity.clone();
@@ -2827,52 +3611,48 @@ mod tests {
                     identity.keys.try_lock(),
                     Err(std::sync::TryLockError::WouldBlock)
                 );
-                let rotating = identity.clone();
-                let changing = std::thread::spawn(move || {
-                    let rotation = rotating.rotation_id().unwrap();
-                    run(rotating.switch_rotation(rotation, true)).unwrap();
-                    run(rotating.finish_rotation(rotation, true)).unwrap();
-                    run(rotating.begin_rotation()).unwrap();
+                let changing = identity.clone();
+                let thread_of_change = std::thread::spawn(move || {
+                    let change = changing.change_id().unwrap();
+                    run(changing.switch_change(change, true)).unwrap();
+                    run(changing.finish_change(change, true)).unwrap();
+                    run(changing.begin_change()).unwrap();
                 });
                 if held {
                     // The change waits for the snapshot.
-                    *lock(&thread) = Some(changing);
+                    *lock(&thread) = Some(thread_of_change);
                 } else {
                     // It runs now, all of it, between the reads.
-                    changing.join().unwrap();
+                    thread_of_change.join().unwrap();
                 }
             }
         });
         lock(&identity.hooks).insert("snapshot reads", step);
-        let stored = identity.snapshot();
+        let stored = identity.snapshot().unwrap();
         if let Some(changing) = lock(&thread).take() {
             changing.join().unwrap();
         }
-        let epoch = stored.rotation.as_ref().unwrap().epoch;
+        let epoch = stored.change.as_ref().unwrap().credential.epoch();
         let held = stored
             .contacts
             .iter()
-            .find(|contact| contact.credentials.identity() == bob.identity())
+            .find(|contact| contact.held.identity() == &bob)
             .unwrap();
-        assert_eq!(
-            held.successor_announced,
-            epoch == EndpointEpoch::new(2).unwrap()
-        );
+        assert_eq!(held.announced, epoch == EndpointEpoch::new(2).unwrap());
     }
 
     #[test]
-    fn rotations_marks_and_snapshots_on_many_threads_stay_one_cut() {
-        // One thread runs rotation after rotation, another records the
-        // announcement to Bob for whatever rotation it finds, a third
-        // takes snapshots. No snapshot holds progress without the rotation
-        // it belongs to, and every mark recorded for a rotation is read
-        // back for that rotation only.
+    fn changes_marks_and_snapshots_on_many_threads_stay_one_cut() {
+        // One thread runs change after change, another records the
+        // announcement to Bob for whatever change it finds, a third takes
+        // snapshots. No snapshot holds progress without the change it
+        // belongs to, and every mark recorded for a change is read back for
+        // that change only.
         let installation = Installation::ephemeral();
-        let identity = run(installation.restore_identity(keys(1), None)).unwrap();
-        let bob = stranger(2);
-        identity.contacts.accept_request(&bob).unwrap();
+        let identity = fresh(&installation, 1);
+        let bob = accept_bob(&identity);
         let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        // Set when the rotating thread ends, also by a panic: the other
+        // Set when the changing thread ends, also by a panic: the other
         // loops end then, and the panic fails the test at the join.
         struct Done(Arc<std::sync::atomic::AtomicBool>);
         impl Drop for Done {
@@ -2880,37 +3660,36 @@ mod tests {
                 self.0.store(true, std::sync::atomic::Ordering::SeqCst);
             }
         }
-        let rotating = std::thread::spawn({
+        let changing = std::thread::spawn({
             let identity = identity.clone();
             let done = Done(done.clone());
             move || {
                 let _done = done;
                 for _ in 0..300 {
-                    run(identity.begin_rotation()).unwrap();
-                    run(identity.switch_rotation(identity.rotation_id().unwrap(), true)).unwrap();
-                    run(identity.finish_rotation(identity.rotation_id().unwrap(), true)).unwrap();
+                    run(identity.begin_change()).unwrap();
+                    run(identity.switch_change(identity.change_id().unwrap(), true)).unwrap();
+                    run(identity.finish_change(identity.change_id().unwrap(), true)).unwrap();
                 }
             }
         });
         let marking = std::thread::spawn({
             let identity = identity.clone();
             let done = done.clone();
-            let bob = *bob.identity();
             move || {
                 while !done.load(std::sync::atomic::Ordering::SeqCst) {
-                    if let Some(rotation) = identity.rotation_id() {
-                        // As a completion marks it: for the rotation in
+                    if let Some(change) = identity.change_id() {
+                        // As a completion marks it: for the change in
                         // progress, with the keys held.
                         let keys = lock(&identity.keys);
-                        let recorded = keys.rotation_id() == Some(rotation)
+                        let recorded = keys.change_id() == Some(change)
                             && identity
                                 .contacts
-                                .mark_rotation(&bob, rotation, Progress::Announced)
+                                .mark_change(&bob, change, Progress::Announced)
                                 .is_ok();
-                        // Recorded only for the rotation that was in
+                        // Recorded only for the change that was in
                         // progress; while it still is, the mark shows.
-                        if recorded && keys.rotation_id() == Some(rotation) {
-                            let view = identity.contacts.view(&bob, keys.rotation_id());
+                        if recorded && keys.change_id() == Some(change) {
+                            let view = identity.contacts.view(&bob, keys.change_id());
                             assert!(view.unwrap().successor_announced);
                         }
                     }
@@ -2918,49 +3697,36 @@ mod tests {
             }
         });
         while !done.load(std::sync::atomic::Ordering::SeqCst) {
-            let stored = identity.snapshot();
-            if stored.rotation.is_none() {
+            let stored = identity.snapshot().unwrap();
+            if stored.change.is_none() {
                 assert!(
                     stored
                         .contacts
                         .iter()
-                        .all(|contact| !contact.successor_announced && !contact.successor_promoted)
+                        .all(|contact| !contact.announced && !contact.promoted)
                 );
             }
         }
-        rotating.join().unwrap();
+        changing.join().unwrap();
         marking.join().unwrap();
     }
 
     #[test]
     fn a_confirmation_counts_for_no_contact_made_again_meanwhile() {
-        // A session made with the new key of a rotation confirms that Bob
-        // promoted it. Right after the session was found to stand for him,
-        // Bob is deleted and imported again. The new contact never saw the
-        // new key, and the confirmation does not count for it.
+        // A session made with the new keys of a change confirms that Bob
+        // promoted them. Right after the session was found to stand for
+        // him, Bob is deleted and imported again. The new contact never saw
+        // the new keys, and the confirmation does not count for it.
         let installation = Installation::ephemeral();
-        let identity = run(installation.restore_identity(keys(1), None)).unwrap();
+        let identity = fresh(&installation, 1);
         let bob = party(2);
-        run(identity.import(bob.card())).unwrap();
-        run(identity.begin_rotation()).unwrap();
-        let local = lock(&identity.keys)
-            .rotation
-            .as_ref()
-            .unwrap()
-            .party
-            .clone();
-        let now = std::time::Instant::now;
-        let (initiator, message_1) =
-            monolith_session::HandshakeInitiator::start(&local, bob.card(), now()).unwrap();
-        let responder = monolith_session::HandshakeResponder::new(&bob, now()).unwrap();
-        let (_, message_2) = responder.read_message_1(&message_1, now()).unwrap();
-        let outbound = initiator.read_message_2(&message_2, now()).unwrap();
-        let withdrawal = Withdrawal::new();
-        let (admission, _) = identity.admit_outbound(outbound, &withdrawal).unwrap();
-        assert!(matches!(admission, OutboundAdmission::Granted { .. }));
+        let bob_id = accept_bob(&identity);
+        run(identity.begin_change()).unwrap();
+        let local = lock(&identity.keys).change.as_ref().unwrap().party.clone();
+        let withdrawal = admitted(&identity, &local, &bob);
         let step: Hook = Box::new({
             let identity = identity.clone();
-            let card = bob.card().clone();
+            let card = bob.card();
             move || {
                 identity.contacts.delete(card.identity()).unwrap();
                 identity.contacts.import(&card).unwrap();
@@ -2972,32 +3738,26 @@ mod tests {
                 message: Message::Close,
                 actions: vec![Action::Confirmed],
             },
-            peer: bob.card().clone(),
-            local: local.card().clone(),
+            peer: bob.credential().clone(),
+            local: local.card(),
+            log: None,
+            update: None,
             withdrawal,
             applied: core::sync::atomic::AtomicBool::new(false),
         };
         let applied = run(identity.apply(&arrived)).unwrap();
         assert!(!applied.promoted_successor);
-        let view = identity.contact(bob.card().identity()).unwrap();
+        let view = identity.contact(&bob_id).unwrap();
         assert!(!view.successor_promoted);
     }
 
     #[test]
     fn a_message_of_an_ended_link_changes_no_contact_made_again() {
-        // Bob, a requested contact, sent his acceptance, and then a new
-        // card, on a link that has ended since. Whether or not Bob is
+        // Bob, a requested contact, sent his acceptance, and then his new
+        // credential, on a link that has ended since. Whether or not Bob is
         // deleted and imported again meanwhile, neither message changes
         // the contact: it is still requested, with no successor.
-        let successor = LocalParty::issue(
-            &IdentitySecretKey::from_seed(&[2; 32]),
-            TransportSecretKey::from_bytes(&[0x33; 32]).unwrap(),
-            EndpointEpoch::new(2).unwrap(),
-            EndpointSet::single(endpoint(2)),
-        )
-        .unwrap()
-        .card()
-        .clone();
+        let successor = EndpointUpdate::new(&log(2), credential(2, 0x33, 2).credential()).unwrap();
         for (message, again) in [
             ((Message::ContactAccept, Action::MarkAccepted), true),
             (
@@ -3019,24 +3779,19 @@ mod tests {
             let installation = Installation::ephemeral();
             let identity = run(installation.restore_identity(keys(1), None)).unwrap();
             let bob = party(2);
-            run(identity.import(bob.card())).unwrap();
+            run(identity.import(&bob.card())).unwrap();
+            fetch(&identity, &bob);
             let local = lock(&identity.keys).party.clone();
-            let now = std::time::Instant::now;
-            let (initiator, message_1) =
-                monolith_session::HandshakeInitiator::start(&local, bob.card(), now()).unwrap();
-            let responder = monolith_session::HandshakeResponder::new(&bob, now()).unwrap();
-            let (_, message_2) = responder.read_message_1(&message_1, now()).unwrap();
-            let outbound = initiator.read_message_2(&message_2, now()).unwrap();
-            let withdrawal = Withdrawal::new();
-            let (admission, _) = identity.admit_outbound(outbound, &withdrawal).unwrap();
-            assert!(matches!(admission, OutboundAdmission::Granted { .. }));
+            let withdrawal = admitted(&identity, &local, &bob);
             let arrived = Arrived {
                 received: Received {
                     message: message.0,
                     actions: vec![message.1],
                 },
-                peer: bob.card().clone(),
-                local: local.card().clone(),
+                peer: bob.credential().clone(),
+                local: local.card(),
+                log: None,
+                update: None,
                 withdrawal: withdrawal.clone(),
                 applied: core::sync::atomic::AtomicBool::new(false),
             };
@@ -3044,12 +3799,18 @@ mod tests {
             withdrawal.end();
             if again {
                 run(identity.delete(bob.card().identity())).unwrap();
-                run(identity.import(bob.card())).unwrap();
+                run(identity.import(&bob.card())).unwrap();
             }
             let _ = run(identity.apply(&arrived));
             let view = identity.contact(bob.card().identity()).unwrap();
             assert_eq!(view.kind, RecordKind::Requested);
-            assert!(view.credentials.unwrap().authorized_successor().is_none());
+            assert!(
+                view.held
+                    .unwrap()
+                    .credentials()
+                    .authorized_successor()
+                    .is_none()
+            );
         }
     }
 
@@ -3071,7 +3832,11 @@ mod tests {
             }
         });
         lock(&identity.hooks).insert("considering", step);
-        assert!(identity.consider(&request(&stranger(3))).is_err());
+        assert!(
+            identity
+                .consider(&request(&stranger(3)), &credential(3, 3, 1), Some(&log(3)))
+                .is_err()
+        );
         assert!(identity.is_closed());
         assert!(identity.requests().is_empty());
     }
@@ -3108,7 +3873,10 @@ mod tests {
                     } else {
                         run(other.delete(&carol_id)).unwrap();
                     }
-                    assert_eq!(other.consider(&request(&asking)), Ok(Ok(())));
+                    assert_eq!(
+                        other.consider(&request(&asking), &credential(3, 3, 1), Some(&log(3))),
+                        Ok(Ok(()))
+                    );
                 }));
                 // Unblocked; the request is queued, unless the queue is
                 // locked here, and so waits for the block to end.
@@ -3169,16 +3937,15 @@ mod tests {
 
     #[test]
     fn a_deleted_identity_keeps_no_copy_of_its_secrets() {
-        run(async {
-            let installation = Installation::ephemeral();
-            let identity = installation.restore_identity(keys(1), None).await.unwrap();
-            identity.begin_rotation().await.unwrap();
-            installation.delete_identity(&identity).await.unwrap();
-            let keys = lock(&identity.keys);
-            assert_eq!(*keys.seed, [0; 32]);
-            assert_eq!(*keys.transport, [0; 32]);
-            assert!(keys.onion.is_none());
-            assert!(keys.rotation.is_none());
-        });
+        let installation = Installation::ephemeral();
+        let identity = fresh(&installation, 1);
+        run(identity.begin_change()).unwrap();
+        run(installation.delete_identity(&identity)).unwrap();
+        let keys = lock(&identity.keys);
+        assert_eq!(*keys.transport, [0; TRANSPORT_SECRET_KEYS_LEN]);
+        assert!(keys.authority.is_none());
+        assert!(keys.onion.is_none());
+        assert!(keys.kit.secret.is_none());
+        assert!(keys.change.is_none());
     }
 }

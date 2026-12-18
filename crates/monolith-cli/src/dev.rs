@@ -18,10 +18,11 @@ use std::sync::Arc;
 use monolith_core::budget::Budgets;
 use monolith_core::identity::{Installation, LocalIdentity};
 use monolith_core::link::{Established, Link, LinkError, answer, dial as dial_link};
-use monolith_protocol::body::{ContactRequest, Message, MessageId};
-use monolith_protocol::card::ContactCard;
-use monolith_protocol::session::Action;
+use monolith_protocol::body::MessageId;
 use monolith_protocol::text::{ChatText, DisplayName, IntroductionText};
+use monolith_protocol::v1::Card;
+use monolith_protocol::v1::body::{ContactRequest, Message};
+use monolith_protocol::v1::session::Action;
 use monolith_tor::{
     KeySource, OnionService, PublishedOnionService, SystemTorBackend, SystemTorConfig, TorBackend,
     TorError,
@@ -64,13 +65,13 @@ async fn setup(
         .create_identity(*service.service_key(), None, None)
         .await
         .map_err(|_| fail("cannot make an identity"))?;
-    std::fs::write(own_card, local.card().to_text())
+    std::fs::write(own_card, local.card().to_text().as_bytes())
         .map_err(|_| fail("cannot write the own card file"))?;
     println!("Published; own card written.");
     Ok((service, installation, local))
 }
 
-async fn wait_for_card(path: &str) -> Result<ContactCard, ExitCode> {
+async fn wait_for_card(path: &str) -> Result<Card, ExitCode> {
     let deadline = tokio::time::Instant::now()
         .checked_add(CARD_WAIT)
         .ok_or_else(|| fail("clock"))?;
@@ -78,7 +79,7 @@ async fn wait_for_card(path: &str) -> Result<ContactCard, ExitCode> {
         if Path::new(path).exists() {
             let text =
                 std::fs::read_to_string(path).map_err(|_| fail("cannot read the peer card"))?;
-            return ContactCard::from_text(text.trim()).map_err(|_| fail("invalid peer card"));
+            return Card::from_text(text.trim()).map_err(|_| fail("invalid peer card"));
         }
         if tokio::time::Instant::now() >= deadline {
             return Err(fail("no peer card"));
@@ -105,8 +106,9 @@ async fn confirm<S: AsyncRead + AsyncWrite + Unpin>(
         established.link.send(&Message::ContactAccept).await?;
     }
     if established.first.contains(&Action::SendContactRequest) {
+        // The card of the session, which the request has to state.
         let request = Message::ContactRequest(Box::new(ContactRequest {
-            card: local.card(),
+            card: established.link.session().local_card().clone(),
             invitation: None,
             display_name: DisplayName::new("").map_err(|_| LinkError::Stream)?,
             introduction: IntroductionText::new("").map_err(|_| LinkError::Stream)?,
@@ -202,7 +204,7 @@ pub(crate) async fn dial(
     let result = async {
         let mut attempt = 1;
         let mut established = loop {
-            match dial_link(&backend, &Budgets::new(), &local, &peer).await {
+            match dial_link(&backend, &Budgets::new(), &local, peer.identity(), || true).await {
                 Ok(established) => break established,
                 // Only a service Tor cannot reach yet is tried again.
                 Err(LinkError::Tor(error @ TorError::OnionUnreachable))

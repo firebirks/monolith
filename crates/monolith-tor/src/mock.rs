@@ -11,7 +11,7 @@ use core::fmt;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use monolith_identity::{IdentitySecretKey, OnionServiceKey};
+use monolith_identity::OnionServiceKey;
 use monolith_protocol::limits::MAX_INBOUND_HANDSHAKES;
 use tokio::io::DuplexStream;
 use tokio::sync::{Semaphore, mpsc};
@@ -257,7 +257,7 @@ impl TorBackend for MockTorBackend {
             KeySource::Generate => {
                 let mut seed = [0_u8; 32];
                 getrandom::fill(&mut seed).map_err(|_| TorError::Randomness)?;
-                let public = IdentitySecretKey::from_seed(&seed).public_key();
+                let public = ed25519_dalek::SigningKey::from_bytes(&seed).verifying_key();
                 let service_key = OnionServiceKey::from_bytes(public.as_bytes())
                     .map_err(|_| TorError::OnionPublicationFailed)?;
                 let mut blob = [0_u8; 64];

@@ -25,18 +25,17 @@ use monolith_core::budget::Budgets;
 use monolith_core::identity::{Installation, InstallationError, LocalIdentity, MessageError};
 use monolith_core::link::Link;
 use monolith_core::messages::{Receipt, Refusal};
-use monolith_protocol::body::{Message, MessageId};
+use monolith_protocol::body::MessageId;
 use monolith_protocol::limits::{MAX_QUEUED_MESSAGES_PER_CONTACT, MAX_VAULT_FILE_LEN};
 use monolith_protocol::text::ChatText;
+use monolith_protocol::v1::body::Message;
 use monolith_storage::dir::{CrashOutcome, MESSAGES, MemoryDir, VAULT, VaultDir};
 use monolith_storage::message_records::EntryKind;
-use monolith_storage::record::{
-    ContactId, Contents, PayloadVersion, StoredContact, StoredIdentity,
-};
+use monolith_storage::record::ContactId;
+use monolith_storage::v1::Contents;
 use monolith_storage::vault::{KdfParams, Passphrase, Vault};
 use monolith_tor::{KeySource, MockNetwork, OnionServiceSecret, TorBackend};
 use tokio::io::DuplexStream;
-use zeroize::Zeroizing;
 
 fn passphrase() -> Passphrase {
     Passphrase::new("correct horse battery staple").unwrap()
@@ -787,81 +786,6 @@ fn a_message_store_that_does_not_authenticate_fails_the_installation() {
     });
 }
 
-/// Writes in `dir` a vault of Phase 4, payload version 1, with one
-/// identity of seed 1 that holds `b` as an accepted contact, and no message
-/// store.
-fn phase_4_vault(dir: &MemoryDir, b: &Node) {
-    let stored = StoredIdentity {
-        id: None,
-        identity_seed: Zeroizing::new([1; 32]),
-        transport_secret: Zeroizing::new([1 ^ 0xA5; 32]),
-        onion_secret: Some(Zeroizing::new([1; 64])),
-        epoch: monolith_identity::EndpointEpoch::FIRST,
-        endpoint: fixed_endpoint(1),
-        rotation: None,
-        request_mode: monolith_protocol::contact::RequestMode::Invitation,
-        label: None,
-        invitations: Vec::new(),
-        contacts: vec![StoredContact {
-            id: None,
-            kind: monolith_protocol::contact::RecordKind::Accepted,
-            credentials: monolith_protocol::credential::Credentials::new(b.card()),
-            dial: b.card(),
-            verified: false,
-            alias: None,
-            successor_announced: false,
-            successor_promoted: false,
-        }],
-        blocked: Vec::new(),
-        declined: Vec::new(),
-    };
-    let contents = Contents {
-        version: PayloadVersion::V1,
-        identities: vec![stored],
-    };
-    Vault::create(
-        dir.clone(),
-        &passphrase(),
-        KdfParams::FLOOR,
-        &contents.encode().unwrap(),
-    )
-    .unwrap();
-}
-
-#[test]
-fn a_vault_of_phase_4_is_opened_with_identifiers_and_an_empty_message_store() {
-    run(async {
-        let network = MockNetwork::new();
-        let b = node(&network, 2).await;
-        let dir = MemoryDir::new();
-        phase_4_vault(&dir, &b);
-        assert!(dir.read(MESSAGES, MAX_VAULT_FILE_LEN).unwrap().is_none());
-        let (installation, _) = Installation::open(Box::new(dir.clone()), &passphrase()).unwrap();
-        let identity = installation.identities().into_iter().next().unwrap();
-        let first = (
-            identity.id(),
-            identity.contact_id(b.identity.identity()).unwrap(),
-        );
-        assert!(dir.read(MESSAGES, MAX_VAULT_FILE_LEN).unwrap().is_some());
-        drop((identity, installation));
-        // The identifiers were written: the same ones the next time.
-        let (installation, _) = Installation::open(Box::new(dir.clone()), &passphrase()).unwrap();
-        let identity = installation.identities().into_iter().next().unwrap();
-        assert_eq!(
-            (
-                identity.id(),
-                identity.contact_id(b.identity.identity()).unwrap()
-            ),
-            first
-        );
-        let (_, plaintext, _) = Vault::open(dir.clone(), &passphrase()).unwrap();
-        assert_eq!(
-            Contents::decode(&plaintext).unwrap().version,
-            PayloadVersion::V2
-        );
-    });
-}
-
 #[test]
 fn a_vault_with_identities_and_no_message_store_opens_and_says_so() {
     run(async {
@@ -887,32 +811,34 @@ fn a_vault_with_identities_and_no_message_store_opens_and_says_so() {
 }
 
 #[test]
-fn a_vault_of_phase_4_beside_a_store_with_messages_is_refused() {
-    run(async {
-        let network = MockNetwork::new();
-        let b = node(&network, 2).await;
-        let dir = MemoryDir::new();
-        phase_4_vault(&dir, &b);
-        let old = dir.read(VAULT, MAX_VAULT_FILE_LEN).unwrap().unwrap();
-        let (installation, _) = Installation::open(Box::new(dir.clone()), &passphrase()).unwrap();
-        let identity = installation.identities().into_iter().next().unwrap();
-        let at_a = identity.contact_id(b.identity.identity()).unwrap();
-        identity.queue_message(at_a, text("kept")).await.unwrap();
-        drop((identity, installation));
-        // The vault of before the upgrade is put back beside the store.
-        dir.overwrite(VAULT, &old).unwrap();
-        let store = dir.read(MESSAGES, MAX_VAULT_FILE_LEN).unwrap().unwrap();
-        assert_eq!(
-            Installation::open(Box::new(dir.clone()), &passphrase()).err(),
-            Some(InstallationError::MessageStore)
-        );
-        // Neither file was changed.
-        assert_eq!(dir.read(VAULT, MAX_VAULT_FILE_LEN).unwrap().unwrap(), old);
-        assert_eq!(
-            dir.read(MESSAGES, MAX_VAULT_FILE_LEN).unwrap().unwrap(),
-            store
-        );
-    });
+fn a_classical_profile_beside_its_message_store_is_refused_unchanged() {
+    // The data directory of a build of the classical protocol: a vault of
+    // format 1 and a message store beside it. It is told by the first ten
+    // bytes of the vault, refused with an outcome of its own, and nothing
+    // in the directory is read further, changed, made or removed (PQ-17).
+    let dir = MemoryDir::new();
+    let mut vault = b"MNLTVLT\0\x00\x01".to_vec();
+    vault.extend_from_slice(&[0x5A; 200]);
+    let store = vec![0xC3; 300];
+    dir.write_new(VAULT, &vault).unwrap();
+    dir.write_new(MESSAGES, &store).unwrap();
+    let names = dir.names();
+    let steps = dir.steps();
+    assert_eq!(
+        Installation::open(Box::new(dir.clone()), &passphrase()).err(),
+        Some(InstallationError::ClassicalProfile)
+    );
+    assert_eq!(
+        Installation::create(Box::new(dir.clone()), &passphrase(), KdfParams::FLOOR).err(),
+        Some(InstallationError::ClassicalProfile)
+    );
+    assert_eq!(dir.names(), names);
+    assert_eq!(dir.steps(), steps);
+    assert_eq!(dir.read(VAULT, MAX_VAULT_FILE_LEN).unwrap().unwrap(), vault);
+    assert_eq!(
+        dir.read(MESSAGES, MAX_VAULT_FILE_LEN).unwrap().unwrap(),
+        store
+    );
 }
 
 #[test]
@@ -939,30 +865,6 @@ fn a_crash_while_the_message_store_is_made_leaves_an_installation_that_opens() {
             for outcome in CrashOutcome::ALL {
                 let opened = Installation::open(Box::new(dir.restart(outcome)), &passphrase());
                 assert!(opened.is_ok(), "{step} {outcome:?} {:?}", opened.err());
-            }
-            if !crashed {
-                break;
-            }
-            step += 1;
-        }
-        // A vault of Phase 4: the store is made, then the vault written as
-        // version 2.
-        let network = MockNetwork::new();
-        let b = node(&network, 2).await;
-        let mut step = 1;
-        loop {
-            let dir = MemoryDir::new();
-            phase_4_vault(&dir, &b);
-            dir.crash_at(dir.steps() + step);
-            let opened = Installation::open(Box::new(dir.clone()), &passphrase());
-            let crashed = dir.crashed();
-            drop(opened);
-            for outcome in CrashOutcome::ALL {
-                let (installation, _) =
-                    Installation::open(Box::new(dir.restart(outcome)), &passphrase())
-                        .unwrap_or_else(|error| panic!("{step} {outcome:?} {error:?}"));
-                let identity = installation.identities().into_iter().next().unwrap();
-                assert!(identity.contact_id(b.identity.identity()).is_some());
             }
             if !crashed {
                 break;

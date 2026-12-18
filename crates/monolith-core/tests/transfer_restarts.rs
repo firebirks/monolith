@@ -35,13 +35,14 @@ use monolith_core::budget::Budgets;
 use monolith_core::identity::{Installation, LocalIdentity};
 use monolith_core::link::{Link, dial};
 use monolith_core::runtime::{Runtime, RuntimeOptions};
-use monolith_protocol::body::{FileChunk, Message, MessageId, TransferId};
+use monolith_protocol::body::{FileChunk, MessageId, TransferId};
 use monolith_protocol::limits::{
     MAX_FILE_CHUNK_LEN, RECONNECT_DELAY_INITIAL, RECONNECT_DELAY_MAX, RECONNECT_JITTER_PERCENT,
     TRANSFER_HOLD,
 };
-use monolith_protocol::session::Action;
 use monolith_protocol::text::{ChatText, Filename};
+use monolith_protocol::v1::body::Message;
+use monolith_protocol::v1::session::Action;
 use monolith_storage::StorageError;
 use monolith_storage::dir::{CrashOutcome, MemoryDir, TRANSFERS, VaultDir};
 use monolith_storage::vault::{KdfParams, Passphrase};
@@ -242,7 +243,8 @@ async fn hand_link(network: &MockNetwork, to: &Node, by: &Node) -> Link<DuplexSt
         &network.backend(),
         &Budgets::new(),
         by.identity(),
-        &to.identity().card(),
+        to.identity().identity(),
+        || true,
     )
     .await
     .unwrap();
@@ -254,6 +256,13 @@ async fn hand_link(network: &MockNetwork, to: &Node, by: &Node) -> Link<DuplexSt
     loop {
         let arrived = link.receive().await.unwrap();
         if arrived.received().actions.contains(&Action::Confirmed) {
+            // The runtime that answered sends its credential once the
+            // session is confirmed (`docs/PROTOCOL.md` section 8.8).
+            let update = link.receive().await.unwrap();
+            assert!(matches!(
+                update.received().message,
+                Message::EndpointUpdate(_)
+            ));
             return link;
         }
     }
@@ -267,11 +276,17 @@ fn spawned_link(
     by: &Node,
 ) -> tokio::task::JoinHandle<Link<DuplexStream>> {
     let network = network.clone();
-    let (card, identity) = (to.identity().card(), by.identity().clone());
+    let (contact, identity) = (*to.identity().identity(), by.identity().clone());
     tokio::spawn(async move {
-        let established = dial(&network.backend(), &Budgets::new(), &identity, &card)
-            .await
-            .unwrap();
+        let established = dial(
+            &network.backend(),
+            &Budgets::new(),
+            &identity,
+            &contact,
+            || true,
+        )
+        .await
+        .unwrap();
         let mut link = established.link;
         for action in established.first {
             assert_eq!(action, Action::SendContactAccept);
@@ -280,6 +295,13 @@ fn spawned_link(
         loop {
             let arrived = link.receive().await.unwrap();
             if arrived.received().actions.contains(&Action::Confirmed) {
+                // The runtime that answered sends its credential once the
+                // session is confirmed (`docs/PROTOCOL.md` section 8.8).
+                let update = link.receive().await.unwrap();
+                assert!(matches!(
+                    update.received().message,
+                    Message::EndpointUpdate(_)
+                ));
                 return link;
             }
         }
@@ -2530,7 +2552,8 @@ fn a_transfer_store_that_cannot_be_written_stops_everything_until_a_restart() {
             &network.backend(),
             &Budgets::new(),
             a.identity(),
-            &b.identity().card(),
+            b.identity().identity(),
+            || true,
         )
         .await
         {

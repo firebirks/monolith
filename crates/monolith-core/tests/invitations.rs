@@ -19,17 +19,16 @@ use common::{
 use monolith_core::contacts::StoreError;
 use monolith_core::identity::Installation;
 use monolith_core::requests::Dropped;
-use monolith_identity::{EndpointEpoch, IdentitySecretKey};
-use monolith_protocol::body::Message;
-use monolith_protocol::card::EndpointSet;
-use monolith_protocol::card::{ContactCard, InvitationCapability};
-use monolith_protocol::contact::{RecordKind, RequestMode};
+use monolith_identity::v1::{label, labelled_hash};
+use monolith_protocol::card::InvitationCapability;
+use monolith_protocol::contact::RequestMode;
 use monolith_protocol::limits::{
     MAX_ACTIVE_INVITATIONS, MAX_CONTACTS, MAX_PENDING_REQUESTS_PER_INVITATION,
 };
-use monolith_protocol::session::Action;
 use monolith_protocol::text::DisplayName;
-use monolith_session::{LocalParty, TransportSecretKey};
+use monolith_protocol::v1::body::Message;
+use monolith_protocol::v1::session::Action;
+use monolith_protocol::v1::{Card, RecordKind};
 use monolith_storage::dir::{CrashOutcome, MemoryDir};
 use monolith_storage::vault::{KdfParams, Passphrase};
 use monolith_tor::MockNetwork;
@@ -47,9 +46,9 @@ struct Asked {
 
 /// `from` imports `card` of `to`, dials it, and sends its request with the
 /// capability the card carries.
-async fn ask(from: &Node, to: &mut Node, card: &ContactCard) -> Asked {
+async fn ask(from: &Node, to: &mut Node, card: &Card) -> Asked {
     from.identity.import(card).await.unwrap();
-    let (asking, answering) = dial_and_answer(from, card, to).await;
+    let (asking, answering) = dial_and_answer(from, card.identity(), to).await;
     let (mut asking, mut answering) = (asking.unwrap(), answering.unwrap());
     assert_eq!(asking.first, vec![Action::SendContactRequest]);
     send_first(&mut asking, &from.identity).await;
@@ -88,8 +87,8 @@ fn t_inv_1_to_4_cards_with_capabilities_admit_requests_until_revoked() {
         // queued.
         let (a, card_a) = bob.identity.create_invitation(None).await.unwrap();
         let (b, card_b) = bob.identity.create_invitation(None).await.unwrap();
-        assert!(card_a.invitation().is_some() && card_b.invitation().is_some());
-        assert_ne!(card_a.invitation(), card_b.invitation());
+        assert!(card_a.capability().is_some() && card_b.capability().is_some());
+        assert_ne!(card_a.capability(), card_b.capability());
         assert_eq!(card_a.identity(), card_b.identity());
         assert_eq!(bob.identity.invitations().len(), 2);
         let (alice, carol) = (node(&network, 1).await, node(&network, 3).await);
@@ -141,24 +140,10 @@ fn t_inv_5_and_6_every_dropped_request_looks_like_a_queued_one() {
         let (_, card_b) = bob.identity.create_invitation(None).await.unwrap();
         bob.identity.revoke_invitation(a).await.unwrap();
         // A capability that was never issued, and one of another identity.
-        let never = ContactCard::sign(
-            &IdentitySecretKey::from_seed(&[2; 32]),
-            *card_b.transport(),
-            card_b.epoch(),
-            card_b.endpoints().clone(),
-            Some(InvitationCapability::from_bytes([0x5A; 16])),
-        )
-        .unwrap();
+        let never = card_b.with_capability(Some(InvitationCapability::from_bytes([0x5A; 16])));
         let mut carol = node(&network, 3).await;
         let (_, carols) = carol.identity.create_invitation(None).await.unwrap();
-        let foreign = ContactCard::sign(
-            &IdentitySecretKey::from_seed(&[2; 32]),
-            *card_b.transport(),
-            card_b.epoch(),
-            card_b.endpoints().clone(),
-            carols.invitation().cloned(),
-        )
-        .unwrap();
+        let foreign = card_b.with_capability(carols.capability().cloned());
         let valid = ask(&node(&network, 10).await, &mut bob, &card_b).await;
         let revoked = ask(&node(&network, 11).await, &mut bob, &card_a).await;
         let unknown = ask(&node(&network, 12).await, &mut bob, &never).await;
@@ -276,9 +261,9 @@ fn t_inv_10_another_capability_for_the_same_statement() {
             .identity
             .contact(bob.identity.identity())
             .unwrap()
-            .credentials
+            .held
             .unwrap();
-        assert_eq!(held.invitation(), card_b.invitation());
+        assert_eq!(held.credentials().invitation(), card_b.capability());
         assert_eq!(ask(&alice, &mut bob, &card_b).await.decided, Some(Ok(())));
         // Without a capability, the next request has none.
         let plain = bob.identity.card();
@@ -288,8 +273,9 @@ fn t_inv_10_another_capability_for_the_same_statement() {
                 .identity
                 .contact(bob.identity.identity())
                 .unwrap()
-                .credentials
+                .held
                 .unwrap()
+                .credentials()
                 .invitation(),
             None
         );
@@ -458,21 +444,23 @@ fn an_invitation_is_handed_out_only_once_it_is_durable() {
     });
 }
 
-/// The card of contact number `n`, an identity of no node.
-fn filler(n: usize) -> ContactCard {
-    let mut seed = [0xF1_u8; 32];
-    seed[..8].copy_from_slice(&(n as u64).to_be_bytes());
-    let mut transport = [0xF2_u8; 32];
-    transport[..8].copy_from_slice(&(n as u64).to_be_bytes());
-    LocalParty::issue(
-        &IdentitySecretKey::from_seed(&seed),
-        TransportSecretKey::from_bytes(&transport).unwrap(),
-        EndpointEpoch::FIRST,
-        EndpointSet::single(common::elsewhere()),
+/// The card of contact number `n`, an identity of no node: a card of an
+/// identity made from a number, with its check bytes (`docs/PROTOCOL.md`
+/// section 11.2). A card is a claim, not signed: no log is needed to hold
+/// one as a requested contact.
+fn filler(n: usize) -> Card {
+    let mut bytes = Card::for_credential(
+        common::credential(1, 1, 1, common::elsewhere()).credential(),
+        None,
     )
-    .unwrap()
-    .card()
-    .clone()
+    .encode()
+    .to_vec();
+    bytes[2..10].copy_from_slice(&(n as u64).to_be_bytes());
+    bytes[10] = 0xF1;
+    let body = bytes.len() - 4;
+    let check = labelled_hash(label::CARD_CHECK, &[&bytes[..body]]);
+    bytes[body..].copy_from_slice(&check[..4]);
+    Card::decode(&bytes).unwrap()
 }
 
 #[test]
@@ -517,18 +505,19 @@ fn a_request_stays_pending_when_answering_it_fails() {
 }
 
 #[test]
-fn an_invitation_card_states_the_key_that_answers_when_it_is_returned() {
-    // Bob creates an invitation while his switch to a new key is being
-    // made durable in the same write. The card he gets states the key he
-    // answers with then, not the one he answered with when he asked.
+fn an_invitation_card_states_the_keys_that_answer_when_it_is_returned() {
+    // Bob, a new identity, creates an invitation while his switch to new
+    // transport keys is being made durable in the same write. The card he
+    // gets states the keys he answers with then, not those he answered
+    // with when he asked.
     run(async {
         let network = MockNetwork::new();
         let dir = MemoryDir::new();
         let passphrase = Passphrase::new("invitations test").unwrap();
         let installation =
             Installation::create(Box::new(dir.clone()), &passphrase, KdfParams::FLOOR).unwrap();
-        let bob = node_in(installation, &network, 2, 2, 1).await;
-        bob.identity.begin_rotation().await.unwrap();
+        let bob = common::fresh_in(installation, &network).await;
+        bob.identity.begin_change().await.unwrap();
         let old = bob.card();
 
         dir.hold_writes();
@@ -539,7 +528,7 @@ fn an_invitation_card_states_the_key_that_answers_when_it_is_returned() {
         let switching = bob.identity.clone();
         let switch = tokio::spawn(async move {
             switching
-                .switch_rotation(switching.rotation_id().unwrap(), true)
+                .switch_change(switching.change_id().unwrap(), true)
                 .await
         });
         tokio::task::yield_now().await;
@@ -547,7 +536,10 @@ fn an_invitation_card_states_the_key_that_answers_when_it_is_returned() {
         let (_, card) = create.await.unwrap().unwrap();
         assert!(switch.await.unwrap().unwrap());
         assert_ne!(bob.card(), old);
-        assert_eq!(card.transport(), bob.card().transport());
+        assert_eq!(
+            card.transport_commitment(),
+            bob.card().transport_commitment()
+        );
     });
 }
 
@@ -607,7 +599,7 @@ fn what_arrived_counts_once() {
         let carol = node(&network, 3).await;
         let card = bob.identity.card();
         carol.identity.import(&card).await.unwrap();
-        let (asking, answering) = dial_and_answer(&carol, &card, &mut bob).await;
+        let (asking, answering) = dial_and_answer(&carol, card.identity(), &mut bob).await;
         let (mut asking, mut answering) = (asking.unwrap(), answering.unwrap());
         send_first(&mut asking, &carol.identity).await;
         let received = answering.link.receive().await.unwrap();
@@ -657,8 +649,8 @@ fn a_labelled_invitation_is_made_once_and_found_again() {
         let (other, other_card) = second.await.unwrap().unwrap();
         assert_eq!(id, other);
         assert_eq!(card, other_card);
-        assert!(card.invitation().is_some());
-        assert_ne!(card.invitation(), dana_card.invitation());
+        assert!(card.capability().is_some());
+        assert_ne!(card.capability(), dana_card.capability());
         assert_eq!(bob.identity.invitations().len(), 2);
         assert_eq!(
             bob.identity
@@ -679,17 +671,17 @@ fn a_labelled_invitation_is_made_once_and_found_again() {
             Installation::open(Box::new(dir.restart(CrashOutcome::ALL[0])), &passphrase).unwrap();
         let again = reopened.identities()[0].clone();
         let (_, found) = again.labelled_invitation(label.clone()).await.unwrap();
-        assert_eq!(found.invitation(), card.invitation());
+        assert_eq!(found.capability(), card.capability());
         assert_eq!(again.invitations().len(), 2);
 
         // Revoked: the next one is new, and the other invitation stays.
         bob.identity.revoke_invitation(id).await.unwrap();
         let (renewed, renewed_card) = bob.identity.labelled_invitation(label).await.unwrap();
         assert_ne!(renewed, id);
-        assert_ne!(renewed_card.invitation(), card.invitation());
+        assert_ne!(renewed_card.capability(), card.capability());
         assert_eq!(
-            bob.identity.invitation_card(dana).unwrap().invitation(),
-            dana_card.invitation()
+            bob.identity.invitation_card(dana).unwrap().capability(),
+            dana_card.capability()
         );
         assert_eq!(bob.identity.invitations().len(), 2);
     });
@@ -741,7 +733,7 @@ fn an_invitation_the_user_labelled_my_card_is_the_one_taken() {
             .await
             .unwrap();
         assert_eq!(taken, first);
-        assert_eq!(card.invitation(), first_card.invitation());
+        assert_eq!(card.capability(), first_card.capability());
         assert_eq!(bob.identity.invitations().len(), 2);
 
         // A request through it counts against that invitation.
@@ -764,13 +756,13 @@ fn an_invitation_the_user_labelled_my_card_is_the_one_taken() {
             .await
             .unwrap();
         assert_eq!(taken, second);
-        assert_eq!(card.invitation(), second_card.invitation());
+        assert_eq!(card.capability(), second_card.capability());
         bob.identity.revoke_invitation(second).await.unwrap();
         let (made, card) = bob.identity.labelled_invitation(label).await.unwrap();
         assert_ne!(made, first);
         assert_ne!(made, second);
-        assert_ne!(card.invitation(), first_card.invitation());
-        assert_ne!(card.invitation(), second_card.invitation());
+        assert_ne!(card.capability(), first_card.capability());
+        assert_ne!(card.capability(), second_card.capability());
         assert_eq!(bob.identity.invitations().len(), 1);
     });
 }

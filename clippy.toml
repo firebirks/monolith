@@ -12,7 +12,7 @@ arithmetic-side-effects-allowed = ["egui::Pos2", "egui::Vec2", "egui::Rect", "eg
 # Nothing is resolved locally: Tor receives onion names itself, and every
 # local endpoint is an address or a socket path (invariant S3).
 disallowed-methods = [
-    { path = "signature::Verifier::verify", reason = "use IdentityPublicKey::verify, which verifies strictly" },
+    { path = "signature::Verifier::verify", reason = "verify Ed25519 with verify_strict, as CompositePublicKey::verify does" },
     { path = "std::net::ToSocketAddrs::to_socket_addrs", reason = "no local name resolution (S3)" },
     { path = "tokio::net::lookup_host", reason = "no local name resolution (S3)" },
     { path = "tokio::sync::mpsc::unbounded_channel", reason = "every channel is bounded (S12)" },

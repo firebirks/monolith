@@ -22,7 +22,7 @@
 //! change     transport secret [96], credential [5079], switched u8
 //! invitation capability [16], presence + label
 //! contact    contact id [16], kind u8 (1 requested, 2 accepted),
-//!            identity [32], log, presence + event (second history),
+//!            identity [32], dial endpoint [32], log, presence + event (second history),
 //!            presence + not kept (count u64, head [32], abandoned u8),
 //!            active, presence + credential (authorized successor),
 //!            presence + credential (pending successor), imported u8,
@@ -39,8 +39,8 @@
 //! inception ([`KeyLog::new`]), so that only a valid log makes a key state;
 //! a second history is checked against it; every credential verifies under
 //! the event of that log it names; the records of contacts are rebuilt with
-//! [`HeldIdentity::restore`]; an authority secret has to be the one of the
-//! head. A reader that meets a version or a tag it does not know refuses the
+//! [`HeldIdentity::restore`]; an authority secret, if there is one, has to
+//! be the one of the head. A reader that meets a version or a tag it does not know refuses the
 //! payload, and every count is checked against what is left of it before
 //! anything is allocated.
 //!
@@ -56,11 +56,12 @@ use monolith_identity::v1::{
     COMPOSITE_SECRET_KEY_LEN, CompositeSecretKey, EVENT_LEN, IDENTITY_LEN, Identity, KeyEvent,
     KeyLog, SecondHistory,
 };
+use monolith_identity::{ONION_SERVICE_KEY_LEN, OnionServiceKey};
 use monolith_protocol::card::InvitationCapability;
 use monolith_protocol::codec::{Reader, Writer};
 use monolith_protocol::contact::RequestMode;
 use monolith_protocol::limits::{
-    INVITATION_CAPABILITY_LEN, MAX_DISPLAY_NAME_LEN, MAX_VAULT_FILE_LEN,
+    INVITATION_CAPABILITY_LEN, MAX_ACTIVE_INVITATIONS, MAX_DISPLAY_NAME_LEN, MAX_VAULT_FILE_LEN,
 };
 use monolith_protocol::text::DisplayName;
 use monolith_protocol::v1::limits::VAULT_USER_RESERVE;
@@ -111,6 +112,50 @@ pub const CONTACT_RESERVE: usize = EVENT_LEN + NOT_KEPT_LEN;
 /// The head of a log that was not kept, as stored.
 const NOT_KEPT_LEN: usize = 8 + 32 + 1;
 
+/// What the payload counts before its identities: version, length and the
+/// count of identities.
+pub const PAYLOAD_ACCOUNTED_BASE: usize = 2 + 4 + 2;
+
+/// What a blocked or declined identity counts.
+pub const LISTED_ACCOUNTED_LEN: usize = IDENTITY_LEN;
+
+/// What a local identity counts without its contacts and the identities it
+/// blocked or declined, with `events` events in its log: every part of it
+/// that is not its log at its largest (a change of transport keys, the
+/// evidence of a second history, the label, a full set of invitations), so
+/// that only a change of its log needs room (P14).
+pub const fn identity_accounted_len(events: usize) -> usize {
+    const FIXED: usize = 1
+        + RECORD_ID_LEN
+        + IDENTITY_LEN
+        + 1
+        + 1
+        + 4
+        + (1 + EVENT_LEN)
+        + (1 + COMPOSITE_SECRET_KEY_LEN)
+        + TRANSPORT_SECRET_LEN
+        + CREDENTIAL_LEN
+        + (1 + ONION_SECRET_LEN)
+        + (1 + COMMITMENT_LEN)
+        + (1 + TRANSPORT_SECRET_LEN + CREDENTIAL_LEN + 1)
+        + 1
+        + (1 + 2 + MAX_DISPLAY_NAME_LEN)
+        + 1
+        + MAX_ACTIVE_INVITATIONS * (INVITATION_CAPABILITY_LEN + 1 + 2 + MAX_DISPLAY_NAME_LEN)
+        + 2
+        + 2
+        + 2;
+    FIXED.saturating_add(events.saturating_mul(EVENT_LEN))
+}
+
+/// What the record of a contact counts against the limits of P14: its
+/// length without the evidence of a second history and the head of a log
+/// not kept, and [`CONTACT_RESERVE`] for them, so that marking a contact
+/// never needs more room than it had.
+pub fn contact_accounted_len(held: &HeldIdentity, alias: Option<&DisplayName>) -> usize {
+    total(&[contact_base_len(held, alias), CONTACT_RESERVE])
+}
+
 const _: () = assert!(MAX_FILE_LEN as u64 == MAX_VAULT_FILE_LEN);
 const _: () = assert!(MAX_PAYLOAD_LEN.is_multiple_of(PADDING_BLOCK));
 const _: () = assert!(MAX_PAYLOAD_LEN + HEADER_LEN + 16 <= MAX_FILE_LEN);
@@ -140,7 +185,9 @@ pub struct StoredIdentity {
     /// What the user did with the kit of the head of [`Self::log`].
     pub kit: KitState,
     /// The authority keys of the head of [`Self::log`]. `None` once the
-    /// identity is abandoned, and only then.
+    /// identity is abandoned, and on a device restored from a backup once
+    /// it took a later head from a contact: it signs nothing with the keys
+    /// of the backup.
     pub authority: Option<CompositeSecretKey>,
     /// The secret of the transport keys that answer now.
     pub transport: Zeroizing<[u8; TRANSPORT_SECRET_LEN]>,
@@ -195,7 +242,7 @@ pub struct StoredChange {
 }
 
 /// One member of the active set of invitation capabilities.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredInvitation {
     /// The capability.
     pub capability: InvitationCapability,
@@ -204,7 +251,7 @@ pub struct StoredInvitation {
 }
 
 /// A requested or accepted contact.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredContact {
     /// The durable identifier of the record.
     pub id: ContactId,
@@ -213,6 +260,9 @@ pub struct StoredContact {
     /// What is held of the identity: its log, a conflict, its credentials,
     /// a card imported and not yet fetched, the head of a log not kept.
     pub held: HeldIdentity,
+    /// The endpoint the user confirmed for dialing (`docs/PROTOCOL.md`
+    /// section 11.4, dialing): only a credential that states it is dialed.
+    pub dial: OnionServiceKey,
     /// The user verified the fingerprint out of band.
     pub verified: bool,
     /// The user's local name for the contact. Never sent.
@@ -587,7 +637,7 @@ impl Contents {
         self.identities
             .iter()
             .map(StoredIdentity::accounted_len)
-            .fold(6 + 2, usize::saturating_add)
+            .fold(PAYLOAD_ACCOUNTED_BASE, usize::saturating_add)
     }
 
     /// Decodes a payload, verifying every log, evidence and credential in
@@ -725,11 +775,20 @@ impl StoredIdentity {
             .fold(self.own_len(), usize::saturating_add)
     }
 
-    fn accounted_len(&self) -> usize {
-        self.contacts
-            .iter()
-            .map(StoredContact::accounted_len)
-            .fold(self.own_len(), usize::saturating_add)
+    /// What the identity counts against the limits of P14: its own part at
+    /// its largest but for its log ([`identity_accounted_len`]), every
+    /// contact as [`contact_accounted_len`] counts it, and every blocked or
+    /// declined identity.
+    pub fn accounted_len(&self) -> usize {
+        let listed = self
+            .blocked
+            .len()
+            .saturating_add(self.declined.len())
+            .saturating_mul(LISTED_ACCOUNTED_LEN);
+        self.contacts.iter().map(StoredContact::accounted_len).fold(
+            identity_accounted_len(self.log.events().len()).saturating_add(listed),
+            usize::saturating_add,
+        )
     }
 
     fn decode(reader: &mut Reader<'_>) -> Result<Self, StorageError> {
@@ -753,12 +812,14 @@ impl StoredIdentity {
         } else {
             None
         };
-        // The authority keys are the head's, and there are none once the
-        // identity is abandoned.
+        // The authority keys are the head's. There are none once the
+        // identity is abandoned, and none on a device restored from a
+        // backup once it learned a later head: those of the backup sign
+        // nothing more.
         let matches = match (&authority, log.head().authority_keys()) {
             (Some(secret), Some(public)) => secret.public_key() == public,
-            (None, None) => true,
-            _ => false,
+            (Some(_), None) => false,
+            (None, _) => true,
         };
         if !matches {
             return Err(StorageError::BadFormat);
@@ -844,6 +905,7 @@ impl StoredContact {
         writer.raw(self.id.as_bytes());
         writer.u8(kind_code(self.kind)?);
         writer.raw(held.identity().as_bytes());
+        writer.raw(self.dial.as_bytes());
         put_log(writer, held.log())?;
         put_conflict(writer, held.conflict());
         writer.presence(held.not_kept().is_some());
@@ -887,56 +949,24 @@ impl StoredContact {
             self.held.conflict().map_or(0, |_| EVENT_LEN),
             self.held.not_kept().map_or(0, |_| NOT_KEPT_LEN),
         ];
-        total(&[self.base_len(), total(&marks)])
-    }
-
-    /// What the record counts against the limits of P14: its length without
-    /// the evidence of a second history and the head of a log not kept, and
-    /// [`CONTACT_RESERVE`] for them, so that marking a contact never needs
-    /// more room than it had.
-    pub fn accounted_len(&self) -> usize {
-        total(&[self.base_len(), CONTACT_RESERVE])
-    }
-
-    /// The length without the evidence of a second history and the head of
-    /// a log not kept, their presence bytes included.
-    fn base_len(&self) -> usize {
-        let held = &self.held;
-        let credentials = held.credentials();
-        let active = match credentials.active() {
-            ActiveCredential::Card(card) => card_len(card),
-            ActiveCredential::Credential(_) => CREDENTIAL_LEN,
-        };
         total(&[
-            RECORD_ID_LEN,
-            1,
-            IDENTITY_LEN,
-            log_len(held.log()),
-            1,
-            1,
-            1,
-            active,
-            optional_len(credentials.authorized_successor().is_some(), CREDENTIAL_LEN),
-            optional_len(credentials.pending_successor().is_some(), CREDENTIAL_LEN),
-            1,
-            optional_len(credentials.retired().is_some(), COMMITMENT_LEN),
-            optional_len(
-                credentials.invitation().is_some(),
-                INVITATION_CAPABILITY_LEN,
-            ),
-            1,
-            held.imported_card().map_or(0, card_len),
-            1,
-            label_len(self.alias.as_ref()),
-            1,
-            1,
+            contact_base_len(&self.held, self.alias.as_ref()),
+            total(&marks),
         ])
+    }
+
+    /// What the record counts against the limits of P14
+    /// ([`contact_accounted_len`]).
+    pub fn accounted_len(&self) -> usize {
+        contact_accounted_len(&self.held, self.alias.as_ref())
     }
 
     fn decode(reader: &mut Reader<'_>) -> Result<Self, StorageError> {
         let id = ContactId::from_bytes(get_id(reader)?)?;
         let kind = get_kind(reader)?;
         let identity = get_identity(reader)?;
+        let dial =
+            OnionServiceKey::from_bytes(&reader.array::<32>().map_err(format)?).map_err(format)?;
         let log = get_log(reader, &identity)?;
         let conflict = get_conflict(reader, log.as_ref())?;
         let not_kept = if get_flag(reader)? {
@@ -987,11 +1017,49 @@ impl StoredContact {
             id,
             kind,
             held,
+            dial,
             verified,
             alias,
             announced,
             promoted,
         })
+    }
+}
+
+/// The length of the record of a contact without the evidence of a second
+/// history and the head of a log not kept, their presence bytes included.
+fn contact_base_len(held: &HeldIdentity, alias: Option<&DisplayName>) -> usize {
+    {
+        let credentials = held.credentials();
+        let active = match credentials.active() {
+            ActiveCredential::Card(card) => card_len(card),
+            ActiveCredential::Credential(_) => CREDENTIAL_LEN,
+        };
+        total(&[
+            RECORD_ID_LEN,
+            1,
+            IDENTITY_LEN,
+            ONION_SERVICE_KEY_LEN,
+            log_len(held.log()),
+            1,
+            1,
+            1,
+            active,
+            optional_len(credentials.authorized_successor().is_some(), CREDENTIAL_LEN),
+            optional_len(credentials.pending_successor().is_some(), CREDENTIAL_LEN),
+            1,
+            optional_len(credentials.retired().is_some(), COMMITMENT_LEN),
+            optional_len(
+                credentials.invitation().is_some(),
+                INVITATION_CAPABILITY_LEN,
+            ),
+            1,
+            held.imported_card().map_or(0, card_len),
+            1,
+            label_len(alias),
+            1,
+            1,
+        ])
     }
 }
 

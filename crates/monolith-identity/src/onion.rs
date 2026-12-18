@@ -136,7 +136,6 @@ impl fmt::Debug for ServiceId {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::IdentitySecretKey;
 
     /// The example address of the onion service specification, section
     /// "Encoding onion addresses". Its checksum and version were checked
@@ -144,7 +143,7 @@ mod tests {
     const SPEC_ADDRESS: &str = "pg6mmjiyjmcrsslvykfwnntlaru7p5svn6y2ymmju6nubxndf4pscryd";
 
     fn key(seed: u8) -> OnionServiceKey {
-        let public = IdentitySecretKey::from_seed(&[seed; 32]).public_key();
+        let public = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]).verifying_key();
         OnionServiceKey::from_bytes(public.as_bytes()).unwrap()
     }
 

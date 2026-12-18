@@ -1,4 +1,4 @@
-//! The vault file: version 1 of `docs/STORAGE.md` section 3.
+//! The vault file: format version 2 of `docs/STORAGE.md` section 3.
 //!
 //! A vault is one file, rewritten whole and replaced atomically. Its
 //! payload is encrypted with XChaCha20-Poly1305 under a key derived by
@@ -26,8 +26,17 @@ use crate::dir::{VAULT, VAULT_NEW, VaultDir};
 /// The first eight bytes of a vault.
 const MAGIC: [u8; 8] = *b"MNLTVLT\0";
 
-/// The format version this build writes and reads.
-pub const FORMAT_VERSION: u16 = 1;
+/// The format version this build writes and reads. Version 1 was the
+/// vault of the classical protocol, which this build recognizes and does
+/// not read (PQ-17).
+pub const FORMAT_VERSION: u16 = 2;
+
+/// The format version of a vault of the classical protocol.
+const CLASSICAL_FORMAT_VERSION: u16 = 1;
+
+/// What is read of a file to tell a classical vault: the magic and the
+/// format version.
+pub const PROFILE_CHECK_LEN: usize = 10;
 
 /// The KDF identifier for Argon2id, version 0x13.
 const KDF_ARGON2ID: u8 = 1;
@@ -360,6 +369,9 @@ impl<D: VaultDir> core::fmt::Debug for Vault<D> {
 impl<D: VaultDir> Vault<D> {
     /// Creates a vault in `dir` with `plaintext` as its payload.
     ///
+    /// Fails with [`StorageError::ClassicalProfile`] beside a vault of the
+    /// classical protocol, which is left as it is.
+    ///
     /// The new file is written as `vault.new`, flushed, and given the name
     /// `vault` by a link, which fails if a vault exists: a vault is never
     /// created over another one, and `vault` never exists partly written.
@@ -371,6 +383,7 @@ impl<D: VaultDir> Vault<D> {
         params: KdfParams,
         plaintext: &[u8],
     ) -> Result<Self, StorageError> {
+        check_profile(&dir)?;
         if dir.read(VAULT, MAX_VAULT_FILE_LEN)?.is_some()
             || dir.read(VAULT_NEW, MAX_VAULT_FILE_LEN)?.is_some()
         {
@@ -410,10 +423,16 @@ impl<D: VaultDir> Vault<D> {
     /// A file that does not authenticate is never deleted or overwritten.
     /// A wrong passphrase and a changed file are the same error,
     /// [`StorageError::AuthenticationFailed`].
+    ///
+    /// Before anything else, the first ten bytes of `vault` and of
+    /// `vault.new` are read, and nothing more of a file of the classical
+    /// format: [`StorageError::ClassicalProfile`], with nothing changed or
+    /// removed (PQ-17).
     pub fn open(
         dir: D,
         passphrase: &Passphrase,
     ) -> Result<(Self, Zeroizing<Vec<u8>>, Recovery), StorageError> {
+        check_profile(&dir)?;
         let current = dir.read(VAULT, MAX_VAULT_FILE_LEN)?;
         let new = dir.read(VAULT_NEW, MAX_VAULT_FILE_LEN)?;
         match (current, new) {
@@ -477,6 +496,8 @@ impl<D: VaultDir> Vault<D> {
     }
 
     /// Authenticates and decrypts a whole vault file.
+    ///
+    /// The header is parsed before the passphrase is used.
     #[allow(clippy::type_complexity)]
     fn decrypt(
         passphrase: &Passphrase,
@@ -633,6 +654,29 @@ impl<D: VaultDir> Vault<D> {
         self.derived(TRANSFER_STAGING_INFO)
             .map(crate::blob::StagingKey::new)
     }
+}
+
+/// Fails with [`StorageError::ClassicalProfile`] if `vault` or `vault.new`
+/// in `dir` begins with the magic of a vault and the format version of the
+/// classical protocol. Only the first [`PROFILE_CHECK_LEN`] bytes of each
+/// are read, and nothing is changed.
+pub fn check_profile<D: VaultDir>(dir: &D) -> Result<(), StorageError> {
+    for name in [VAULT, VAULT_NEW] {
+        if let Some(start) = dir.read_start(name, PROFILE_CHECK_LEN)? {
+            if is_classical(&start) {
+                return Err(StorageError::ClassicalProfile);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Returns true if `start`, the first bytes of a file, are those of a vault
+/// of the classical protocol.
+fn is_classical(start: &[u8]) -> bool {
+    start.get(..8) == Some(MAGIC.as_slice())
+        && start.get(8..PROFILE_CHECK_LEN)
+            == Some(CLASSICAL_FORMAT_VERSION.to_be_bytes().as_slice())
 }
 
 /// Encrypts `buffer` in place under `key` and appends the tag; for the
@@ -929,6 +973,109 @@ mod tests {
         // Nothing was removed or replaced.
         assert_eq!(dir.read(VAULT, MAX_VAULT_FILE_LEN).unwrap(), Some(bad));
         assert_eq!(dir.read(VAULT_NEW, MAX_VAULT_FILE_LEN).unwrap(), Some(good));
+    }
+
+    /// A directory that refuses to give more than the start of a file.
+    struct StartOnly(MemoryDir);
+
+    impl VaultDir for StartOnly {
+        fn read(&self, name: &str, _max: u64) -> Result<Option<Vec<u8>>, StorageError> {
+            panic!("{name} read whole")
+        }
+        fn read_start(&self, name: &str, len: usize) -> Result<Option<Vec<u8>>, StorageError> {
+            assert_eq!(len, PROFILE_CHECK_LEN);
+            self.0.read_start(name, len)
+        }
+        fn write_new(&self, name: &str, _bytes: &[u8]) -> Result<(), StorageError> {
+            panic!("{name} written")
+        }
+        fn rename(&self, from: &str, _to: &str) -> Result<(), StorageError> {
+            panic!("{from} renamed")
+        }
+        fn link(&self, from: &str, _to: &str) -> Result<(), StorageError> {
+            panic!("{from} linked")
+        }
+        fn remove(&self, name: &str) -> Result<(), StorageError> {
+            panic!("{name} removed")
+        }
+        fn sync(&self) -> Result<(), StorageError> {
+            panic!("synced")
+        }
+        fn create_reserved(
+            &self,
+            name: &str,
+            _len: u64,
+            _margin: u64,
+        ) -> Result<Box<dyn crate::dir::BlobFile>, StorageError> {
+            panic!("{name} reserved")
+        }
+        fn open_blob(
+            &self,
+            name: &str,
+        ) -> Result<Option<Box<dyn crate::dir::BlobFile>>, StorageError> {
+            panic!("{name} opened")
+        }
+        fn list(&self) -> Result<Vec<String>, StorageError> {
+            panic!("listed")
+        }
+    }
+
+    /// The start of a vault of the classical protocol, and bytes after it
+    /// that no reader of this build may see.
+    fn classical_file() -> Vec<u8> {
+        let mut file = b"MNLTVLT\0".to_vec();
+        file.extend_from_slice(&1_u16.to_be_bytes());
+        file.extend_from_slice(&[0xA5; 4096]);
+        file
+    }
+
+    #[test]
+    fn a_classical_profile_is_told_by_ten_bytes_and_left_as_it_is() {
+        for names in [&[VAULT][..], &[VAULT_NEW], &[VAULT, VAULT_NEW]] {
+            let dir = MemoryDir::new();
+            for name in names {
+                dir.write_new(name, &classical_file()).unwrap();
+            }
+            let before = dir.names();
+            // Only the first ten bytes of each file are read, and nothing is
+            // written, renamed or removed.
+            assert_eq!(
+                check_profile(&StartOnly(dir.clone())),
+                Err(StorageError::ClassicalProfile)
+            );
+            assert_eq!(
+                Vault::open(dir.clone(), &passphrase()).err(),
+                Some(StorageError::ClassicalProfile)
+            );
+            assert_eq!(
+                Vault::create(dir.clone(), &passphrase(), KdfParams::FLOOR, b"x").err(),
+                Some(StorageError::ClassicalProfile)
+            );
+            assert_eq!(dir.names(), before);
+            for name in names {
+                assert_eq!(
+                    dir.read(name, MAX_VAULT_FILE_LEN).unwrap(),
+                    Some(classical_file())
+                );
+            }
+        }
+        // A file of nine bytes, the magic alone or another first byte is
+        // not a classical vault: it is no vault this build opens either.
+        for start in [&b"MNLTVLT\0\0"[..], b"MNLTVLT\0", b"XNLTVLT\0\0\x01"] {
+            let dir = MemoryDir::new();
+            dir.write_new(VAULT, start).unwrap();
+            assert_eq!(check_profile(&dir), Ok(()));
+            assert!(matches!(
+                Vault::open(dir.clone(), &passphrase()).err(),
+                Some(StorageError::BadFormat)
+            ));
+        }
+        // The vault of this build is not taken for one.
+        let dir = MemoryDir::new();
+        Vault::create(dir.clone(), &passphrase(), KdfParams::FLOOR, b"v2").unwrap();
+        assert_eq!(check_profile(&StartOnly(dir.clone())), Ok(()));
+        let file = dir.read(VAULT, MAX_VAULT_FILE_LEN).unwrap().unwrap();
+        assert_eq!(&file[8..10], &2_u16.to_be_bytes());
     }
 
     #[test]

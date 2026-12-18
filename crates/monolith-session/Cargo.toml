@@ -22,7 +22,6 @@ hkdf.workspace = true
 hmac.workspace = true
 ml-kem.workspace = true
 sha2.workspace = true
-snow.workspace = true
 x25519-dalek.workspace = true
 zeroize.workspace = true
 

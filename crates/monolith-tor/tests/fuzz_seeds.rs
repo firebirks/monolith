@@ -18,12 +18,12 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use monolith_identity::{IdentitySecretKey, OnionServiceKey, ServiceId};
+use monolith_identity::{OnionServiceKey, ServiceId};
 
 const TARGETS: [&str; 2] = ["tor_control_reply", "socks_reply"];
 
 fn service_id() -> String {
-    let key = IdentitySecretKey::from_seed(&[11; 32]).public_key();
+    let key = ed25519_dalek::SigningKey::from_bytes(&[11; 32]).verifying_key();
     ServiceId::from_key(&OnionServiceKey::from_bytes(key.as_bytes()).unwrap())
         .as_str()
         .to_owned()

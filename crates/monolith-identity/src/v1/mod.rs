@@ -6,16 +6,12 @@
 //! (RFC 10073, `id-MLDSA65-Ed25519-SHA512`). Sessions are authenticated by
 //! a pair of transport keys, X25519 and ML-KEM-1024.
 //!
-//! This module stands beside the classical types of the crate root while
-//! the product moves to Monolith Protocol v1. Nothing here accepts a
-//! classical key, signature or card, and nothing at the crate root accepts
-//! a value of this module. The X25519 and onion service key types of the
-//! crate root are used here because their rules (sections 10.1 and 10.2)
-//! are the same in both.
+//! The X25519 and onion service key types of the crate root are used here
+//! with the rules of sections 10.1 and 10.2.
 //!
-//! Unlike the classical layer, this module generates keys: authority keys,
-//! recovery kits and the 32 random bytes of every hedged ML-DSA signature
-//! come from the operating system's random source (section 10.6).
+//! This module generates keys: authority keys, recovery kits and the 32
+//! random bytes of every hedged ML-DSA signature come from the operating
+//! system's random source (section 10.6).
 
 mod composite;
 mod event;

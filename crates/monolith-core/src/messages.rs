@@ -32,7 +32,7 @@ use core::fmt;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
-use monolith_identity::IdentityPublicKey;
+use monolith_identity::v1::Identity;
 use monolith_protocol::body::MessageId;
 use monolith_protocol::limits::{
     MAX_CONVERSATION_STORE_LEN, MAX_CONVERSATIONS_PER_IDENTITY, MAX_LOCAL_IDENTITIES,
@@ -153,7 +153,7 @@ pub struct ConversationView {
     /// The contact record it belongs to.
     pub contact: ContactId,
     /// The remote identity of that record.
-    pub peer: IdentityPublicKey,
+    pub peer: Identity,
     /// Messages stored.
     pub messages: usize,
     /// Of those, queued.
@@ -172,7 +172,7 @@ struct Entry {
 
 #[derive(Clone, PartialEq, Eq)]
 struct Conversation {
-    peer: IdentityPublicKey,
+    peer: Identity,
     next_sequence: u64,
     /// Identifiers of received messages the user deleted, oldest first.
     forgotten: VecDeque<MessageId>,
@@ -190,7 +190,7 @@ struct Conversation {
 }
 
 impl Conversation {
-    fn new(peer: IdentityPublicKey) -> Self {
+    fn new(peer: Identity) -> Self {
         Self {
             peer,
             next_sequence: 1,
@@ -429,7 +429,7 @@ impl MessageState {
         &self,
         identity: &IdentityId,
         contact: &ContactId,
-        peer: &IdentityPublicKey,
+        peer: &Identity,
         len: usize,
     ) -> Result<Room, Refusal> {
         let held = self.identities.get(identity);
@@ -471,7 +471,7 @@ impl MessageState {
         &mut self,
         identity: IdentityId,
         contact: ContactId,
-        peer: IdentityPublicKey,
+        peer: Identity,
         room: &Room,
         entry: Entry,
     ) -> u64 {
@@ -521,7 +521,7 @@ impl MessageState {
         &mut self,
         identity: IdentityId,
         contact: ContactId,
-        peer: IdentityPublicKey,
+        peer: Identity,
         id: MessageId,
         text: ChatText,
         time: u64,
@@ -568,7 +568,7 @@ impl MessageState {
         &mut self,
         identity: IdentityId,
         contact: ContactId,
-        peer: IdentityPublicKey,
+        peer: Identity,
         id: MessageId,
         text: ChatText,
         time: u64,
@@ -649,7 +649,7 @@ impl MessageState {
     }
 
     /// The conversations of `identity` that have queued messages.
-    pub fn with_queue(&self, identity: &IdentityId) -> Vec<(ContactId, IdentityPublicKey)> {
+    pub fn with_queue(&self, identity: &IdentityId) -> Vec<(ContactId, Identity)> {
         self.identities
             .get(identity)
             .map(|held| {
@@ -817,9 +817,9 @@ impl MessageState {
     /// anything was dropped.
     pub fn reconcile(
         &mut self,
-        records: &HashMap<IdentityId, Vec<(ContactId, IdentityPublicKey)>>,
+        records: &HashMap<IdentityId, Vec<(ContactId, Identity)>>,
     ) -> Result<bool, StorageError> {
-        let mut owners: HashMap<ContactId, (IdentityId, IdentityPublicKey)> = HashMap::new();
+        let mut owners: HashMap<ContactId, (IdentityId, Identity)> = HashMap::new();
         for (identity, contacts) in records {
             for (contact, peer) in contacts {
                 owners.insert(*contact, (*identity, *peer));
@@ -973,7 +973,6 @@ mod tests {
     )]
 
     use super::*;
-    use monolith_identity::IdentitySecretKey;
     use monolith_protocol::limits::MAX_CHAT_TEXT_LEN;
     use monolith_storage::record::RECORD_ID_LEN;
 
@@ -985,8 +984,8 @@ mod tests {
         ContactId::from_bytes([byte; RECORD_ID_LEN]).unwrap()
     }
 
-    fn peer(byte: u8) -> IdentityPublicKey {
-        IdentitySecretKey::from_seed(&[byte; 32]).public_key()
+    fn peer(byte: u8) -> Identity {
+        Identity::from_bytes([byte; 32])
     }
 
     fn id(n: u64) -> MessageId {

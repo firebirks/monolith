@@ -1,31 +1,42 @@
 //! Session logic: an arbitrary sequence of events against a session of
 //! arbitrary standing never produces application data before the session is
-//! confirmed, never moves a session backwards, never accepts a card that
-//! does not belong to the authenticated peer, and treats every identity
-//! that is not a contact alike.
+//! confirmed, never moves a session backwards, never accepts a card or a
+//! credential that does not belong to the authenticated peer, and treats
+//! every identity that is not a contact alike.
 //!
-//! Input: the low two bits of the first byte select how far the session got
-//! before the events arrive, and the next bit whether the local side opened
-//! it. The second byte selects the standing of the peer. Every further byte
-//! is one event. Its low six bits select a message type or one of four
-//! local events (close, block, remove, stream closed). Its two high bits
-//! select the card inside the message: the card of the handshake, a later
-//! card of the peer with the same transport key, a card of another
-//! identity, or a card of the peer with another transport key.
+//! Input: the first byte, modulo 5, selects how far the session got before
+//! the events arrive (4 is authenticated), and, divided by 5, its lowest bit
+//! whether the local side opened it. The second byte selects the standing
+//! of the peer. Every further byte is one event. Its low six bits select a
+//! message type or one of five local events (close, block, remove, stream
+//! closed, a LogRequest sent). Its two high bits select the credential
+//! inside the message: the credential of the handshake, a later credential
+//! of the peer with the same transport keys, a credential of another
+//! identity, or a credential of the peer with other transport keys. A card
+//! in a request states that credential.
+//!
+//! The peer is the responder of `docs/vectors/protocol-v1.txt` and the
+//! other identity its initiator; the credentials other than theirs are
+//! signed here with the responder's authority keys.
 
 #![no_main]
+
+mod v1_fixtures;
 
 use std::sync::LazyLock;
 
 use libfuzzer_sys::fuzz_target;
-use monolith_identity::{
-    EndpointEpoch, IdentityPublicKey, IdentitySecretKey, OnionServiceKey, TransportPublicKey,
-};
-use monolith_protocol::body::{ContactRequest, FileChunk, Message, MessageId, TransferId};
-use monolith_protocol::card::{ContactCard, EndpointSet};
-use monolith_protocol::session::{Action, Session, Standing};
+use monolith_identity::EndpointEpoch;
+use monolith_identity::v1::{Identity, KeyLog};
+use monolith_protocol::body::{FileChunk, MessageId, TransferId};
 use monolith_protocol::text::{ChatText, DisplayName, Filename, IntroductionText, ProfileText};
-use monolith_protocol::{MessageType, ProtocolError, SessionState};
+use monolith_protocol::v1::body::{ContactRequest, EndpointUpdate, Message};
+use monolith_protocol::v1::session::{Action, Session};
+use monolith_protocol::v1::{
+    Card, Credential, LogPage, MessageType, PagePlace, SessionState, Standing, VerifiedCredential,
+};
+use monolith_protocol::{ProtocolError, card::InvitationCapability};
+use v1_fixtures::{AUTHORITY1, INITIATOR, KEYS, RESPONDER, RESPONDER_HEAD};
 
 const STANDINGS: [Standing; 7] = [
     Standing::None,
@@ -33,109 +44,113 @@ const STANDINGS: [Standing; 7] = [
     Standing::Blocked,
     Standing::Requested,
     Standing::Accepted,
-    Standing::StaleCard,
+    Standing::StaleCredential,
     Standing::PendingSuccessor,
 ];
 
-const PEER: [u8; 32] = [0x51; 32];
-const STRANGER: [u8; 32] = [0x77; 32];
-
 /// Number of local events that follow the message types in the selector.
-const LOCAL_EVENTS: usize = 4;
+const LOCAL_EVENTS: usize = 5;
 
-/// A card of the identity of `seed`. Variant 0 is the card of the
-/// handshake. Variant 1 is a later card with the same transport key and
-/// another endpoint. Variant 2 states another transport key.
-fn sample_card(seed: [u8; 32], variant: u8) -> ContactCard {
-    let mut endpoint_seed = seed;
-    endpoint_seed[0] ^= 0xff;
-    endpoint_seed[1] ^= variant;
-    let endpoint = OnionServiceKey::from_bytes(
-        IdentitySecretKey::from_seed(&endpoint_seed)
-            .public_key()
-            .as_bytes(),
-    )
-    .unwrap();
-    let mut transport = seed;
-    transport[31] &= 0x7f;
-    if variant == 2 {
-        transport[0] ^= 0x01;
-    }
-    ContactCard::sign(
-        &IdentitySecretKey::from_seed(&seed),
-        TransportPublicKey::from_bytes(&transport).unwrap(),
-        EndpointEpoch::new(u64::from(variant) + 1).unwrap(),
-        EndpointSet::single(endpoint),
-        None,
+/// Steps of a session up to its authentication.
+const STEPS: u8 = 5;
+
+/// A credential of the responder under its head, signed here.
+fn signed(epoch: u64, transport: &VerifiedCredential, endpoint: &VerifiedCredential) -> Credential {
+    Credential::issue(
+        &RESPONDER_HEAD,
+        &KEYS[AUTHORITY1.index()],
+        EndpointEpoch::new(epoch).unwrap(),
+        transport.credential().transport(),
+        endpoint.credential().endpoint(),
     )
     .unwrap()
+    .credential()
+    .clone()
 }
 
 /// One message of every type, in the order of `MessageType::ALL`. The card
-/// inside them is the given one.
-fn samples(card: ContactCard) -> Vec<Message> {
+/// and the credential inside them are those of `credential`, the page is
+/// of `log`.
+fn samples(credential: &Credential, log: &KeyLog) -> Vec<Message> {
     let transfer = TransferId::from_bytes([3; 16]);
     let id = MessageId::from_bytes([4; 16]);
-    let all = vec![
-        Message::Close,
-        Message::Ping([1; 8]),
-        Message::Pong([1; 8]),
-        Message::ContactRequest(Box::new(ContactRequest {
-            card: card.clone(),
-            invitation: None,
-            display_name: DisplayName::new("Peer").unwrap(),
-            introduction: IntroductionText::new("hello").unwrap(),
-        })),
-        Message::ContactAccept,
-        Message::ChatMessage {
-            id,
-            text: ChatText::new("hi").unwrap(),
-        },
-        Message::MessageAck(id),
-        Message::Profile {
-            display_name: DisplayName::new("Peer").unwrap(),
-            profile_text: ProfileText::new("").unwrap(),
-        },
-        Message::EndpointUpdate(Box::new(card)),
-        Message::FileOffer {
-            transfer,
-            size: 1,
-            filename: Filename::new("a.txt").unwrap(),
-        },
-        Message::FileAccept {
-            transfer,
-            offset: 0,
-        },
-        Message::FileReject(transfer),
-        Message::FileChunk(FileChunk::new(transfer, vec![1]).unwrap()),
-        Message::FileComplete {
-            transfer,
-            digest: [5; 32],
-        },
-        Message::FileAbort(transfer),
-    ];
+    let all: Vec<Message> = MessageType::ALL
+        .iter()
+        .map(|message_type| match message_type {
+            MessageType::Close => Message::Close,
+            MessageType::Ping => Message::Ping([1; 8]),
+            MessageType::Pong => Message::Pong([1; 8]),
+            MessageType::ContactRequest => Message::ContactRequest(Box::new(ContactRequest {
+                card: Card::for_credential(
+                    credential,
+                    Some(InvitationCapability::from_bytes([7; 16])),
+                ),
+                invitation: None,
+                display_name: DisplayName::new("Peer").unwrap(),
+                introduction: IntroductionText::new("hello").unwrap(),
+            })),
+            MessageType::ContactAccept => Message::ContactAccept,
+            MessageType::ChatMessage => Message::ChatMessage {
+                id,
+                text: ChatText::new("hi").unwrap(),
+            },
+            MessageType::MessageAck => Message::MessageAck(id),
+            MessageType::Profile => Message::Profile {
+                display_name: DisplayName::new("Peer").unwrap(),
+                profile_text: ProfileText::new("").unwrap(),
+            },
+            MessageType::EndpointUpdate => {
+                Message::EndpointUpdate(Box::new(EndpointUpdate::new(log, credential).unwrap()))
+            }
+            MessageType::LogRequest => Message::LogRequest(0),
+            MessageType::LogPage => Message::LogPage(Box::new(
+                LogPage::of_log(log.events(), PagePlace::At(0)).unwrap(),
+            )),
+            MessageType::FileOffer => Message::FileOffer {
+                transfer,
+                size: 1,
+                filename: Filename::new("a.txt").unwrap(),
+            },
+            MessageType::FileAccept => Message::FileAccept {
+                transfer,
+                offset: 0,
+            },
+            MessageType::FileReject => Message::FileReject(transfer),
+            MessageType::FileChunk => {
+                Message::FileChunk(FileChunk::new(transfer, vec![1]).unwrap())
+            }
+            MessageType::FileComplete => Message::FileComplete {
+                transfer,
+                digest: [5; 32],
+            },
+            MessageType::FileAbort => Message::FileAbort(transfer),
+        })
+        .collect();
     let types: Vec<MessageType> = all.iter().map(Message::message_type).collect();
     assert_eq!(types, MessageType::ALL);
     all
 }
 
-/// The card that stands for the peer: the one it presents in the handshake
-/// of an inbound session, and the pinned one an outbound session dials.
-static PEER_CARD: LazyLock<ContactCard> = LazyLock::new(|| sample_card(PEER, 0));
+/// The credential that stands for the peer: the one it proves in the
+/// handshake of an inbound session, and the one an outbound session dials.
+static PEER: LazyLock<VerifiedCredential> = LazyLock::new(|| RESPONDER.credential().clone());
 
 /// The four sources of messages, in the order the two high bits of an
 /// event select them.
 static SOURCES: LazyLock<[Vec<Message>; 4]> = LazyLock::new(|| {
+    let peer_log = RESPONDER.log();
+    let later = signed(PEER.epoch().get() + 1, &PEER, INITIATOR.credential());
+    let rekeyed = signed(PEER.epoch().get() + 2, INITIATOR.credential(), &PEER);
     [
-        samples(PEER_CARD.clone()),
-        samples(sample_card(PEER, 1)),
-        samples(sample_card(STRANGER, 0)),
-        samples(sample_card(PEER, 2)),
+        samples(PEER.credential(), peer_log),
+        samples(&later, peer_log),
+        samples(INITIATOR.credential().credential(), INITIATOR.log()),
+        samples(&rekeyed, peer_log),
     ]
 });
 
-static LOCAL_IDENTITY: LazyLock<IdentityPublicKey> =
-    LazyLock::new(|| IdentitySecretKey::from_seed(&[0x10; 32]).public_key());
+/// The local identity: neither of the two.
+const LOCAL_IDENTITY: Identity = Identity::from_bytes([0x10; 32]);
 
 enum Event {
     Receive(&'static Message),
@@ -143,6 +158,7 @@ enum Event {
     Block,
     Remove,
     StreamClosed,
+    AskForLog,
 }
 
 fn event(byte: u8) -> Event {
@@ -154,34 +170,25 @@ fn event(byte: u8) -> Event {
             0 => Event::Close,
             1 => Event::Block,
             2 => Event::Remove,
-            _ => Event::StreamClosed,
+            3 => Event::StreamClosed,
+            _ => Event::AskForLog,
         },
     }
 }
 
-/// Returns true if the message carries a card that the session must
-/// refuse. This restates `docs/PROTOCOL.md` sections 8.3 and 8.8 without
-/// using the code under test: a card of another identity is always
-/// refused; the card of a request is the card of the handshake when the
-/// peer opened the session, and states the authenticated transport key
-/// when the local side did; an endpoint update may carry any card of the
-/// peer.
-fn has_foreign_card(message: &Message, outbound: bool) -> bool {
-    let (card, is_request) = match message {
-        Message::ContactRequest(request) => (&request.card, true),
-        Message::EndpointUpdate(card) => (&**card, false),
-        _ => return false,
-    };
-    if card.identity() != PEER_CARD.identity() {
-        return true;
-    }
-    if !is_request {
-        return false;
-    }
-    if outbound {
-        card.transport() != PEER_CARD.transport()
-    } else {
-        *card != *PEER_CARD
+/// Returns true if the message carries a card or a credential that the
+/// session must refuse. This restates `docs/PROTOCOL.md` sections 8.3 and
+/// 8.8 without using the code under test: the card of a request states
+/// the credential that authenticated the peer, whichever side opened the
+/// session, with or without a capability; an endpoint update may carry any
+/// credential of the peer's identity.
+fn has_foreign_card(message: &Message) -> bool {
+    match message {
+        Message::ContactRequest(request) => {
+            request.card.with_capability(None) != Card::for_credential(PEER.credential(), None)
+        }
+        Message::EndpointUpdate(update) => update.credential().identity() != PEER.identity(),
+        _ => false,
     }
 }
 
@@ -195,19 +202,27 @@ fn apply(session: &mut Session, event: &Event) -> Result<Vec<Action>, ProtocolEr
             session.stream_closed();
             Ok(Vec::new())
         }
+        Event::AskForLog => {
+            // The local side's own mistake changes nothing.
+            let state = session.state();
+            if session.sending(&Message::LogRequest(0)).is_err() {
+                assert_eq!(session.state(), state);
+            }
+            Ok(Vec::new())
+        }
     }
 }
 
 fn is_outbound(selector: u8) -> bool {
-    selector & 0x04 != 0
+    (selector / STEPS) % 2 == 1
 }
 
 fn start(selector: u8, standing: Standing) -> Session {
-    let steps = selector & 0x03;
+    let steps = selector % STEPS;
     let mut session = if is_outbound(selector) {
-        Session::outbound(*LOCAL_IDENTITY, *PEER_CARD.identity())
+        Session::outbound(LOCAL_IDENTITY, *PEER.identity())
     } else {
-        Session::inbound(*LOCAL_IDENTITY)
+        Session::inbound(LOCAL_IDENTITY)
     };
     if steps >= 1 {
         session.stream_established().unwrap();
@@ -216,7 +231,10 @@ fn start(selector: u8, standing: Standing) -> Session {
         session.handshake_completed().unwrap();
     }
     if steps >= 3 {
-        session.authenticated(PEER_CARD.clone(), standing).unwrap();
+        session.log_exchanged().unwrap();
+    }
+    if steps >= 4 {
+        session.authenticated(PEER.clone(), standing).unwrap();
     }
     session
 }
@@ -249,14 +267,14 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     let steps = *steps;
-    let authenticated = steps & 0x03 == 3;
-    let outbound = is_outbound(steps);
+    let authenticated = steps % STEPS == 4;
     let standing = STANDINGS[usize::from(*standing_selector) % STANDINGS.len()];
 
     let mut session = start(steps, standing);
     for byte in rest {
         let event = event(*byte);
         let before = session.state();
+        let expected = session.expected();
         let standing_before = session.standing();
         let result = apply(&mut session, &event);
         let after = session.state();
@@ -264,9 +282,9 @@ fuzz_target!(|data: &[u8]| {
         assert!(before == after || before.can_transition_to(after));
         assert_eq!(session.peer().is_some(), authenticated);
         if authenticated {
-            // The session keeps the card it was authenticated with,
-            // whatever cards arrive in messages.
-            assert_eq!(session.peer_card(), Some(&*PEER_CARD));
+            // The session keeps the credential it was authenticated with,
+            // whatever credentials arrive in messages.
+            assert_eq!(session.peer_credential(), Some(&*PEER));
         }
 
         let live = matches!(
@@ -274,13 +292,13 @@ fuzz_target!(|data: &[u8]| {
             SessionState::AuthenticatedUnknown | SessionState::AuthenticatedContact
         );
         if let Event::Receive(message) = &event {
-            let legal = message.message_type().may_be_received_in(before);
+            let legal = expected.permits(message.message_type());
             if live && !legal {
                 assert_eq!(result, Err(ProtocolError::MessageNotPermitted));
             }
             if live && legal {
                 let refused = result == Err(ProtocolError::IdentityMismatch);
-                assert_eq!(refused, has_foreign_card(message, outbound));
+                assert_eq!(refused, has_foreign_card(message));
             }
             if !live && !matches!(before, SessionState::Closing | SessionState::Closed) {
                 // Before the peer is authenticated every message is a
@@ -310,11 +328,14 @@ fuzz_target!(|data: &[u8]| {
                     assert_eq!(after, SessionState::AuthenticatedContact);
                     assert_eq!(session.standing(), Standing::Accepted);
                 }
+                // No session here restores the local identity's log.
+                assert!(!actions.contains(&Action::Restore));
                 for action in &actions {
                     let sent = match action {
                         Action::SendContactAccept => MessageType::ContactAccept,
                         Action::SendContactRequest => MessageType::ContactRequest,
                         Action::SendClose => MessageType::Close,
+                        Action::SendLogPage(_) => MessageType::LogPage,
                         _ => continue,
                     };
                     assert!(session.may_send(sent));
@@ -341,7 +362,9 @@ fuzz_target!(|data: &[u8]| {
                 )),
                 SessionState::Closing => assert_eq!(message_type, MessageType::Close),
                 SessionState::Connecting
+                | SessionState::Fetch
                 | SessionState::CryptoHandshake
+                | SessionState::LogExchange
                 | SessionState::IdentityAuth
                 | SessionState::Closed => {
                     panic!("{message_type:?} may be sent in {after:?}")
@@ -351,11 +374,11 @@ fuzz_target!(|data: &[u8]| {
     }
 
     // Identities that are not contacts are indistinguishable to the peer,
-    // and so is a contact that presented a stale card or a new key without
-    // continuity.
+    // and so is a contact that presented a stale credential or new keys
+    // without continuity.
     let reference = observe(steps, Standing::None, rest);
     assert_eq!(observe(steps, Standing::Declined, rest), reference);
     assert_eq!(observe(steps, Standing::Blocked, rest), reference);
-    assert_eq!(observe(steps, Standing::StaleCard, rest), reference);
+    assert_eq!(observe(steps, Standing::StaleCredential, rest), reference);
     assert_eq!(observe(steps, Standing::PendingSuccessor, rest), reference);
 });

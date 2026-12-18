@@ -10,6 +10,9 @@ license.workspace = true
 [dependencies]
 monolith-identity.workspace = true
 monolith-protocol.workspace = true
+# The keys of the Onion Services the in-memory backend publishes, which Tor
+# makes in every other case. Already in the tree through monolith-identity.
+ed25519-dalek.workspace = true
 getrandom.workspace = true
 hmac.workspace = true
 sha2.workspace = true

@@ -24,8 +24,8 @@
 //! revoke-discard <n> <id>       revoke it and discard its requests
 //! mode <n> invitation|open|closed
 //! add <n> <card>                import a card
-//! confirm <n> <card>            confirm a pending successor
-//! confirm-dial <n> <card>       confirm the active card for dialing
+//! confirm <n> <peer>            confirm the pending successor of a peer
+//! confirm-dial <n> <card>       confirm the endpoint of a card for dialing
 //! block|unblock|delete <n> <peer>
 //! accept|decline <n> <peer>     answer the request of <peer> that `requests` listed
 //! show <n> <peer>               what is held about a peer
@@ -34,7 +34,8 @@
 //!                               dialing if none is open
 //! dial <n> <peer> [text]        open a new session, and send the text
 //! close <n> <peer>              close the newest session with a peer
-//! rotate <n> begin|switch|finish|force-switch|force-finish
+//! change <n> begin|switch|finish|force-switch|force-finish
+//!                               change the transport keys
 //! quit                          remove the services and stop
 //! ```
 //!
@@ -51,16 +52,17 @@ use std::time::Duration;
 
 use monolith_core::budget::Budgets;
 use monolith_core::contacts::{ImportOutcome, StoreError};
-use monolith_core::identity::{Installation, LocalIdentity, RotationState};
-use monolith_core::link::{Established, LinkError, answer, dial_plan};
+use monolith_core::identity::{ChangeState, Installation, LocalIdentity};
+use monolith_core::link::{Established, LinkError, answer, dial};
 use monolith_core::requests::{InvitationId, RequestId};
 use monolith_core::supervisor::{Publication, supervise};
-use monolith_identity::IdentityPublicKey;
-use monolith_protocol::body::{ContactRequest, Message, MessageId};
-use monolith_protocol::card::ContactCard;
+use monolith_identity::v1::Identity;
+use monolith_protocol::body::MessageId;
 use monolith_protocol::contact::RequestMode;
-use monolith_protocol::session::Action;
 use monolith_protocol::text::{ChatText, DisplayName, IntroductionText};
+use monolith_protocol::v1::Card;
+use monolith_protocol::v1::body::{ContactRequest, Message};
+use monolith_protocol::v1::session::Action;
 use monolith_storage::dir::DiskDir;
 use monolith_storage::vault::{KdfParams, Passphrase};
 use monolith_tor::{
@@ -93,11 +95,11 @@ struct Node {
     budgets: Budgets,
     /// The open sessions of each local identity with each peer, newest
     /// last; a contact may have two while one of the keys changes.
-    sessions: Mutex<HashMap<(IdentityPublicKey, IdentityPublicKey), Vec<OpenSession>>>,
+    sessions: Mutex<HashMap<(Identity, Identity), Vec<OpenSession>>>,
     /// The requests each local identity listed last: an answer is for one
     /// of them, the request that was shown, and not for another of the
     /// same sender that came later.
-    listed: Mutex<HashMap<IdentityPublicKey, Vec<RequestId>>>,
+    listed: Mutex<HashMap<Identity, Vec<RequestId>>>,
     serial: AtomicU64,
     shutdown: watch::Sender<bool>,
     supervisors: Mutex<Vec<tokio::task::JoinHandle<()>>>,
@@ -114,7 +116,7 @@ struct OpenSession {
 /// of its inbound sessions when it ends).
 struct Running {
     node: Arc<Node>,
-    key: (IdentityPublicKey, IdentityPublicKey),
+    key: (Identity, Identity),
     serial: u64,
     index: usize,
     ended: Option<String>,
@@ -146,8 +148,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// The start of the hexadecimal identity key.
-fn short(identity: &IdentityPublicKey) -> String {
+/// The start of the identity, in hexadecimal.
+fn short(identity: &Identity) -> String {
     identity
         .as_bytes()
         .iter()
@@ -180,7 +182,7 @@ impl Node {
     /// The peer whose short form starts with `prefix`, among the
     /// identities `local` holds a record of and the senders of its pending
     /// requests. A prefix two of them share names neither.
-    fn peer(&self, local: &LocalIdentity, prefix: &str) -> Result<IdentityPublicKey, String> {
+    fn peer(&self, local: &LocalIdentity, prefix: &str) -> Result<Identity, String> {
         let mut candidates = local.known();
         for request in local.requests() {
             if !candidates.contains(request.identity()) {
@@ -259,7 +261,7 @@ impl Node {
     fn newest_session(
         &self,
         local: &LocalIdentity,
-        peer: &IdentityPublicKey,
+        peer: &Identity,
     ) -> Option<mpsc::Sender<Outgoing>> {
         lock(&self.sessions)
             .get(&(*local.identity(), *peer))
@@ -290,7 +292,7 @@ impl Node {
         // Only a session that stands for the contact is the peer's for
         // what the user sends or closes; one of a stale or pending key, or
         // of a stranger, is not.
-        if established.link.session().standing().is_contact_record() {
+        if established.link.session().standing().is_contact() {
             lock(&self.sessions)
                 .entry(key)
                 .or_default()
@@ -378,11 +380,23 @@ impl Node {
                         // The peer's ContactAccept, not the user's answer.
                         say(&format!("peer-accepted {index} {}", short(&peer)));
                     }
-                    if let Some(change) = applied.announced {
+                    if let Some(announced) = applied.announced {
                         say(&format!(
-                            "endpoint-update {index} {} {change:?}",
-                            short(&peer)
+                            "endpoint-update {index} {} {:?} {:?}",
+                            short(&peer),
+                            announced.log,
+                            announced.credential
                         ));
+                        if let Some(from) = announced.ask {
+                            // The events in between, before the credential
+                            // of the update is judged.
+                            if let Err(error) = link.ask_log(&received, from).await {
+                                return error.to_string();
+                            }
+                        }
+                    }
+                    if let Some(restored) = applied.restored {
+                        say(&format!("own-log {index} {restored:?}"));
                     }
                     if let Some(decided) = applied.request {
                         let outcome = match decided {
@@ -402,14 +416,37 @@ impl Node {
                     return error.to_string();
                 }
             }
+            for action in &received.actions {
+                if let Action::SendLogPage(from) = action {
+                    if let Some(log) = local.presented_log(link.session().local_card()) {
+                        if let Err(error) = link.send_log_page(*from, &log).await {
+                            return error.to_string();
+                        }
+                    }
+                }
+            }
             if received.actions.contains(&Action::Confirmed) {
                 confirmed = true;
-                let key = if Some(link.session().local_card()) == local.successor_card().as_ref() {
+                let key = if local.successor().is_some_and(|successor| {
+                    link.session().local_card().transport_commitment()
+                        == successor.transport_commitment()
+                }) {
                     "new"
                 } else {
                     "old"
                 };
                 say(&format!("confirmed {index} {} key={key}", short(&peer)));
+                // A responder sends its credential and the last page of
+                // its log once a session is confirmed.
+                if link.session().initiator() == monolith_protocol::duplicate::Initiator::Remote {
+                    if let Some(update) = local.update_for(link.session().local_card()) {
+                        if let Err(error) =
+                            link.send(&Message::EndpointUpdate(Box::new(update))).await
+                        {
+                            return error.to_string();
+                        }
+                    }
+                }
                 if let Some(announcement) = local.announcement_for(link.session_ref()) {
                     let sent = match link.announce(announcement).await {
                         Ok(sent) => sent,
@@ -450,7 +487,7 @@ impl Node {
         self: &Arc<Self>,
         index: usize,
         local: Arc<LocalIdentity>,
-        peer: IdentityPublicKey,
+        peer: Identity,
         queued: Vec<String>,
     ) {
         let Some(plan) = local.dial_plan(&peer) else {
@@ -460,7 +497,7 @@ impl Node {
             ));
             return;
         };
-        if plan.cards.is_empty() {
+        if plan.plan.is_empty() {
             say(&format!(
                 "dial-failed {index} {} confirm where to connect first",
                 short(&peer)
@@ -469,10 +506,10 @@ impl Node {
         }
         let mut last = String::new();
         for attempt in 1..=DIAL_ATTEMPTS {
-            // The cards as the runtime dials them (`link::dial_plan`): the
-            // successor, then the active key only if the successor did not
-            // answer.
-            match dial_plan(&self.backend, &self.budgets, &local, &plan.cards, || true).await {
+            // As the runtime dials (`link::dial`): a fetch if the record
+            // needs one, the successor, then the active credential only if
+            // the successor did not answer.
+            match dial(&self.backend, &self.budgets, &local, &peer, || true).await {
                 Ok(established) => {
                     say(&format!(
                         "outbound {index} {} {:?}",
@@ -507,7 +544,7 @@ impl Node {
 }
 
 fn request(
-    card: ContactCard,
+    card: Card,
     invitation: Option<monolith_protocol::card::InvitationCapability>,
 ) -> Result<Message, ()> {
     Ok(Message::ContactRequest(Box::new(ContactRequest {
@@ -648,7 +685,8 @@ fn fail(what: &str) -> ExitCode {
 fn outcome(outcome: ImportOutcome) -> String {
     match outcome {
         ImportOutcome::Created => "created".to_owned(),
-        ImportOutcome::Evaluated { change, .. } => format!("{change:?}"),
+        ImportOutcome::Judged(change) => format!("{change:?}"),
+        ImportOutcome::ToFetch => "to-fetch".to_owned(),
     }
 }
 
@@ -685,7 +723,7 @@ impl Node {
             }
             ["card", n] => {
                 let (index, local) = self.identity(n)?;
-                say(&format!("card {index} {}", local.card().to_text()));
+                say(&format!("card {index} {}", local.card().to_text().as_str()));
                 Ok(())
             }
             ["invite", n, label @ ..] => {
@@ -702,7 +740,7 @@ impl Node {
                 say(&format!(
                     "invitation {index} {} {}",
                     invitation_token(&id),
-                    card.to_text()
+                    card.to_text().as_str()
                 ));
                 Ok(())
             }
@@ -744,30 +782,35 @@ impl Node {
                 say(&format!("mode {index} {mode:?}"));
                 Ok(())
             }
-            ["add" | "confirm" | "confirm-dial", n, card] => {
+            ["add" | "confirm-dial", n, card] => {
                 let (index, local) = self.identity(n)?;
-                let card = ContactCard::from_text(card).map_err(|error| text(&error))?;
+                let card = Card::from_text(card).map_err(|error| text(&error))?;
                 let peer = short(card.identity());
-                match words.first() {
-                    Some(&"add") => {
-                        let result = local.import(&card).await.map_err(|error| text(&error))?;
-                        say(&format!("added {index} {peer} {}", outcome(result)));
-                    }
-                    Some(&"confirm") => {
-                        local
-                            .confirm_pending(&card)
-                            .await
-                            .map_err(|error| text(&error))?;
-                        say(&format!("confirmed-key {index} {peer}"));
-                    }
-                    _ => {
-                        local
-                            .confirm_dial(&card)
-                            .await
-                            .map_err(|error| text(&error))?;
-                        say(&format!("confirmed-dial {index} {peer}"));
-                    }
+                if words.first() == Some(&"add") {
+                    let result = local.import(&card).await.map_err(|error| text(&error))?;
+                    say(&format!("added {index} {peer} {}", outcome(result)));
+                } else {
+                    local
+                        .confirm_dial(card.identity(), card.endpoint())
+                        .await
+                        .map_err(|error| text(&error))?;
+                    say(&format!("confirmed-dial {index} {peer}"));
                 }
+                Ok(())
+            }
+            ["confirm", n, peer] => {
+                let (index, local) = self.identity(n)?;
+                let peer = self.peer(&local, peer)?;
+                let pending = local
+                    .contact(&peer)
+                    .and_then(|view| view.held)
+                    .and_then(|held| held.credentials().pending_successor().cloned())
+                    .ok_or_else(|| "no pending successor".to_owned())?;
+                local
+                    .confirm_pending(&pending)
+                    .await
+                    .map_err(|error| text(&error))?;
+                say(&format!("confirmed-key {index} {}", short(&peer)));
                 Ok(())
             }
             [
@@ -819,15 +862,20 @@ impl Node {
                 let (index, local) = self.identity(n)?;
                 let peer = self.peer(&local, peer)?;
                 let view = local.contact(&peer).ok_or_else(|| "no record".to_owned())?;
-                let (active, authorized, pending, retired) = match &view.credentials {
-                    Some(held) => (
-                        held.active().epoch().get(),
-                        held.authorized_successor()
-                            .map_or(0, |card| card.epoch().get()),
-                        held.pending_successor()
-                            .map_or(0, |card| card.epoch().get()),
-                        held.retired().is_some(),
-                    ),
+                let (active, authorized, pending, retired) = match &view.held {
+                    Some(held) => {
+                        let held = held.credentials();
+                        (
+                            held.active()
+                                .credential()
+                                .map_or(0, |credential| credential.epoch().get()),
+                            held.authorized_successor()
+                                .map_or(0, |credential| credential.epoch().get()),
+                            held.pending_successor()
+                                .map_or(0, |credential| credential.epoch().get()),
+                            held.retired().is_some(),
+                        )
+                    }
                     None => (0, 0, 0, false),
                 };
                 say(&format!(
@@ -896,33 +944,31 @@ impl Node {
                     None => Err("no session".to_owned()),
                 }
             }
-            ["rotate", n, step] => {
+            ["change", n, step] => {
                 let (index, local) = self.identity(n)?;
                 let done = match *step {
-                    "begin" => local.begin_rotation().await.map(|_| true),
+                    "begin" => local.begin_change().await.map(|_| true),
                     "switch" | "force-switch" | "finish" | "force-finish" => {
-                        // The rotation in progress as the command runs.
-                        match local.rotation_id() {
+                        // The change in progress as the command runs.
+                        match local.change_id() {
                             None => Err(StoreError::NotFound),
-                            Some(rotation) => match *step {
-                                "switch" => local.switch_rotation(rotation, false).await,
-                                "force-switch" => local.switch_rotation(rotation, true).await,
-                                "finish" => local.finish_rotation(rotation, false).await,
-                                _ => local.finish_rotation(rotation, true).await,
+                            Some(change) => match *step {
+                                "switch" => local.switch_change(change, false).await,
+                                "force-switch" => local.switch_change(change, true).await,
+                                "finish" => local.finish_change(change, false).await,
+                                _ => local.finish_change(change, true).await,
                             },
                         }
                     }
-                    _ => return Err("rotate begin, switch or finish".to_owned()),
+                    _ => return Err("change begin, switch or finish".to_owned()),
                 }
                 .map_err(|error| text(&error))?;
-                let state = match local.rotation() {
-                    RotationState::None => "none",
-                    RotationState::Announcing => "announcing",
-                    RotationState::Switched => "switched",
+                let state = match local.change() {
+                    ChangeState::None => "none",
+                    ChangeState::Announcing => "announcing",
+                    ChangeState::Switched => "switched",
                 };
-                say(&format!(
-                    "rotation {index} {step} done={done} state={state}"
-                ));
+                say(&format!("change {index} {step} done={done} state={state}"));
                 Ok(())
             }
             [] => Ok(()),

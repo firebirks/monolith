@@ -10,23 +10,29 @@
 //!
 //! A contact request from a peer that is not a contact is decided after
 //! the Close was written: it is queued or dropped, and the peer cannot tell
-//! which. A queued request holds the sender's card, display name and
-//! introduction, and which member of the active set admitted it, as a
-//! reference that is never sent. The queue lives in memory: nothing a
-//! stranger sends is written to the vault (S7). Accepting a request makes
-//! a contact, which is durable; declining or blocking records that.
+//! which. A queued request holds the credential that authenticated the
+//! sender's session and the log its pages brought (`docs/PROTOCOL.md`
+//! section 12), its display name and introduction, and which member of the
+//! active set admitted it, as a reference that is never sent. The queue
+//! lives in memory: nothing a stranger sends is written to the vault (S7).
+//! The logs of the queue of one identity hold at most
+//! `MAX_QUEUED_REQUEST_LOG_BYTES` (P14); a request whose log does not fit is
+//! dropped as one that finds the queue full. Accepting a request makes a
+//! contact, which is durable; declining or blocking records that.
 
 use core::fmt;
 
-use monolith_identity::IdentityPublicKey;
-use monolith_protocol::body::ContactRequest;
-use monolith_protocol::card::{ContactCard, InvitationCapability};
-use monolith_protocol::contact::{RecordKind, RequestMode};
+use monolith_identity::v1::{EVENT_LEN, Identity, KeyLog};
+use monolith_protocol::card::InvitationCapability;
+use monolith_protocol::contact::RequestMode;
 use monolith_protocol::limits::{
     MAX_ACTIVE_INVITATIONS, MAX_PENDING_CONTACT_REQUESTS, MAX_PENDING_REQUESTS_PER_INVITATION,
 };
 use monolith_protocol::text::{DisplayName, IntroductionText};
-use monolith_storage::record::StoredInvitation;
+use monolith_protocol::v1::body::ContactRequest;
+use monolith_protocol::v1::limits::MAX_QUEUED_REQUEST_LOG_BYTES;
+use monolith_protocol::v1::{RecordKind, VerifiedCredential};
+use monolith_storage::v1::StoredInvitation;
 
 use crate::contacts::StoreError;
 
@@ -254,8 +260,11 @@ impl RequestId {
 pub struct PendingRequest {
     /// Which request it is, for the answer.
     pub id: RequestId,
-    /// The card the sender presented, which is its own.
-    pub card: ContactCard,
+    /// The credential that authenticated the sender's session: the one its
+    /// card states, verified under the head of [`Self::log`].
+    pub credential: VerifiedCredential,
+    /// The sender's log, as the pages of its session brought it.
+    pub log: KeyLog,
     /// Its display name.
     pub display_name: DisplayName,
     /// Its introduction.
@@ -276,8 +285,13 @@ impl fmt::Debug for PendingRequest {
 
 impl PendingRequest {
     /// The identity of the sender.
-    pub fn identity(&self) -> &IdentityPublicKey {
-        self.card.identity()
+    pub fn identity(&self) -> &Identity {
+        self.credential.identity()
+    }
+
+    /// The bytes of its log that the queue holds.
+    fn log_bytes(&self) -> usize {
+        self.log.events().len().saturating_mul(EVENT_LEN)
     }
 }
 
@@ -301,8 +315,17 @@ pub enum Dropped {
     /// `MAX_PENDING_REQUESTS_PER_INVITATION` requests with the same
     /// capability, or without one, are waiting.
     Quota,
-    /// The queue is full.
+    /// The queue is full, or the logs it holds would pass
+    /// `MAX_QUEUED_REQUEST_LOG_BYTES`.
     QueueFull,
+}
+
+/// Who sent a request: the credential and the log that authenticated the
+/// session it arrived on.
+#[derive(Clone, Copy)]
+pub(crate) struct Sender<'a> {
+    pub(crate) credential: &'a VerifiedCredential,
+    pub(crate) log: &'a KeyLog,
 }
 
 /// The pending requests of one local identity.
@@ -329,12 +352,14 @@ impl Requests {
         self.instance
     }
 
-    /// Decides whether `request` from a peer whose record is `kind` goes
+    /// Decides whether `request` from `sender`, whose record is `kind`, goes
     /// into the queue (`docs/PROTOCOL.md` section 12, step 3). Called after
-    /// the Close went out.
+    /// the Close went out. The session logic checked that the card of the
+    /// request states the sender's credential.
     pub(crate) fn consider(
         &mut self,
         request: &ContactRequest,
+        sender: Sender<'_>,
         kind: RecordKind,
         mode: RequestMode,
         invitations: &Invitations,
@@ -359,7 +384,8 @@ impl Requests {
             (_, Some(Some(id))) => Some(id),
             (RequestMode::Open, None) => None,
         };
-        let identity = request.card.identity();
+        let Sender { credential, log } = sender;
+        let identity = credential.identity();
         if self.queue.iter().any(|held| held.identity() == identity) {
             return Err(Dropped::AlreadyPending);
         }
@@ -371,7 +397,11 @@ impl Requests {
         if same >= MAX_PENDING_REQUESTS_PER_INVITATION {
             return Err(Dropped::Quota);
         }
-        if self.queue.len() >= MAX_PENDING_CONTACT_REQUESTS {
+        let held: usize = self.queue.iter().map(PendingRequest::log_bytes).sum();
+        let bytes = log.events().len().saturating_mul(EVENT_LEN);
+        if self.queue.len() >= MAX_PENDING_CONTACT_REQUESTS
+            || held.saturating_add(bytes) > MAX_QUEUED_REQUEST_LOG_BYTES
+        {
             return Err(Dropped::QueueFull);
         }
         let id = RequestId {
@@ -381,7 +411,8 @@ impl Requests {
         self.next = self.next.saturating_add(1);
         self.queue.push(PendingRequest {
             id,
-            card: request.card.clone(),
+            credential: credential.clone(),
+            log: log.clone(),
             display_name: request.display_name.clone(),
             introduction: request.introduction.clone(),
             admitted_by,
@@ -404,7 +435,7 @@ impl Requests {
 
     /// Discards a request from `identity`, if one waits: the identity
     /// became a contact or was blocked another way.
-    pub(crate) fn forget(&mut self, identity: &IdentityPublicKey) {
+    pub(crate) fn forget(&mut self, identity: &Identity) {
         self.queue.retain(|held| held.identity() != identity);
     }
 

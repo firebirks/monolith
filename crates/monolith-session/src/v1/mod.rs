@@ -4,12 +4,6 @@
 //! cipher states it produces, the transport secret keys, and the
 //! cryptography of the fetch.
 //!
-//! This module stands beside the classical session of the crate root,
-//! which runs the classical XK through `snow`, while the product moves to
-//! Monolith Protocol v1. Nothing here falls back to the classical session
-//! and nothing in it can run this handshake; the switch removes the
-//! classical session and `snow` together (`docs/IMPLEMENTATION_PLAN.md`).
-//!
 //! The engine implements the steps of Noise that the pattern needs and
 //! nothing else, over vetted primitives: X25519 from `x25519-dalek`,
 //! ML-KEM-1024 from `ml-kem`, ChaCha20-Poly1305 from `chacha20poly1305`,
