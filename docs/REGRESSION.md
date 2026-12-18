@@ -9,9 +9,10 @@ code and wires none of it into the product (`DESIGN_QUESTIONS.md`
 section 17.9). Every row below has to be read with that in mind. Nothing
 a user runs has changed yet, so most of the product's behaviour cannot
 have regressed. What can already be compared is the size of the new
-structures, the dependencies, the toolchain and the tests. Time, memory,
-binary size and traffic on a network are compared when Stage 3 wires the
-layer in.
+structures, the dependencies, the toolchain and the tests. Stage 3 wired
+the layer in and removed the classical session; section 8 gives every
+test of the baseline a row. Time, memory, binary size and traffic on a
+network are still to be measured (section 3).
 
 Classes:
 
@@ -66,10 +67,11 @@ Classification of the baseline's tests, in the terms of
 - *replaced*: none yet. The classical card, credentials, contact store
   and handshake are replaced in Stage 3, and their tests with them.
 
-The table above counts; it does not yet list the 1382 tests one by one.
-A row per test is an acceptance criterion of Stage 3, when tests start
-to be replaced. The lists are reproduced with `cargo test --workspace
---locked -- --list` at the tag and on the candidate.
+The table above counts; it does not list the 1382 tests one by one.
+A row per test is an acceptance criterion of Stage 3, when tests started
+to be replaced: section 8 and `docs/regression/stage3-tests.tsv` give
+it, against the end of Stage 3. The lists are reproduced with `cargo
+test --workspace --locked -- --list` at the tag and on the candidate.
 
 ## 2. Metrics
 
@@ -259,3 +261,131 @@ at the end of Stage 2. What differs now:
 - Sizes on the wire, structures and traffic: unchanged; the vectors are the
   same bytes.
 - Time, memory and binary size: still *not yet measured* (section 3).
+
+## 8. Stage 3
+
+Stage 3 (2026-12-17 to 2026-12-18, `STAGE3_INTEGRATION.md`) switched the
+product to Protocol v1 and removed the classical session and `snow`.
+
+### 8.1 Every test of the baseline
+
+`docs/regression/stage3-tests.tsv` has one row for every test that
+`cargo test -p <package> -- --list` lists at the tag `baseline-classical`,
+package by package, with `monolith-ui` built with its feature `fixtures`,
+as the `test-windows` job builds it: 1492 tests. Section 1 counted
+1382, without that feature. The columns are the package, the target (the
+library, a test file, a binary, or the documentation examples), the
+name, the class and the note.
+
+- UNCHANGED: the candidate lists it under the same package, target and
+  name, and the text of its function is the same, blanks aside.
+- ADAPTED: listed there with its text changed; or not listed there, and
+  one test of the candidate has the same last name part (it moved, and the
+  note says where); or renamed with the same assertion, as the note says.
+- REPLACED: its subject is gone; the note names the tests of the candidate
+  that check what it checked.
+- REMOVED: nothing checks it any more; the note says why.
+
+The classes were given by comparing the function texts of both trees;
+the rest by a rule for each test or group, in the note. Every test a note
+names was checked to be listed on the candidate.
+
+| Package | Tests | Unchanged | Adapted | Replaced | Removed |
+| --- | --- | --- | --- | --- | --- |
+| `monolith-cli` | 1 | 0 | 1 | 0 | 0 |
+| `monolith-core` | 453 | 328 | 121 | 3 | 1 |
+| `monolith-desktop` | 67 | 67 | 0 | 0 | 0 |
+| `monolith-identity` | 68 | 37 | 17 | 14 | 0 |
+| `monolith-protocol` | 235 | 55 | 136 | 41 | 3 |
+| `monolith-runtime` | 4 | 4 | 0 | 0 | 0 |
+| `monolith-session` | 130 | 0 | 80 | 46 | 4 |
+| `monolith-storage` | 95 | 81 | 5 | 6 | 3 |
+| `monolith-tor` | 67 | 67 | 0 | 0 | 0 |
+| `monolith-ui` | 135 | 135 | 0 | 0 | 0 |
+| `monolith-ui-kit` | 148 | 148 | 0 | 0 | 0 |
+| `monolith-ui-model` | 89 | 87 | 2 | 0 | 0 |
+| all | 1492 | 1009 | 362 | 110 | 11 |
+
+The 11 removed tests:
+
+- `monolith-core` `tests/messages.rs`
+  `a_vault_of_phase_4_is_opened_with_identifiers_and_an_empty_message_store`:
+  a vault of the classical format is refused unchanged (PQ-17), as
+  `a_classical_profile_beside_its_message_store_is_refused_unchanged` and
+  `a_classical_profile_is_told_by_ten_bytes_and_left_as_it_is` check.
+- `monolith-protocol` `card::tests`
+  `endpoint_set_rejects_empty_duplicate_and_oversized_input` and
+  `endpoint_sets_compare_as_sets`: the card of Protocol v1 states one
+  endpoint, so there is no set of them.
+- `monolith-protocol` `card::tests::raw_card_helper_builds_valid_cards`:
+  it tested a helper of the classical tests.
+- `monolith-session` `resolver::tests`
+  `dh_fails_without_a_key_and_with_short_buffers`,
+  `dh_takes_the_key_from_the_front_of_a_longer_buffer` and
+  `the_cipher_handles_short_buffers_without_output`: the buffer interface
+  that `snow` asked of a resolver; the engine of Protocol v1 has fixed
+  types for keys and outputs.
+- `monolith-session` `resolver::tests`
+  `the_resolver_serves_the_one_suite_and_nothing_else`: there is no
+  resolver; the engine has one suite in its types.
+- `monolith-storage` `record::tests` `identifiers_must_match_the_version`,
+  `version_1_is_read_and_written_back_as_it_was` and
+  `version_2_keeps_the_identifiers`: payload versions 1 and 2 were those
+  of classical vaults, which are not read.
+
+### 8.2 Metrics
+
+What changed in the table of section 2 from Stage 2.1 to the end of
+Stage 3:
+
+| Metric | End of Stage 2.1 (abcb157) | Stage 3 | Class |
+| --- | --- | --- | --- |
+| Tests listed | 1521 (without the `fixtures` feature) | 1662 with `fixtures` (1492 at the tag) | improvement in count |
+| Packages in `Cargo.lock` | 455 | 454: `snow` 0.10.3 removed | improvement |
+| Packages in `fuzz/Cargo.lock` | 91 | 90 | improvement |
+| Compiled dependencies of the workspace (normal, all targets) | 375 | 374 | improvement |
+| Compiled dependencies of `monolith-identity`, `-protocol`, `-session` | 49 | 48 | improvement |
+| `snow` | present | removed, with its resolver and its advisory exception | improvement |
+| Vault | format 1 | format 2; a format 1 vault is refused unchanged | expected PQ regression (a profile of a classical build does not open) |
+| CPU time, memory, binary size, latency | not yet measured | not yet measured | not yet measured (section 3) |
+
+Sizes on the wire, structures and traffic are those of section 2; the
+vectors are the same bytes.
+
+### 8.3 Test results
+
+On Windows x86_64, two jobs and two test threads, on a machine shared
+with other work, on 2026-12-18. The code of 4cb9792 and be9fe21 is the
+same; 0e3d63e changes only documentation comments, after which `cargo
+doc`, `cargo fmt` and clippy of the two crates it touches ran again.
+
+- `cargo test --workspace --locked --features monolith-ui/fixtures` on
+  4cb9792, Rust 1.95.0: 87 test binaries and documentation runs, 1659
+  passed, 0 failed, 3 ignored, in 34 minutes. The three ignored tests are
+  ignored at the baseline too: two need the private Tor network of
+  `tests/tor-network`, one is a measurement of the vault's key
+  derivation.
+- `cargo +1.87 test --workspace --locked` on be9fe21, in a target
+  directory of its own: 87 binaries and documentation runs, 1549 passed,
+  0 failed, 3 ignored (without the feature `fixtures`, as the `msrv` job
+  runs it). `cargo +1.87 check --workspace --all-targets --locked`:
+  passes.
+- `cargo test --release --locked -p monolith-identity -p
+  monolith-protocol -p monolith-session` on be9fe21: 9 binaries, 574
+  passed, 0 failed.
+- `cargo clippy --workspace --all-targets --locked -- -D warnings` on
+  be9fe21: no warning. `cargo fmt --all --check`: passes.
+- `cargo doc --workspace --no-deps --locked` with `RUSTDOCFLAGS="-D
+  warnings"`: failed on be9fe21, on links from public documentation to
+  items that are private or were removed with the classical session;
+  passes on 0e3d63e, which fixes them.
+- `cargo build --locked -p monolith-desktop -p monolith-cli`: builds.
+- `bash tests/fuzz-seeds.sh`: the fuzz project builds on nightly with
+  `--locked`, and the 212 committed seeds of its 26 targets run once
+  through their targets without a failure. That is a replay of the seeds,
+  not fuzzing. `bash tests/fuzzing-refused.sh`: both programs refuse to
+  build with `--cfg fuzzing`, alone and with the harness feature.
+- `cargo deny check`: passes. `cargo audit`: nothing reported, on
+  `Cargo.lock` and on `fuzz/Cargo.lock`.
+
+The remote CI has not run on any commit of Stage 3.
