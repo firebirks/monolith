@@ -184,7 +184,8 @@ pub const RESTORE: &str = "The profile comes back as it was when the backup was 
                            identities, contacts and settings, without messages or files. Then \
                            finish the recovery of each identity with its newest recovery sheet, \
                            which moves it to new keys; at least one of its contacts must be \
-                           online for that.";
+                           online for that. Use the profile on one device only: two copies \
+                           running at once take connections away from each other.";
 
 /// Why nothing can be sent to a contact whose history is longer than
 /// Monolith keeps for one contact (`docs/STAGE3_INTEGRATION.md`, P14).

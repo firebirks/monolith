@@ -2718,6 +2718,7 @@ fn every_lifecycle_screen_fits_the_smallest_window_without_losing_its_actions() 
         ("finish-progress", "Finish recovery"),
         ("dialog-conflict", "Remove contact"),
         ("dialog-backup", "Save backup"),
+        ("restore-backup", "Restore profile"),
     ] {
         let window = Window::new(name, SMALLEST);
         assert!(window.shows(action), "{name}: {:#?}", window.shown());
