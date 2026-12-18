@@ -19,11 +19,12 @@ use std::sync::Arc;
 use common::{IdentityState, State, befriend, confirm_both, run, state, step};
 use monolith_core::contacts::{ContactView, ImportOutcome, StoreError};
 use monolith_core::identity::{ChangeState, Installation, LocalIdentity, ReadKit};
+use monolith_core::link::LinkError;
 use monolith_identity::OnionServiceKey;
-use monolith_identity::v1::Identity;
+use monolith_identity::v1::{Identity, RecoveryKit};
 use monolith_protocol::contact::RequestMode;
 use monolith_protocol::text::DisplayName;
-use monolith_protocol::v1::{Card, RecordKind, VerifiedCredential};
+use monolith_protocol::v1::{Card, Ended, RecordKind, VerifiedCredential};
 use monolith_storage::dir::{CrashOutcome, MemoryDir};
 use monolith_storage::vault::{KdfParams, Passphrase};
 use monolith_tor::MockNetwork;
@@ -567,6 +568,11 @@ fn an_announced_successor_is_atomic() {
     });
 }
 
+/// The kit the inception of the identity of `seed` commits to, typed.
+fn kit_of(seed: u8) -> ReadKit {
+    ReadKit::Typed(RecoveryKit::from_secret(common::history(seed).kit.secret()).unwrap())
+}
+
 /// The sheet of the kit the first identity of `installation` shows.
 fn shown_kit(identity: &LocalIdentity) -> Option<ReadKit> {
     identity.kit_sheet().map(ReadKit::Sheet)
@@ -671,6 +677,129 @@ fn rotating_with_the_kit_is_atomic() {
             assert!(sheet.matches_head(identity.log().head()));
         },
     );
+}
+
+#[test]
+fn abandoning_is_atomic() {
+    // Section 16.4, propagating an abandonment, step 1: the terminal event
+    // is durable before it is sent anywhere.
+    an_own_event_is_atomic(
+        |identity| {
+            Box::pin(async move {
+                let Some(kit) = shown_kit(&identity) else {
+                    return false;
+                };
+                identity.abandon(&kit).await.is_ok()
+            })
+        },
+        |identity, was, now| {
+            // The identity keeps its last credential and signs nothing
+            // more.
+            assert_eq!(now.card, was.card);
+            assert!(identity.is_abandoned());
+            assert!(identity.kit_sheet().is_none());
+        },
+    );
+}
+
+#[test]
+fn taking_a_rotation_from_the_pages_of_a_dial_is_atomic() {
+    // The events a responder takes from the pages of a dial and the
+    // credential under the new head are one write (sections 4.7 and 17.2,
+    // S31). Bob rotates and dials Alice, and her write is stopped at every
+    // step. The history is built again for every stop; Bob's rotation draws
+    // new keys each time, so each run is compared with itself.
+    async fn rotated(network: &MockNetwork, base: &MemoryDir) -> (common::Node, common::Node) {
+        let mut alice =
+            common::node_fixed(create(base), network, 1, 1, 1, common::fixed_endpoint(1)).await;
+        let bob = common::node_signing(network, 41, 41, 1).await;
+        befriend(&bob, &mut alice).await;
+        bob.identity.rotate(&kit_of(41)).await.unwrap();
+        (alice, bob)
+    }
+    run_exhaustive(async {
+        let network = MockNetwork::new();
+        let base = MemoryDir::new();
+        let (mut alice, bob) = rotated(&network, &base).await;
+        let before = state(&alice.installation);
+        let start = base.steps();
+        let (_, answered) = common::connect(&bob, &mut alice).await;
+        assert!(answered.is_ok());
+        let total = base.steps() - start;
+        assert!(total >= 6, "{total}");
+        let held = alice.identity.contact(&bob.id()).unwrap().held.unwrap();
+        assert_eq!(held.log().unwrap().count(), 2);
+        assert_ne!(state(&alice.installation), before);
+        for step_number in 1..=total {
+            for outcome in CrashOutcome::ALL {
+                let network = MockNetwork::new();
+                let dir = MemoryDir::new();
+                let (mut alice, bob) = rotated(&network, &dir).await;
+                let before = state(&alice.installation);
+                dir.crash_at(dir.steps() + step_number);
+                let (_, answered) = common::connect(&bob, &mut alice).await;
+                let after_here = state(&alice.installation);
+                let found = state(&open(&dir.restart(outcome)));
+                if answered.is_ok() {
+                    assert_eq!(found, after_here, "step {step_number} {outcome:?}");
+                } else {
+                    assert!(
+                        found == before || found == after_here,
+                        "step {step_number} {outcome:?}"
+                    );
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn taking_an_abandonment_from_a_fetch_is_atomic() {
+    // What a fetch verified is one write (section 18.4, S31). Bob abandons
+    // his identity: Alice's dial is closed after message 1, and her next
+    // dial fetches his log, whose write is stopped at every step.
+    async fn abandoned(network: &MockNetwork, base: &MemoryDir) -> (common::Node, common::Node) {
+        let mut alice =
+            common::node_fixed(create(base), network, 1, 1, 1, common::fixed_endpoint(1)).await;
+        let mut bob = common::node_signing(network, 41, 41, 1).await;
+        befriend(&bob, &mut alice).await;
+        bob.identity.abandon(&kit_of(41)).await.unwrap();
+        let (dialed, _) = common::connect(&alice, &mut bob).await;
+        assert!(dialed.is_err());
+        (alice, bob)
+    }
+    run_exhaustive(async {
+        let network = MockNetwork::new();
+        let base = MemoryDir::new();
+        let (alice, mut bob) = abandoned(&network, &base).await;
+        let before = state(&alice.installation);
+        let start = base.steps();
+        let (dialed, _) = common::connect(&alice, &mut bob).await;
+        assert_eq!(dialed.err(), Some(LinkError::Ended(Ended::Abandoned)));
+        let total = base.steps() - start;
+        assert!(total >= 6, "{total}");
+        assert_ne!(state(&alice.installation), before);
+        for step_number in 1..=total {
+            for outcome in CrashOutcome::ALL {
+                let network = MockNetwork::new();
+                let dir = MemoryDir::new();
+                let (alice, mut bob) = abandoned(&network, &dir).await;
+                let before = state(&alice.installation);
+                dir.crash_at(dir.steps() + step_number);
+                let (dialed, _) = common::connect(&alice, &mut bob).await;
+                let after_here = state(&alice.installation);
+                let found = state(&open(&dir.restart(outcome)));
+                if dialed.err() == Some(LinkError::Ended(Ended::Abandoned)) {
+                    assert_eq!(found, after_here, "step {step_number} {outcome:?}");
+                } else {
+                    assert!(
+                        found == before || found == after_here,
+                        "step {step_number} {outcome:?}"
+                    );
+                }
+            }
+        }
+    });
 }
 
 #[test]
