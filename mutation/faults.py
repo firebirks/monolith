@@ -2525,7 +2525,12 @@ STAGE3 = [
     # The record of a remote identity (`monolith-protocol` v1 `contact.rs`).
     fault("V21", PR1 + "contact.rs", "a fetched log and credential of another identity are taken (C6)",
           ("        if card.identity() != self.identity() {\n            return Err(V1Error::WrongIdentity);\n        }\n        let mut next = self.clone();\n        let taken = next.take_log(log)?;\n",
-           "        let mut next = self.clone();\n        let taken = next.take_log(log)?;\n")),
+           "        let mut next = self.clone();\n        let taken = next.take_log(log)?;\n"),
+          expect="survives: `take_log` refuses a log of another identity with the same error, "
+                 "`VerifiedCredential::position` refuses a card of another identity than the "
+                 "credential, and no log of this identity holds the key state of another; the "
+                 "store finds the record by the card's identity, and the fetch binds its log to "
+                 "it; this is the second check"),
     fault("V22", PR1 + "contact.rs", "a fetched log that does not hold the card's key state is taken (C6)",
           ("        if log.position(card.key_state()).is_none() {\n            return Err(V1Error::UnknownKeyState);\n        }\n        let credential = credential.ok_or(V1Error::NotHead)?;\n",
            "        let credential = credential.ok_or(V1Error::NotHead)?;\n")),

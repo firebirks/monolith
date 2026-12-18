@@ -2040,10 +2040,14 @@ the product. Each entry names the product tests.
   `an_answer_with_the_log_of_another_identity_is_refused`,
   `a_stream_gives_eight_answers_and_then_reads_message_1` and
   `an_answer_that_is_changed_replayed_or_made_under_another_card_is_refused`);
+  `monolith-protocol::v1::contact`
+  (`a_first_fetch_is_judged_against_the_card`,
+  `a_fetch_for_an_imported_card_must_reach_the_key_state_it_names`);
   `monolith-core` `tests/lifecycle.rs`
   (`a_contact_learns_an_abandonment_from_a_fetch`),
   `dialplan::tests::keys_a_handshake_did_not_prove_are_fetched_again`;
-  fuzz target `v1_fetch`; mutation faults V21, V22 and V24.
+  fuzz target `v1_fetch`; mutation faults V21 (a second check), V22 and
+  V24.
 
 ### S76. A contact in conflict trusts nothing of the identity until the user decides, and no later log clears it
 

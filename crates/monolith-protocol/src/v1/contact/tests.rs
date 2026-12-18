@@ -631,6 +631,43 @@ fn a_card_imported_for_a_contact_waits_for_its_credential() {
 }
 
 #[test]
+fn a_fetch_for_an_imported_card_must_reach_the_key_state_it_names() {
+    // C6 (section 18.4). The user imported a card of a later event than
+    // the log held. The credential of the fetch is judged against the
+    // credentials held, which say nothing of that event: a log that stops
+    // before it, or parts from it, is refused all the same, nothing is
+    // kept, and the card keeps waiting.
+    let card = ALICE.card(3, T2, 2, 2, Some(9));
+    for holding in [Holding::Requested, Holding::Accepted] {
+        let mut held = contact(1, 1);
+        assert_eq!(held.import(&card, holding), Ok(CardImport::ToFetch));
+        let waiting = held.clone();
+        for (log, credential) in [
+            (ALICE.log(3), ALICE.credential(2, T2, 2, 2)),
+            (ALICE_FORKED.log(4), ALICE_FORKED.credential(3, T2, 2, 2)),
+        ] {
+            assert_eq!(
+                held.fetched(holding, &card, &log, Some(&credential)),
+                Err(V1Error::UnknownKeyState)
+            );
+            assert_eq!(held, waiting);
+        }
+        // The log that holds it is taken.
+        assert!(
+            held.fetched(
+                holding,
+                &card,
+                &ALICE.log(4),
+                Some(&ALICE.credential(3, T2, 2, 2))
+            )
+            .is_ok()
+        );
+        assert_eq!(held.log(), Some(&ALICE.log(4)));
+        assert_eq!(held.imported_card(), None);
+    }
+}
+
+#[test]
 fn a_fetch_with_the_held_card_is_not_the_users_choice() {
     // The user imported a card; the fetch that ends first was made with the
     // credential held. Its answer is judged as fetched, and the imported
