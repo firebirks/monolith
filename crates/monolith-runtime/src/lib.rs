@@ -652,12 +652,46 @@ pub fn save_name(name: &str) -> String {
     monolith_core::runtime::save_name(name)
 }
 
+/// The largest backup read to restore a profile: the largest vault file
+/// (`docs/PROTOCOL.md`, limits).
+pub const MAX_BACKUP_LEN: u64 = 32 * 1024 * 1024;
+
+/// Saves `contents` as a new file at `destination` the way a backup and a
+/// received file are saved (`monolith_storage::export`): on this computer
+/// only, never replacing a file, synced before it is named. For a page a
+/// front end made to be printed, such as a recovery sheet. Blocks: call it
+/// off the thread of a window.
+pub fn save_new_file(destination: &Path, contents: &[u8]) -> Result<SaveOutcome, BackupError> {
+    use monolith_storage::export::{self, ExportError, Saved};
+    let error = |error: ExportError| match error {
+        ExportError::Exists => BackupError::Exists,
+        ExportError::Refused => BackupError::Refused,
+        ExportError::Full => BackupError::Full,
+        _ => BackupError::Io,
+    };
+    export::check(destination).map_err(error)?;
+    let mut source = contents;
+    match export::save_new(destination, &mut source) {
+        Ok(Saved::Confirmed) => Ok(SaveOutcome::Saved),
+        Ok(_) => Ok(SaveOutcome::Unconfirmed),
+        Err(failure) => Err(error(failure)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
     use monolith_tor::MockNetwork;
+
+    #[test]
+    fn a_backup_is_read_up_to_the_largest_vault_file() {
+        assert_eq!(
+            MAX_BACKUP_LEN,
+            monolith_protocol::limits::MAX_VAULT_FILE_LEN
+        );
+    }
 
     #[test]
     fn a_changed_message_store_is_not_told_as_a_wrong_passphrase() {
