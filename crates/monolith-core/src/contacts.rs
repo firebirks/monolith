@@ -25,7 +25,7 @@
 //! locked afterwards. An identity without a slot is decided on while the
 //! map lock is held, so that a slot made for it comes before or after
 //! that decision, never during it. The count of the vault's room
-//! ([`crate::quota`]) is a lock of its own, taken last.
+//! (`quota.rs`) is a lock of its own, taken last.
 //!
 //! Withdrawal. After every change of a slot, every session that was
 //! admitted as the contact's and no longer stands for it is withdrawn in
@@ -36,7 +36,7 @@
 //! transition (S49). A session admitted with another standing is on the
 //! path of a stranger and is left to it (`docs/PROTOCOL.md` section 12.1).
 //!
-//! Room. A change that makes a record larger asks [`Quota`] first. A peer
+//! Room. A change that makes a record larger asks the quota first. A peer
 //! may not take the room kept for the user (P14). A longer log that does
 //! not fit, by the quota of a contact or by the room left, is not kept: the
 //! record keeps the head of that log as not kept, inside the room it was

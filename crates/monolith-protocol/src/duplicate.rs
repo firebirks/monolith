@@ -38,9 +38,9 @@ pub enum Initiator {
 pub struct Contender {
     /// Which side opened the session.
     pub initiator: Initiator,
-    /// Whether the transport key the session was authenticated with is
-    /// still the active credential of the contact
-    /// ([`crate::credential::Credentials::authorizes`]).
+    /// Whether the transport keys the session was authenticated with are
+    /// still the active keys of the contact
+    /// ([`crate::v1::Credentials::states_active_keys`]).
     pub current: bool,
 }
 

@@ -8,7 +8,7 @@
 //! counts as authentication. What a peer may do afterwards is decided by
 //! its record, as before.
 //!
-//! A dial reaches a contact by its plan ([`LocalIdentity::dial_party`]):
+//! A dial reaches a contact by its plan ([`crate::dialplan::plan`]):
 //! it first fetches the log and the credential behind a card it holds
 //! without them (`docs/PROTOCOL.md` section 18), and then dials the
 //! credentials of the plan in their order, on the stream of the fetch when
@@ -503,7 +503,7 @@ async fn write_handshake<S: AsyncWrite + Unpin>(
 }
 
 /// Reaches `contact`, a contact of `identity`, through `backend`, by the
-/// plan of its record ([`LocalIdentity::dial_party`], `docs/PROTOCOL.md`
+/// plan of its record ([`crate::dialplan::plan`], `docs/PROTOCOL.md`
 /// sections 4, 11.4 and 18), in the isolation group of the pair (S42,
 /// S45). A dial waits for a slot in the budget of `MAX_CONCURRENT_DIALS`
 /// and holds it through the SOCKS negotiation, the fetch and the
