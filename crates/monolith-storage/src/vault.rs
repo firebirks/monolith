@@ -656,6 +656,31 @@ impl<D: VaultDir> Vault<D> {
     }
 }
 
+/// Reads a copy of a vault file, made as a backup of a profile
+/// (`docs/STORAGE.md` section 7), with `passphrase`: returns the parameters
+/// of the key derivation its header names and its payload. Nothing is
+/// written anywhere.
+///
+/// The copy of a vault of the classical protocol is recognized by its
+/// first ten bytes and refused with [`StorageError::ClassicalProfile`]
+/// before anything else of it is read. A file longer than any vault is
+/// refused with [`StorageError::TooLarge`]; a wrong passphrase and a file
+/// that is not a vault or was changed fail as a vault that does not open.
+pub fn read_backup(
+    file: &[u8],
+    passphrase: &Passphrase,
+) -> Result<(KdfParams, Zeroizing<Vec<u8>>), StorageError> {
+    if is_classical(file) {
+        return Err(StorageError::ClassicalProfile);
+    }
+    if u64::try_from(file.len()).map_err(|_| StorageError::TooLarge)? > MAX_VAULT_FILE_LEN {
+        return Err(StorageError::TooLarge);
+    }
+    let (_, params) = KeyHeader::parse(file)?;
+    let (_, _, _, plaintext) = Vault::<crate::dir::MemoryDir>::decrypt(passphrase, file)?;
+    Ok((params, plaintext))
+}
+
 /// Fails with [`StorageError::ClassicalProfile`] if `vault` or `vault.new`
 /// in `dir` begins with the magic of a vault and the format version of the
 /// classical protocol. Only the first [`PROFILE_CHECK_LEN`] bytes of each
@@ -735,6 +760,41 @@ mod tests {
         assert_eq!(
             Vault::create(dir, &passphrase(), KdfParams::FLOOR, b"x").err(),
             Some(StorageError::Exists)
+        );
+    }
+
+    #[test]
+    fn a_backup_reads_with_its_passphrase_and_names_its_parameters() {
+        let dir = MemoryDir::new();
+        let mut vault =
+            Vault::create(dir.clone(), &passphrase(), KdfParams::FLOOR, b"hello").unwrap();
+        vault.write(b"again").unwrap();
+        let file = dir.read(VAULT, MAX_VAULT_FILE_LEN).unwrap().unwrap();
+        let (params, plaintext) = read_backup(&file, &passphrase()).unwrap();
+        assert_eq!(params, KdfParams::FLOOR);
+        assert_eq!(&plaintext[..5], b"again");
+        assert_eq!(
+            read_backup(&file, &Passphrase::new("wrong").unwrap()).err(),
+            Some(StorageError::AuthenticationFailed)
+        );
+        let mut changed = file.clone();
+        let last = changed.len() - 1;
+        changed[last] ^= 1;
+        assert_eq!(
+            read_backup(&changed, &passphrase()).err(),
+            Some(StorageError::AuthenticationFailed)
+        );
+        assert!(read_backup(&file[..HEADER_LEN], &passphrase()).is_err());
+        assert!(read_backup(b"", &passphrase()).is_err());
+        let mut long = file;
+        long.resize(usize::try_from(MAX_VAULT_FILE_LEN).unwrap() + 1, 0);
+        assert_eq!(
+            read_backup(&long, &passphrase()).err(),
+            Some(StorageError::TooLarge)
+        );
+        assert_eq!(
+            read_backup(&classical_file(), &passphrase()).err(),
+            Some(StorageError::ClassicalProfile)
         );
     }
 
