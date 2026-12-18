@@ -22,16 +22,18 @@ A card is the unsigned anchor a user hands over; a credential is the signed
 statement of transport keys and endpoint under a key state (PROTOCOL.md
 section 11).
 
-The mechanisms and tests that the entries name (functions, types, tests,
-fuzz targets, mutation faults, paths in `crates/`) are those of the
-classical baseline. Stages 2 and 3 of `docs/IMPLEMENTATION_PLAN.md`
-replace them; the regression table kept from Stage 2 (section 3 of that
-document) maps each test of the baseline to its test in the product, as
-unchanged, adapted, replaced or removed. Until then a name is the
-reference to the baseline. A test of the lab model in `research/pq-lab`
-that an entry names is evidence of the design, not of the product; where
-an entry has no such test and no product test of Protocol v1 yet, it says
-"product tests: Stage 3".
+The mechanisms and tests that the "Tests" lines name (functions, types,
+tests, fuzz targets, mutation faults, paths in `crates/`) are those of the
+classical baseline. Stage 3 of `docs/IMPLEMENTATION_PLAN.md` replaced the
+classical session with Protocol v1, and `docs/regression/stage3-tests.tsv`
+maps every test of the baseline to its test in the product, as unchanged,
+adapted, replaced or removed (`REGRESSION.md` section 8). A mutation fault
+of the baseline that no longer applies is retired in
+`mutation/faults.py`, with its reason. The "Product tests" lines name the
+tests of Protocol v1 in the product, with the faults of the list `STAGE3`
+(V1 to V26, `mutation/README.md`). A test of the lab model in
+`research/pq-lab` that an entry names is evidence of the design, not of
+the product.
 
 The invariants are grouped by topic, so the numbers are not in order.
 S29 to S52 were added after the first list was written; S53 to S57 (the
@@ -272,7 +274,16 @@ Test area names refer to `docs/TEST_PLAN.md`.
   `a_thief_of_the_current_keys_cannot_rotate`,
   `only_the_pre_rotated_keys_rotate_and_their_signature_is_required`,
   `two_histories_of_one_identity_are_duplicity_and_stay_so`).
-- Product tests: Stage 3.
+- Product tests: `monolith-protocol::v1::credentials`
+  (`the_active_keys_change_only_through_continuity_or_the_user`,
+  `newer_keys_without_continuity_are_only_pending`),
+  `monolith-protocol::v1::contact`
+  (`a_second_history_marks_the_record_for_good`), `monolith-identity::v1`
+  (`a_rotation_that_breaks_a_rule_is_refused`,
+  `a_second_history_is_found_at_any_depth`); `monolith-core`
+  `tests/lifecycle.rs` (`a_contact_follows_a_rotation_from_the_pages_of_a_dial`,
+  `a_second_history_marks_the_contact_in_conflict_for_good_and_ends_its_sessions`);
+  mutation faults V3 and V25.
 
 ### S33. The keys of an identity are never the same key
 
@@ -302,8 +313,12 @@ Test area names refer to `docs/TEST_PLAN.md`.
   cards), fuzz target `contact_card`.
 - Lab model (design evidence, not product tests): `tests/hybrid.rs`
   (`a_component_made_outside_the_composite_does_not_verify_inside_it`).
-- Product tests: Stage 3 (credentials with each coincidence of section
-  10.6, signed and refused).
+- Product tests: `monolith-protocol::v1`
+  (`issued_credentials_verify_and_refuse_what_they_must`: a credential
+  with each coincidence of rule 6 is neither signed nor taken;
+  `a_receiver_refuses_credentials_by_rules_3_to_6`),
+  `monolith-identity::v1` (`keys_that_share_one_component_are_refused`,
+  `shared_components_are_detected`), fuzz target `v1_credential`.
 
 ### S36. A card or credential of another key that is older than the active one, one that contradicts it, a log in conflict, and the retired key never open a contact session
 
@@ -361,7 +376,19 @@ Test area names refer to `docs/TEST_PLAN.md`.
   `a_credential_under_a_head_the_contact_has_not_reached_is_refused`,
   `substituted_keys_or_another_identity_are_refused`,
   `a_contact_follows_rotations_and_ignores_older_views`).
-- Product tests: Stage 3.
+- Product tests: `monolith-session::v1::product::contacts`
+  (`a_card_older_than_the_active_one_opens_a_contact_session_only_with_the_active_key`,
+  `a_card_that_contradicts_the_pinned_one_does_not_open_a_contact_session`,
+  `a_retired_transport_key_is_useless_against_a_contact_that_knows_the_new_one`,
+  `a_dialed_credential_that_was_superseded_meanwhile_gives_no_contact_session`),
+  `monolith-protocol::v1::credentials`
+  (`only_a_credential_under_the_head_counts`),
+  `monolith-protocol::v1::contact`
+  (`a_log_that_was_not_kept_closes_the_record_until_it_is_held`);
+  `monolith-core` `dialplan::tests::a_record_that_opens_no_session_plans_nothing`,
+  `tests/lifecycle.rs`
+  (`a_second_history_marks_the_contact_in_conflict_for_good_and_ends_its_sessions`);
+  mutation fault V5.
 
 ### S47. A local party belongs to one local identity
 
@@ -384,7 +411,14 @@ Test area names refer to `docs/TEST_PLAN.md`.
 - Lab model (design evidence, not product tests): `tests/hybrid.rs`
   (`a_log_and_a_credential_verify_against_their_card`,
   `substituted_keys_or_another_identity_are_refused`).
-- Product tests: Stage 3.
+- Product tests: `monolith-session::v1`
+  (`a_local_credential_states_the_local_transport_keys`,
+  `v1::product::handshake::a_local_side_is_under_the_head_of_its_own_log`);
+  `monolith-core` `tests/identities.rs`
+  (`t_mi_8_every_dial_names_its_identity`,
+  `t_mi_10_a_session_of_one_identity_changes_nothing_at_another`),
+  `tests/structure.rs` (`no_party_of_a_local_identity_leaves_the_core`);
+  mutation fault V8.
 
 ### S48. Newer transport keys never replace the active ones without continuity or the user
 
@@ -444,7 +478,15 @@ Test area names refer to `docs/TEST_PLAN.md`.
 - Lab model (design evidence, not product tests): `tests/hybrid.rs`
   (`an_older_epoch_than_the_card_is_a_rollback_and_a_newer_one_a_successor`,
   `a_rotation_reveals_the_kit_and_never_makes_its_keys_authority_keys`).
-- Product tests: Stage 3.
+- Product tests: `monolith-protocol::v1::credentials`
+  (`the_active_keys_change_only_through_continuity_or_the_user`,
+  `a_proven_successor_is_promoted_and_the_old_keys_retired`,
+  `a_pending_successor_takes_over_only_when_confirmed`); `monolith-core`
+  `tests/credentials.rs`
+  (`the_new_keys_reach_no_peer_before_they_are_durable`,
+  `a_change_ends_only_after_a_durable_switch`),
+  `identity::tests::a_rotation_answers_and_is_handed_out_only_once_it_is_durable`;
+  mutation fault V14.
 
 ### S49. A session of a retired transport key or of a superseded key state delivers nothing after the retirement
 
@@ -502,8 +544,21 @@ Test area names refer to `docs/TEST_PLAN.md`.
 - Lab model (design evidence, not product tests): `tests/hybrid.rs`
   (`a_contact_follows_rotations_and_ignores_older_views`,
   `two_histories_of_one_identity_are_duplicity_and_stay_so`).
-- Product tests: Stage 3 (withdrawal on a head that moves, a conflict, an
-  abandonment).
+- Product tests: on a head that moves,
+  `monolith-session::v1::product::credentials`
+  (`a_rotation_during_a_session_withdraws_it_and_the_next_one_stands`,
+  `a_change_of_keys_through_the_active_ones_retires_them_and_their_sessions`),
+  `monolith-protocol::v1::session`
+  (`a_withdrawn_session_ends_and_delivers_nothing`), `monolith-core`
+  `tests/credentials.rs`
+  (`a_change_of_keys_withdraws_the_link_of_the_retired_keys`),
+  `tests/runtime.rs` (`a_rotation_is_sent_on_the_session_that_runs`); on
+  a conflict, `tests/lifecycle.rs`
+  (`a_second_history_marks_the_contact_in_conflict_for_good_and_ends_its_sessions`);
+  on an abandonment, `tests/runtime.rs`
+  (`an_abandonment_is_sent_on_the_session_that_runs_and_ends_it`,
+  `an_abandoned_identity_closes_its_sessions_whatever_the_contact_does`);
+  mutation faults V1, V2, V18, V19 and V20.
 
 ### S50. A session is admitted against the contact state of that moment
 
@@ -587,7 +642,20 @@ Test area names refer to `docs/TEST_PLAN.md`.
   `reflection_and_interleaving_fail`); the ProVerif model of the handshake
   (`research/pq-lab/formal/RESULTS.md`): the secrecy of the initiator's
   identity holds with either key family broken, and fails only with both.
-- Product tests: Stage 3.
+- Product tests: `monolith-session::v1::product::handshake`
+  (`message_3_is_made_only_for_a_responder_that_may_learn_the_local_identity`,
+  `a_record_that_changes_during_the_handshake_is_judged_as_it_is_after_message_2`,
+  `a_dropped_admission_leaves_no_session_and_a_failed_message_4_neither`)
+  and the `compile_fail` examples of `OutboundPeer` and `Message3`;
+  `monolith-core` `tests/credentials.rs`
+  (`a_contact_imported_again_during_the_dial_gets_no_message_3`,
+  `a_contact_deleted_or_blocked_during_the_dial_gets_no_message_3`,
+  `keys_retired_while_the_admission_is_made_durable_get_no_message_3`,
+  `pending_keys_do_not_receive_message_3`,
+  `keys_older_than_the_announced_successor_get_nothing`),
+  `link::tests::message_3_is_not_written_once_the_dial_is_withdrawn`,
+  `tests/structure.rs`
+  (`only_the_contact_store_admits_a_responder_and_only_dial_writes_message_3`).
 
 ### S52. Every session ends at its deadlines and on every failure
 
@@ -625,7 +693,14 @@ Test area names refer to `docs/TEST_PLAN.md`.
   before it (sections 4.5 and 4.7) ends, without a Close, through the
   same single end. Bytes of a page or of an answer move no deadline, and
   no deadline begins again (P13, `RESOURCE_LIMITS.md` section 4).
-- Product tests: Stage 3.
+- Product tests, with a simulated clock:
+  `monolith-protocol::v1::limits::tests::the_deadlines_grow_by_stages_up_to_their_maxima`;
+  `monolith-session::v1::product::stages` (the page that another
+  follows, the refused page, the bytes of a page, the late or changed
+  answer, `a_stream_takes_at_most_151_seconds_before_its_session`),
+  `v1::product::handshake::a_stalled_handshake_times_out`,
+  `v1::product::stream::a_stalled_fetch_times_out`; `monolith-core`
+  `tests/link.rs` (`a_silent_peer_is_dropped_after_the_handshake_timeout`).
 
 ### S38. An invitation capability admits a request and does nothing else
 
@@ -1292,8 +1367,15 @@ listed in `mutation/README.md`.
   (`a_page_holds_at_most_eight_consecutive_events_and_is_checked_before_any_signature`,
   `a_log_has_no_length_bound_and_is_followed_across_connections`),
   `tests/hybrid_transcript.rs` (`a_truncated_or_extended_message_fails`).
-- Product tests: Stage 3 (fuzz targets for the fetch answer, the log page
-  and the key event, IMPLEMENTATION_PLAN.md section 3).
+- Product tests: the fuzz targets `v1_fetch`, `v1_log_page`,
+  `v1_key_event`, `v1_credential`, `v1_card`, `v1_kit`,
+  `v1_handshake_initiator` and `v1_handshake_responder`;
+  `monolith-session::v1`
+  (`the_length_of_an_answer_is_checked_before_it_is_read`,
+  `messages_of_the_wrong_length_are_refused`), `monolith-protocol::v1`
+  (`malformed_pages_are_refused_before_any_signature`),
+  `monolith-storage::v1`
+  (`a_count_is_checked_against_what_is_left_before_anything_is_allocated`).
 
 ### S11. Every protocol field has an explicit maximum
 
@@ -1310,7 +1392,24 @@ listed in `mutation/README.md`.
   of `RESOURCE_LIMITS.md`.
 - Lab model (design evidence, not product tests): `tests/hybrid.rs`
   (`a_page_holds_at_most_eight_consecutive_events_and_is_checked_before_any_signature`).
-- Product tests: Stage 3 (max and max+1 for each new field).
+- Product tests: the fixed sizes, `monolith-protocol::v1`
+  (`cards_are_validated_in_order`,
+  `malformed_credentials_do_not_decode_in_order`),
+  `monolith-identity::v1` (`malformed_events_do_not_decode`,
+  `kits_read_wrongly_are_refused`), `monolith-session::v1`
+  (`messages_of_the_wrong_length_are_refused`); the counts at their
+  maximum and one past it, `monolith-protocol::v1::session`
+  (`a_session_takes_64_events_and_then_ends_with_close`,
+  `a_second_or_a_ninth_log_request_of_the_peer_is_a_violation`),
+  `monolith-protocol::v1::follow` (`at_most_64_missing_events_are_sent`),
+  `monolith-protocol::v1` (`a_page_at_the_end_of_the_numbers_has_a_shape`),
+  `monolith-identity::v1::event`
+  (`a_sequence_number_past_the_last_is_refused`),
+  `monolith-identity::v1::composite`
+  (`a_context_longer_than_255_bytes_is_refused`),
+  `monolith-session::v1::product::stream`
+  (`a_stream_gives_eight_answers_and_then_reads_message_1`),
+  `monolith-storage::v1` (`the_largest_payload_and_every_ceiling_hold`).
 - Tests: T-FIELD-* (max and max+1 for every field), property tests.
 
 ### S19. Application data is accepted only in an authenticated state
@@ -1343,7 +1442,17 @@ listed in `mutation/README.md`.
   changed for the peer. A LogPage frame the responder sends to a restoring
   initiator (section 4.8) is taken only by an initiator that marked itself
   as restoring, and is otherwise a violation.
-- Product tests: Stage 3.
+- Product tests: `monolith-protocol::v1::session`
+  (`nothing_is_accepted_before_authentication`,
+  `oracle_5_nothing_but_confirmation_messages_before_confirmation`,
+  `a_restoring_identity_takes_pages_only_as_the_first_frames`),
+  `monolith-session::v1`
+  (`with_x25519_broken_an_impersonator_of_the_initiator_is_never_confirmed`,
+  `v1::product::frames::application_messages_are_refused_before_the_session_is_confirmed`,
+  `v1::product::handshake::a_session_exists_only_after_every_page_was_written`);
+  `monolith-core` `tests/link.rs`
+  (`a_stranger_through_a_valid_tor_stream_gets_only_a_close`); mutation
+  fault V9.
 
 ### S26. The parser never buffers an attacker-controlled amount of data
 
@@ -1390,8 +1499,21 @@ listed in `mutation/README.md`.
   (`the_card_is_compact_canonical_and_catches_typing_errors`,
   `the_card_is_version_1_and_a_card_of_the_classical_baseline_is_refused`),
   `tests/protocol_vectors.rs` (`the_pages_hold_the_logs`).
-- Product tests: Stage 3 (round trips and refusals for the card, the
-  event, the credential, the kit and the page).
+- Product tests: the card, `monolith-protocol` `tests/properties.rs`
+  (`cards_round_trip_in_both_forms`, `a_card_with_a_forged_field_is_rejected`,
+  `a_well_formed_card_with_other_check_bytes_is_rejected`) and
+  `v1::tests::cards_are_validated_in_order`; the credential,
+  `v1::tests::the_responder_credential_decodes_verifies_and_encodes_back`
+  and `malformed_credentials_do_not_decode_in_order`; the event and the
+  kit, `monolith-identity::v1` (`malformed_events_do_not_decode`,
+  `an_event_changed_after_signing_is_refused`,
+  `a_non_canonical_ed25519_scalar_in_a_composite_is_refused`,
+  `an_ed25519_r_of_small_order_or_not_canonical_is_refused`,
+  `the_kits_are_reproduced_in_both_forms`, `kits_read_wrongly_are_refused`);
+  the page, `monolith-protocol::v1` (`the_pages_are_reproduced`,
+  `malformed_pages_are_refused_before_any_signature`); the fuzz targets
+  `v1_card`, `v1_credential`, `v1_key_event`, `v1_kit` and `v1_log_page`;
+  mutation fault V23.
 
 ## Resources
 
@@ -1636,7 +1758,19 @@ listed in `mutation/README.md`.
   `tests/hybrid_transcript.rs`
   (`every_changed_byte_fails_at_its_own_message`); the same close after
   the same work in the probe of S79.
-- Product tests: Stage 3.
+- Product tests: `monolith-session::v1`
+  (`a_message_1_for_another_identity_or_other_keys_fails`,
+  `every_part_of_message_1_is_authenticated`,
+  `handshake_messages_of_another_handshake_or_sent_back_are_refused`),
+  `v1::product::stream`
+  (`a_request_under_the_retired_card_is_answered_with_the_current_credential`:
+  a request under a card that is not answered is read as the start of a
+  message 1), `v1::product::contacts`
+  (`peers_that_are_not_contacts_see_the_same_bytes_whatever_the_reason`);
+  `monolith-core` `tests/link.rs`
+  (`reaching_the_onion_service_does_not_authenticate_another_identity`).
+  Every error of `link::dial` and `link::answer` ends the stream through
+  one `within`, which writes nothing on a failure.
 - Tests: T-ORACLE-4, `tests::handshake` and `tests::frames` (every failure
   returns an error and nothing to write), fuzz targets `handshake_responder`
   and `session_frames`.
@@ -1720,8 +1854,17 @@ listed in `mutation/README.md`.
   kit, made before any of them answers, dials, is sent or is handed out
   (section 16.4), so a rotation and its new kit are durable before the new
   keys are used.
-- Product tests: Stage 3 (a crash at every step of a rotation, of a
-  fetch and of taking a log).
+- Product tests, each stopped at every step of its writes under every
+  crash outcome: `monolith-core` `tests/store.rs`
+  (`rotating_with_the_kit_is_atomic`, `abandoning_is_atomic`,
+  `taking_a_rotation_from_the_pages_of_a_dial_is_atomic`,
+  `taking_an_abandonment_from_a_fetch_is_atomic`,
+  `beginning_a_change_of_keys_is_atomic`), `monolith-storage`
+  `kits::tests::a_crash_at_any_step_of_a_write_leaves_the_kits_before_or_after_it`;
+  that what the pages proved is durable when the handshake ends on them,
+  `tests/lifecycle.rs`
+  (`a_second_history_marks_the_contact_in_conflict_for_good_and_ends_its_sessions`);
+  mutation faults V25 and V26.
 - Tests: T-CRASH (`vault::tests`: a write or a creation stopped at every
   step leaves the old or the new vault, with every combination of what a
   crash keeps; `tests/store.rs`: every critical change stopped at every
@@ -1773,8 +1916,7 @@ baseline. The mechanism of each is the sections of `docs/PROTOCOL.md` that
 realize it; the code of Stages 2 and 3 of `docs/IMPLEMENTATION_PLAN.md`
 implements them. A test named from `research/pq-lab` runs the lab model of
 the design and shows that the design has the property; it is not a test of
-the product. Where a property has no test yet, the entry says "product
-tests: Stage 3".
+the product. Each entry names the product tests.
 
 ### S73. No path accepts a key, a card, a credential, a key event or a session on one family alone
 
@@ -1793,13 +1935,14 @@ tests: Stage 3".
   transport secret keys of the responder, and the initiator's keys are
   proven by message 3 (X25519) and by the first frame after message 4
   (ML-KEM), so the responder admits nothing before both (section 4.9).
-  The types of the engine hold that order: after message 4 the responder
-  has a `ResponderUnconfirmed`, which can neither send nor say who the
-  initiator claims to be; the first frame that opens gives a
-  `ResponderConfirmed`, which cannot send either; and only
-  `ResponderConfirmed::authenticate`, with the head of the initiator's
-  log, gives a `Transport`, together with the `AuthenticatedInitiator` it
-  belongs to.
+  The types hold that order: after message 4 the responder has an
+  `UnconfirmedPeer`, which can neither send nor say who the initiator
+  claims to be; the first frame that opens gives a `ClaimedPeer`, which
+  cannot send either; its `follow` gives an `InboundLog`, which reads
+  every page; only `InboundLog::authenticate`, with the head of the
+  initiator's log, gives an `InboundPeer`; and only its `admit` gives the
+  `AuthenticatedSession`, the one value that holds the cipher states with
+  the peer's credential.
 - Residual: the composite is unforgeable if either component is, and no
   more (RFC 10073); ML-DSA-65 is category 3 where ML-KEM-1024 is category
   5.
@@ -1823,7 +1966,10 @@ tests: Stage 3".
   `monolith-session::v1`, with the `compile_fail` examples of the two
   responder states; for signatures, `a_malformed_ml_dsa_half_in_a_composite_is_refused`
   and `an_ed25519_r_of_small_order_or_not_canonical_is_refused` of
-  `monolith-identity::v1`. The paths that Stage 3 builds: Stage 3.
+  `monolith-identity::v1`. In the product: `monolith-core` `tests/link.rs`
+  (`a_tor_stream_carries_an_authenticated_exchange_both_ways`), the
+  `compile_fail` examples of `AuthenticatedSession` and `UnconfirmedPeer`;
+  mutation fault V23.
 
 ### S74. No identifier or digest covers signature bytes
 
@@ -1844,7 +1990,12 @@ tests: Stage 3".
   event whose signature was spoiled keeps its digest and is caught only by
   the verification), `tests/protocol_vectors.rs`
   (`the_events_form_a_valid_log_that_the_kits_rotate_and_abandon`).
-  Product tests: Stage 3.
+  Product tests: `monolith-identity::v1::log`
+  (`a_page_of_held_events_changes_nothing_and_is_verified_all_the_same`,
+  `an_event_alone_shows_its_identity_and_its_signature`),
+  `monolith-identity::v1` (`an_event_changed_after_signing_is_refused`),
+  `monolith-protocol::v1::credentials`
+  (`credentials_are_equal_if_they_state_the_same`).
 
 ### S75. The fetch answers only a holder of the card, and its answer is sealed under a key that no other answer uses
 
@@ -1876,7 +2027,18 @@ tests: Stage 3".
   (`the_fetch_request_and_answer_reproduce_and_open`). The cost of
   refusing an invalid fetch request is 2.6 microseconds, median of 201
   runs (`research/pq-lab/results/bench-hybrid-windows.md`). Product tests:
-  Stage 3.
+  `monolith-session::v1` (`the_recorded_fetch_reproduces_and_opens`,
+  `a_request_under_another_credential_or_altered_is_refused`,
+  `an_answer_opens_only_for_its_request_and_its_credential`,
+  `the_length_of_an_answer_is_checked_before_it_is_read`),
+  `v1::product::stream` (every test there, among them
+  `an_answer_with_the_log_of_another_identity_is_refused`,
+  `a_stream_gives_eight_answers_and_then_reads_message_1` and
+  `an_answer_that_is_changed_replayed_or_made_under_another_card_is_refused`);
+  `monolith-core` `tests/lifecycle.rs`
+  (`a_contact_learns_an_abandonment_from_a_fetch`),
+  `dialplan::tests::keys_a_handshake_did_not_prove_are_fetched_again`;
+  fuzz target `v1_fetch`; mutation faults V21, V22 and V24.
 
 ### S76. A contact in conflict trusts nothing of the identity until the user decides, and no later log clears it
 
@@ -1911,7 +2073,23 @@ tests: Stage 3".
   `a_second_history_below_the_head_is_proven_by_the_held_event_before_it`,
   `a_page_of_another_identity_or_a_forged_event_is_refused`,
   `a_gap_a_reordering_or_another_identity_breaks_the_chain`). Product
-  tests: Stage 3.
+  tests: `monolith-identity::v1::log`
+  (`a_second_history_is_found_at_any_depth`,
+  `evidence_is_checked_against_the_log_it_stands_beside`,
+  `an_abandonment_beside_a_held_rotation_is_a_second_history`),
+  `monolith-protocol::v1::follow`
+  (`a_second_history_is_found_and_every_page_still_read`,
+  `a_fetch_finds_where_two_histories_parted`),
+  `monolith-protocol::v1::contact`
+  (`a_second_history_marks_the_record_for_good`,
+  `evidence_is_marked_only_where_it_proves_something`),
+  `monolith-session::v1::product`
+  (`handshake::a_second_history_in_the_pages_is_a_finding_and_no_session`,
+  `stream::a_fetch_that_meets_a_second_history_is_evidence_and_no_log`);
+  `monolith-core` `tests/lifecycle.rs`
+  (`a_second_history_marks_the_contact_in_conflict_for_good_and_ends_its_sessions`),
+  `dialplan::tests::a_record_that_opens_no_session_plans_nothing`;
+  mutation faults V3 and V25.
 
 ### S77. A device never signs a key event at a sequence number it has seen signed
 
@@ -1941,7 +2119,14 @@ tests: Stage 3".
   `a_stolen_device_is_recovered_from_the_kit_and_the_thief_is_left_behind`),
   `tests/protocol_vectors.rs`
   (`the_kits_name_their_events_and_give_the_committed_keys`). Product
-  tests: Stage 3.
+  tests: `monolith-core`
+  `identity::tests::a_device_shown_a_second_history_of_itself_signs_no_event_there`,
+  `tests/lifecycle.rs`
+  (`a_restored_identity_learns_its_head_from_a_contact_and_rotates_with_the_last_kit`,
+  `a_sheet_that_does_not_name_the_head_signs_nothing`),
+  `monolith-protocol::v1::session`
+  (`a_restoring_identity_takes_pages_only_as_the_first_frames`); mutation
+  faults V9, V11, V12, V13, V16 and V17.
 
 ### S78. Every received ML-KEM key passes the FIPS 203 checks before it is used or stored
 
@@ -1989,10 +2174,11 @@ tests: Stage 3".
   request and the responder's own log (section 18.2). In the engine,
   message 4 is written by the step that reads message 3, before the caller
   learns anything about the initiator, and the states up to the
-  authentication have no method that sends. That every page is read and
-  verified whatever the responder holds is for the code of Stage 3: the
-  engine shows the claimed identity once the first frame has opened,
-  because the caller needs it to take the pages.
+  authentication have no method that sends. The engine shows the claimed
+  identity once the first frame has opened, because the caller needs it
+  to take the pages; `InboundLog` then reads every page and verifies
+  every event, whatever the record of the identity holds, before
+  `authenticate` looks at the credential.
 - Residual: two exceptions, stated in PROTOCOL.md. First, section 4.8: a
   responder sends the events that follow the initiator's pages, then
   Close, to a peer that proved the transport keys of a credential of the
@@ -2024,7 +2210,16 @@ tests: Stage 3".
   lab test. Product tests: the `compile_fail` examples of
   `ResponderUnconfirmed` and `ResponderConfirmed`, and
   `an_initiator_behind_its_own_log_gets_pages_and_no_session` for what the
-  engine does of the first exception; the rest Stage 3.
+  engine does of the first exception; `monolith-protocol::v1::follow`
+  (`pages_that_are_not_taken_are_verified_all_the_same`,
+  `a_device_on_another_branch_gets_no_answer_behind_the_log`),
+  `monolith-session::v1::product::handshake`
+  (`a_record_that_changes_while_the_pages_arrive_decides_at_the_admission`,
+  `an_initiator_behind_its_log_gets_its_events_and_then_close`,
+  `only_an_initiator_behind_its_own_log_gets_that_answer`), the
+  `compile_fail` examples of `UnconfirmedPeer`,
+  `v1::product::contacts::peers_that_are_not_contacts_see_the_same_bytes_whatever_the_reason`;
+  mutation fault V7.
 
 ### S80. The device holds rotation keys only between the making of a kit and its confirmation or refusal, and no backup holds them
 
@@ -2048,7 +2243,15 @@ tests: Stage 3".
   `a_rotation_reveals_the_kit_and_never_makes_its_keys_authority_keys`,
   `without_a_kit_the_identity_cannot_rotate_recover_or_be_abandoned`,
   `the_kit_gives_the_committed_keys_and_its_forms_catch_typing_errors`).
-  Product tests: Stage 3 (including that no backup holds rotation keys).
+  Product tests: `monolith-core` `tests/store.rs`
+  (`a_copy_of_the_vault_holds_no_rotation_keys`,
+  `rotating_with_the_kit_is_atomic`), `tests/lifecycle.rs`
+  (`a_rotation_with_the_kit_moves_the_head_and_reissues_the_credential_under_it`),
+  `monolith-storage` `kits::tests`
+  (`kits_are_written_read_and_removed`,
+  `a_kit_file_opens_under_its_key_only_and_unchanged`,
+  `an_identity_has_the_kit_of_its_head_and_the_kit_of_its_rotation_and_no_more`);
+  mutation faults V15 and V26.
 
 ### S81. Every event a contact takes is verified from the inception of its own copy of the log, and no state is taken on trust
 
@@ -2089,7 +2292,16 @@ tests: Stage 3".
   `the_pages_of_the_initiator_are_its_last_64_events_once_each` and the
   other tests of page shapes of `monolith-protocol::v1`;
   `an_answer_holds_the_page_its_request_asks_for` of
-  `monolith-session::v1`. What a contact takes and stores: Stage 3.
+  `monolith-session::v1`. What a contact takes and stores:
+  `monolith-protocol::v1::contact`
+  (`progress_of_a_fetch_is_kept_before_the_card_is_reached`,
+  `a_stored_record_is_checked_as_a_whole`),
+  `monolith-session::v1::product::stream`
+  (`verified_progress_survives_a_stream_that_breaks_off`),
+  `monolith-storage::v1`
+  (`every_log_and_credential_is_verified_when_it_is_read`); `monolith-core`
+  `tests/lifecycle.rs` (`a_contact_follows_a_rotation_from_the_pages_of_a_dial`),
+  `tests/store.rs` (`taking_a_rotation_from_the_pages_of_a_dial_is_atomic`).
 
 ### S82. Authority keys and rotation keys are kept apart
 
