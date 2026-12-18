@@ -21,6 +21,9 @@
 //!   session crate (`tests/fuzzing-refused.sh` makes the builds).
 //! - P5-12: `monolith-runtime`, the boundary of a front end, hands out
 //!   plain values and nothing that holds an identity's authority.
+//! - ADR 0016: the Noise library of the classical session, `snow`, is in
+//!   no build of the workspace or of the fuzz targets; the vectors made
+//!   with it stay, as data.
 
 // Test code builds its own inputs.
 #![allow(
@@ -504,6 +507,40 @@ fn no_program_can_be_built_with_the_configuration_of_the_fuzz_targets() {
         session
             .contains("\n#[cfg(all(fuzzing, not(feature = \"fuzz-harness\")))]\ncompile_error!(")
     );
+}
+
+#[test]
+fn the_classical_noise_library_is_in_no_build_of_the_product_or_the_fuzz_targets() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for lock in ["Cargo.lock", "fuzz/Cargo.lock"] {
+        let text = fs::read_to_string(root.join(lock)).unwrap();
+        assert!(text.contains("name = \"monolith-session\""), "{lock}");
+        assert!(!text.contains("name = \"snow\""), "snow is in {lock}");
+    }
+    let mut manifests = vec![root.join("Cargo.toml"), root.join("fuzz/Cargo.toml")];
+    for entry in fs::read_dir(root.join("crates")).unwrap() {
+        manifests.push(entry.unwrap().path().join("Cargo.toml"));
+    }
+    for manifest in manifests {
+        let text = fs::read_to_string(&manifest).unwrap();
+        assert!(
+            !text
+                .lines()
+                .any(|line| line.trim_start().starts_with("snow")),
+            "{}",
+            manifest.display()
+        );
+    }
+    let deny = fs::read_to_string(root.join("deny.toml")).unwrap();
+    assert!(deny.contains("{ crate = \"snow\", reason = "));
+    // The vectors stay, read as data by the session crate.
+    assert!(
+        root.join("research/pq-lab/results/vectors/snow-xk.txt")
+            .is_file()
+    );
+    let vectors =
+        fs::read_to_string(root.join("crates/monolith-session/src/v1/snow_vectors.rs")).unwrap();
+    assert!(vectors.contains("snow-xk.txt"));
 }
 
 #[test]

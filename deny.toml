@@ -161,6 +161,12 @@ deny = [
     # through a dependency. ADR 0002 may lift this ban, in the open, if the
     # review of the session transport finds a strong technical reason.
     { crate = "openssl-sys", reason = "not without a decision in ADR 0002" },
+    # ADR 0016: the classical session left the product in Stage 3, and its
+    # Noise library does not come back. The reference vectors made with it
+    # in research/pq-lab/xsnow, a project of its own, stay as data. The fuzz
+    # project has a lock file of its own, which
+    # crates/monolith-core/tests/structure.rs checks.
+    { crate = "snow", reason = "the classical session was removed (ADR 0016); its vectors stay as data" },
 ]
 
 # No cryptographic library is banned for the language it is written in.
