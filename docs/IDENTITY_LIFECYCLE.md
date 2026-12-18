@@ -5,7 +5,9 @@ on the decisions that closed Stage 0 (PQ-9 recovery kit, PQ-13 no bound
 on the log; `DESIGN_QUESTIONS.md` section 17.4, ADR 0017) and the
 exchange of section 6.2 (ADR 0018). It gives the user's and the device's
 side of `PROTOCOL.md` sections 4.8, 16 and 19, which are normative for
-the bytes. Not implemented yet. "T:" names a test of
+the bytes. The device's side is implemented in `monolith-core` since
+Stage 3 (2026-12-18, `STAGE3_INTEGRATION.md`); the screens and the
+wording of the user's side are Stage 4 and not implemented yet. "T:" names a test of
 `research/pq-lab/tests/hybrid.rs` that shows the property in the lab
 model.
 

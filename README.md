@@ -48,11 +48,12 @@ protocol whose confidentiality and authenticity hold if either the
 classical (X25519, Ed25519) or the post-quantum (ML-KEM, ML-DSA) family
 of primitives holds (ADRs 0016 to 0019). `docs/PROTOCOL.md`,
 `docs/CRYPTOGRAPHY.md`, `docs/THREAT_MODEL.md`,
-`docs/SECURITY_INVARIANTS.md` and `docs/RESOURCE_LIMITS.md` specify it;
-the code does not implement it yet (`docs/IMPLEMENTATION_PLAN.md`). The
-code implements the classical baseline, the unreleased earlier design,
-and the sections its comments cite are those of the documents at commit
-c9071fc (tag `baseline-classical`).
+`docs/SECURITY_INVARIANTS.md` and `docs/RESOURCE_LIMITS.md` specify it.
+On the branch `implementation/protocol-v1` the code implements it since
+Stage 3 of `docs/IMPLEMENTATION_PLAN.md`, and nothing of the classical
+baseline, the unreleased earlier design, which stays readable at commit
+c9071fc (tag `baseline-classical`). The screens of Protocol v1 (Stage 4)
+and its test on a private Tor network (Stage 5) are not done.
 
 ## What it is
 

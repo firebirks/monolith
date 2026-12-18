@@ -5,9 +5,9 @@ That module is the only place where such numbers are defined. This document
 explains them; the two are changed together.
 
 These are the limits of Monolith Protocol v1 (`PROTOCOL.md`). Written
-before the code of Stages 2 and 3 of `IMPLEMENTATION_PLAN.md`: until then
-`limits.rs` holds the values of the classical baseline, and Stage 3 brings
-it to this document. Every named constant of `PROTOCOL.md` has a row here.
+before the code of Stages 2 and 3 of `IMPLEMENTATION_PLAN.md`; Stage 3
+brought `limits.rs` and `v1/limits.rs` of `monolith-protocol` to this
+document. Every named constant of `PROTOCOL.md` has a row here.
 Limits that the design of the key event log adds are in section 14; the
 sizes of the new messages are in sections 1 and 2.
 
@@ -19,9 +19,11 @@ The values are starting points chosen by analysis, not measurement. Later
 benchmarks may move them. Lowering a limit is a compatible change only for
 limits marked "local"; the others are part of the wire protocol. The costs
 of the handshake in section 11.1 are measured in the research lab
-(`research/pq-lab/results/bench-hybrid-windows.md`, one Windows machine);
-Stage 3 measures them again on the product. Where this document says "set
-at Stage 3", the value is not known yet and nothing here fixes it.
+(`research/pq-lab/results/bench-hybrid-windows.md`, one Windows machine).
+The product has not been measured yet: the measurements wait for an idle
+machine (`REGRESSION.md` section 3). Where this document says "not yet
+measured on the product", the figure is the lab's, or there is none, and
+nothing here fixes it.
 
 Of the local limits, those of section 5 that bound what the vault and the
 message store hold (identities, contacts, the blocked and the declined,
@@ -219,7 +221,7 @@ written, within `FRAME_WRITE_TIMEOUT`.
 | Constant | Value | Notes |
 | --- | --- | --- |
 | `MAX_INBOUND_HANDSHAKES` | 16 | Streams accepted from the Onion Service that are not yet authenticated: fetching, in the handshake, or sending their pages. |
-| `PENDING_HANDSHAKE_BYTES` | set at Stage 3 | State of one pending inbound handshake, after a valid message 1 and until message 3 or the timeout (section 14.3). The lab's upper bound is 15.3 KiB. |
+| `PENDING_HANDSHAKE_BYTES` | 15.3 KiB, the lab's upper bound; not yet measured on the product | State of one pending inbound handshake, after a valid message 1 and until message 3 or the timeout (section 14.3). It is a budget, not a constant of the code: nothing sized by a peer is allocated for it. In the product the state is 400 bytes inline (`size_of`, Rust 1.95, x86_64); what it holds on the heap is not counted, since counting allocations needs `unsafe`, which the workspace forbids. |
 | `MAX_UNKNOWN_SESSIONS` | 4 | Authenticated peers with no contact record, or declined or blocked, and contacts with a stale credential or pending transport keys for the session. |
 | `MAX_CONTACT_SESSIONS` | 256 | Identities held as accepted or requested, inbound and outbound, confirmed or not. |
 | `MAX_CONCURRENT_DIALS` | 4 | Outbound connection attempts. |
@@ -618,7 +620,7 @@ total of the classical baseline, 136 MiB, with the three rows that hold
 logs added and the row of pending handshakes replaced; it is for one
 local identity. The queues of 8 identities hold logs up to about 117 MiB
 (section 5.1). The figures of the lab are upper bounds for a responder,
-which Stage 3 measures again.
+not yet measured on the product.
 
 The message store holds what the user queued and what contacts sent, up to
 its bound (`MAX_MESSAGE_STORE_FILE_LEN`); a contact fills at most its
@@ -670,11 +672,12 @@ release build, medians of 201 runs, on one Windows machine (AMD
 processor, family 25 model 68) that was shared with other work: times
 there vary by up to a factor of two between runs. The lab's engine gives
 the same bytes as `clatter` 2.3.0 for this pattern (`PROTOCOL.md` section
-4.2), but it is not the product, which does not implement the protocol
-yet. The numbers say what the order of magnitude is. They are not a
-benchmark, and other hardware will differ. Where a cell says "to be
-measured at Stage 3", the lab has no figure for it and none is estimated
-here. The classical baseline, measured in the same way, cost a responder
+4.2), but it is not the product, which has not been measured yet. The
+numbers say what the order of magnitude is. They are not a
+benchmark, and other hardware will differ. Where a cell says "not yet
+measured", the lab has no figure for it and none is estimated here; the
+product's own figures wait for an idle machine (`REGRESSION.md` section
+3). The classical baseline, measured in the same way, cost a responder
 about 0.3 ms for a full handshake, with one Ed25519 verification in it.
 
 What a responder does for one inbound stream, by how far the peer gets:
@@ -683,10 +686,10 @@ What a responder does for one inbound stream, by how far the peer gets:
 | --- | --- | --- | --- |
 | nothing, or fewer than 56 bytes | none | none | none; closed at the timeout of section 14.2 |
 | 56 bytes that are not a fetch request | the request's tag computed under each credential accepted for fetching, two at most | 0.003 ms | none; the 56 bytes are taken as the start of message 1 |
-| a valid fetch request | the tag, then the page and the credential sealed | 0.011 ms for a page of 1 event; for a page of 8 events to be measured at Stage 3 | the answer, 12571 to 64693 bytes |
+| a valid fetch request | the tag, then the page and the credential sealed | 0.011 ms for a page of 1 event; for a page of 8 events not yet measured | the answer, 12571 to 64693 bytes |
 | a message 1 of 3184 bytes that Noise rejects | one ML-KEM decapsulation and one X25519 operation | 0.11 ms (a random message 1) | none |
 | a valid message 1 | in all one decapsulation, one encapsulation, two X25519 operations and the generation of an ephemeral pair | 0.30 ms, with the writing of message 2 | message 2, 3184 bytes; a pending handshake until message 3 or `HANDSHAKE_TIMEOUT` |
-| a valid message 3 | one more X25519 operation, one more encapsulation and the checks of `PROTOCOL.md` section 4.4 | to be measured at Stage 3 | message 4, 1600 bytes |
+| a valid message 3 | one more X25519 operation, one more encapsulation and the checks of `PROTOCOL.md` section 4.4 | not yet measured | message 4, 1600 bytes |
 | the initiator's pages after message 4 | one composite verification (ML-DSA-65 and Ed25519) per event, of every event of every page, at most 8 pages of 8 events | 2.8 ms for a page of 8 events, whether the responder holds them or not; at most about 22 ms for 8 pages (8 x 2.8, derived) | none |
 | then the credential | one composite verification | 0.18 ms | none; the session exists |
 
@@ -708,10 +711,10 @@ Memory and bytes:
 | The initiator's pages after them | 7472 bytes for a log of 1 event and 59594 for a page of 8 events, as the lab counts them: the page and the 16-byte tag, without padding. With the padding of section 1 a frame is 8208 and 60432 bytes. |
 | A whole connection, initiator's log of 1 event | 22312 bytes in the lab, 23048 with padding |
 | A whole connection, initiator's log of 64 events | at most about 498 KB: 14840 + 8 x 60432 = 498296 bytes of frames, derived |
-| State of one pending inbound handshake | 15.3 KiB on the heap in the lab, with each state holding its own copy of the responder's keys, so an upper bound; the product shares them. `PENDING_HANDSHAKE_BYTES` is set at Stage 3. |
+| State of one pending inbound handshake | 15.3 KiB on the heap in the lab, with each state holding its own copy of the responder's keys, so an upper bound; the product shares them. `PENDING_HANDSHAKE_BYTES` is not yet measured on the product. |
 | A log followed or read for one connection, 64 events taken | 534 KiB peak on the heap above what was held before (lab, the initiator side) |
 | What a contact holds of an identity | the state, 2088 bytes, and 7478 bytes for each event: the event and its digest |
-| State of one session, without frame buffers | about 2 KiB in the classical baseline; to be measured at Stage 3 |
+| State of one session, without frame buffers | about 2 KiB in the classical baseline; not yet measured on the product |
 
 Consequences:
 
@@ -1227,7 +1230,7 @@ other stream that is not yet authenticated, as section 12 describes for
 a flood; they do not touch `MAX_UNKNOWN_SESSIONS` or
 `MAX_CONTACT_SESSIONS`. The cost of an answer is in section 11.1:
 0.003 ms to refuse a request, 0.011 ms to answer one with a page of 1
-event, and to be measured at Stage 3 for a page of 8.
+event, and not yet measured for a page of 8.
 
 Events taken per connection and per session. Two counts, kept apart
 (`PROTOCOL.md` section 17.4). `MAX_EVENTS_PER_CONNECTION` counts the
@@ -1250,7 +1253,7 @@ and not in the stores (`PROTOCOL.md` section 4.7). It holds it as follows:
 
 | Where | Bytes each | Held |
 | --- | --- | --- |
-| while the pages are read, in a handshake slot | 534 KiB peak in the lab (the figure of a side following a log; the responder's own is to be measured at Stage 3) | up to `MAX_HANDSHAKE_TIMEOUT`, 72 s; 16 slots, 8.3 MiB |
+| while the pages are read, in a handshake slot | 534 KiB peak in the lab (the figure of a side following a log; the responder's own is not yet measured) | up to `MAX_HANDSHAKE_TIMEOUT`, 72 s; 16 slots, 8.3 MiB |
 | with an unconfirmed session of a stranger | 478592 | up to `UNKNOWN_FIRST_MESSAGE_TIMEOUT`, 10 s, then until a request is queued or dropped; 4 held and 4 evicted still draining, 3.7 MiB |
 | in a queued request | 478592 | until the user accepts, declines or blocks it; `MAX_PENDING_CONTACT_REQUESTS`, 32, so 14.6 MiB for one identity, 116.8 MiB for the 256 of 8 identities |
 
@@ -1265,7 +1268,9 @@ queue full. A request that is dropped frees its log at once, and an
 accepted one stores it in the contact record (`PROTOCOL.md` section 16.3).
 
 `PENDING_HANDSHAKE_BYTES`, the state of a pending inbound handshake, is
-set at Stage 3. The lab holds 15.3 KiB on the heap for one state waiting
+not yet measured on the product, where it is 400 bytes inline and an
+uncounted part on the heap. The lab holds 15.3 KiB on the heap for one
+state waiting
 for message 3, with each state holding its own copy of the responder's
 keys, so that is an upper bound; 16 of them are 245 KiB at most. Nothing
 sized by a peer is allocated for it: the messages are fixed arrays.

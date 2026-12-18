@@ -6,9 +6,10 @@ from the hybrid design of Stage 0 (`DESIGN_QUESTIONS.md` section 17). A
 change from here on needs an ADR and the owner's decision; the questions
 still open are those of section 21. Monolith Protocol v1 is the protocol
 of Monolith's first public release. It replaces the classical baseline,
-the unreleased design that the product crates still implement until Stages
-2 and 3; the specification of the classical baseline stays readable at its
-commit, c9071fc (tag `baseline-classical`).
+the unreleased design that the product crates implemented until Stage 3
+(2026-12-18, `STAGE3_INTEGRATION.md`); the specification of the classical
+baseline stays readable at its commit, c9071fc (tag
+`baseline-classical`).
 
 Amendments since the freeze, each by an ADR and the owner's decision:
 ADR 0020 (2026-12-14), section 16.2 rule 1: an inception's commitment is

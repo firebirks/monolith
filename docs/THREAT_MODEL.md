@@ -3,10 +3,11 @@
 Status: specification, Stage 1 of `IMPLEMENTATION_PLAN.md`, written before
 the code of Stages 2 and 3. This document says who Monolith Protocol v1
 defends against, how, and where it does not. It is the model of the
-protocol in `PROTOCOL.md`. The product crates still implement the
-classical baseline, the unreleased design that this protocol replaces, and
-do so until those stages are done; the threat model of the classical
-baseline stays readable at its commit, c9071fc (tag `baseline-classical`).
+protocol in `PROTOCOL.md`. Since Stage 3 (2026-12-18,
+`STAGE3_INTEGRATION.md`) the product crates implement this protocol and
+nothing else; the threat model of the classical baseline, the unreleased
+design that it replaces, stays readable at its commit, c9071fc (tag
+`baseline-classical`).
 Section 6 lists the limits. They are part of the design, not footnotes.
 Nothing here is a proof.
 

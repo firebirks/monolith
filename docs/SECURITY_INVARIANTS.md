@@ -5,9 +5,10 @@ peer. A change that weakens one of them is a security change and needs the
 review described in `docs/ARCHITECTURE.md` section 9.
 
 Status: the invariants of Monolith Protocol v1, specified in Stage 1 of
-`docs/IMPLEMENTATION_PLAN.md`, before the code of Stages 2 and 3. S1 to S72
-were written for the classical baseline, the unreleased design that the
-product crates still implement. They keep their numbers and their titles
+`docs/IMPLEMENTATION_PLAN.md`, before the code of Stages 2 and 3, which
+the product implements since Stage 3 (2026-12-18). S1 to S72 were written
+for the classical baseline, the unreleased design that Protocol v1
+replaced. They keep their numbers and their titles
 (adapted only where a term changed). Monolith Protocol v1 leaves some of
 them as they were and extends others; the extension is stated in the entry,
 under "Protocol v1". S73 to S82 are new and have a part of their own at the

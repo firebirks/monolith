@@ -1,11 +1,11 @@
 # Cryptography
 
 Status: specification of Monolith Protocol v1, Stage 1 of
-`IMPLEMENTATION_PLAN.md`, written before the code of Stages 2 and 3. The
-product crates still implement the classical baseline, the unreleased
-design that this protocol replaces (ADR 0016); its specification stays
-readable at commit c9071fc (tag `baseline-classical`). Sections 3 to 5
-describe what the crates will implement. Until then a disagreement
+`IMPLEMENTATION_PLAN.md`, written before the code of Stages 2 and 3.
+Since Stage 3 (2026-12-18, `STAGE3_INTEGRATION.md`) the product crates
+implement it and nothing of the classical baseline, the unreleased design
+that this protocol replaces (ADR 0016), whose specification stays
+readable at commit c9071fc (tag `baseline-classical`). A disagreement
 between this document and the code is a bug to be resolved, not a
 choice. The vault of section 9 is specified in `STORAGE.md`; the message
 store beside it and the encrypted staging of file transfers (sections

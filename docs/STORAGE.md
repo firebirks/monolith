@@ -7,7 +7,13 @@ version 2. Its KDF defaults are provisional until the benchmark of section
 3.3 has been run on every target. The message store (section 5) is
 implemented in Phase 5 (`adr/0008-message-store.md`). The transfer store and
 the encrypted blobs of file transfers (section 5.1 to 5.6) are implemented in
-Phase 8 (`adr/0014-transfer-staging.md`).
+Phase 8 (`adr/0014-transfer-staging.md`). Since Stage 3 of Monolith
+Protocol v1 (2026-12-18) the vault is format version 2, with the payload
+of section 3.4 (`v1.rs`), and the secrets of the recovery kits that wait
+for the user are in a file of their own (section 3.9). A vault of format
+version 1 is a profile of a classical build: it is recognized from its
+first 10 bytes and refused unchanged (PQ-17, `IMPLEMENTATION_PLAN.md`
+section 4).
 
 ## 1. What is stored, and where
 
@@ -15,7 +21,8 @@ Four kinds of state, kept apart:
 
 | State | Contents | Where |
 | --- | --- | --- |
-| Identity and contacts | identity key, transport key, Onion Service key, card epoch, invitations, contacts with their pinned cards (identity key, transport key, endpoints, epoch), block and declined lists, verification marks, settings that are not secret | the vault |
+| Identity and contacts | for each local identity its key event log, authority keys, transport keys, credential, Onion Service key, invitations, contacts with their logs, credentials, conflict marks and the endpoint confirmed for dialing, block and declined lists, verification marks, settings that are not secret | the vault |
+| Recovery kits that wait | the secret of a kit until the user confirms or declines it | the kit file (section 3.9) |
 | Messages | the outbound queue, delivered and received messages, the identifiers of deleted received messages | the message store (section 5); in memory in ephemeral mode |
 | Transfers | the record of every file transfer (direction, state, name, size, digest), and the staged data of the files being sent or received | the transfer store and the blobs (section 5.1); in memory in ephemeral mode |
 | Runtime | sessions, session keys, isolation tokens, pending requests and offers, UI queue | memory |
@@ -51,6 +58,8 @@ nothing. On Windows the data directory is `%LOCALAPPDATA%\Monolith\Profile`
     monolith/            0700
       vault              0600   encrypted identity and contacts
       vault.new          0600   only during a write
+      kits               0600   kits that wait for the user (section 3.9)
+      kits.new           0600   only during a write
       lock               0600   single-instance lock
       messages           0600   message store (section 5)
       messages.new       0600   only during a write
@@ -94,12 +103,12 @@ section 1.1). Every stored record belongs to one of them:
   history, and nothing of any other identity. As in section 6, it does not
   reach older copies, backups or freed disk blocks.
 - A backup or export (section 7) may cover one identity or all of them.
-  Each identity keeps its identity key, transport key, Onion Service key,
-  capabilities and contacts together; keys are never moved from one
-  identity to another.
-- An identity whose identity, transport or Onion Service key equals one
-  held by another local identity is refused at creation, import or
-  restore (S39).
+  Each identity keeps its log, authority keys, transport keys, Onion
+  Service key, capabilities and contacts together; keys are never moved
+  from one identity to another.
+- An identity whose authority, transport or Onion Service keys equal
+  those held by another local identity is refused at creation, import
+  or restore (S39).
 
 Ephemeral and persistent identities are not mixed in one process in
 version 1: `StateMode` belongs to the installation (ST7, decided in Phase
@@ -110,7 +119,8 @@ an ephemeral one writes nothing.
 
 An attacker who obtains the storage medium, or a copy of the data directory,
 but not the passphrase (adversary J in the threat model). They must not
-learn the identity key, the transport key, the Onion Service key, who the contacts are, or any
+learn the authority keys, the transport keys, the Onion Service key, the
+kit that waits, who the contacts are, or any
 message, and must not be able to modify the state without detection.
 
 Not addressed:
@@ -144,14 +154,15 @@ The vault is therefore a minimal container built in the most conventional
 way from two standard primitives: a memory-hard KDF and one AEAD. There is
 no novel construction in it. Every byte of the header is authenticated.
 
-### 3.2 Layout, version 1
+### 3.2 Layout, format version 2
 
-All integers big-endian.
+All integers big-endian. Format version 1, of the classical builds, had
+the same header and another payload; it is refused (section 3.4).
 
 | Offset | Size | Field | Notes |
 | --- | --- | --- | --- |
 | 0 | 8 | magic | `MNLTVLT` followed by 0x00 |
-| 8 | 2 | format_version | 1 |
+| 8 | 2 | format_version | 2 |
 | 10 | 1 | kdf | 1 = Argon2id, version 0x13 |
 | 11 | 1 | reserved | 0 |
 | 12 | 4 | kdf_memory_kib | |
@@ -193,8 +204,11 @@ Keys:
 - Nonces are 192-bit random values. With random nonces of that size,
   collisions are not a concern at any number of writes a vault will see.
 - The plaintext is padded with zero bytes to a multiple of 64 KiB, so the
-  file size reveals the number of contacts only in coarse steps. For almost
-  all users the vault is a single 64 KiB block.
+  file size reveals the number of contacts only in coarse steps. With
+  Protocol v1 an identity takes about 13 KB and a contact with one event
+  about 12.6 KB (`RESOURCE_LIMITS.md` section 14.4), so a block holds an
+  identity and three or four contacts, and the size shows their number to
+  within about five.
 
 ### 3.3 KDF parameters
 
@@ -285,45 +299,51 @@ will never be the only one.
 
 A versioned sequence of typed records in the same fixed-layout style as the
 wire protocol, each set of them belonging to one local identity (section
-1.1). Version 1 (`monolith-storage`, `record.rs`): big-endian integers,
-a presence byte (0 or 1) before every optional field, and a 16-bit length
-before every field of variable size.
+1.1). Version 3 (`monolith-storage`, `v1.rs`), the only one this build
+reads: big-endian integers, a presence byte (0 or 1) before every
+optional field, and a 16-bit length before cards and texts. Events,
+credentials and secrets have fixed lengths and are stored as they are.
 
-    payload     u16 version (1 or 2), u32 records length, records, zero padding
-    records     u16 identity count, identity*
-    identity    u8 tag (1), identity id [16] (version 2),
-                identity seed [32], transport secret [32],
-                presence + Onion Service secret [64], card epoch u64,
-                endpoint [32], presence + rotation, request mode u8,
-                presence + local label, u8 invitation count, invitation*,
-                u16 contact count, contact*, u16 blocked count, key [32]*,
-                u16 declined count, key [32]* (oldest first)
-    rotation    new transport secret [32], successor epoch u64, switched u8
-    invitation  capability [16], presence + local label
-    contact     contact id [16] (version 2),
-                kind u8 (1 requested, 2 accepted), active card,
-                presence + authorized successor card, presence + pending
-                card, pending was imported u8, presence + retired key [32],
-                presence + capability [16], card confirmed for dialing,
-                verified u8, presence + alias, successor announced u8,
-                successor promoted u8
-    card        u16 length, the card as on the wire (section 11.1 of
-                PROTOCOL.md)
-    label       u16 length, display-name text (section 9 of PROTOCOL.md)
+    payload    u16 version (3), u32 records length, records, zero padding
+    records    u16 identity count, identity*
+    identity   u8 tag (2), identity id [16], identity [32], restoring u8,
+               kit u8 (0 waiting, 1 confirmed, 2 declined), log,
+               presence + event (second history),
+               presence + authority secret [64], transport secret [96],
+               credential [5079], presence + onion secret [64],
+               presence + retired commitment [32],
+               presence + change, request mode u8, presence + label,
+               u8 invitation count, invitation*, u16 contact count, contact*,
+               u16 blocked count, identity [32]*,
+               u16 declined count, identity [32]* (oldest first)
+    log        u32 event count, event [7446]*
+    change     transport secret [96], credential [5079], switched u8
+    invitation capability [16], presence + label
+    contact    contact id [16], kind u8 (1 requested, 2 accepted),
+               identity [32], dial endpoint [32], log,
+               presence + event (second history),
+               presence + not kept (count u64, head [32], abandoned u8),
+               active, presence + credential (authorized successor),
+               presence + credential (pending successor), imported u8,
+               presence + retired commitment [32], presence + capability [16],
+               presence + card (imported), verified u8, presence + alias,
+               announced u8, promoted u8
+    active     1, card | 2, credential [5079]
+    card       u16 length, the card as on the wire (section 11.2 of
+               PROTOCOL.md)
+    label      u16 length, display-name text (section 9 of PROTOCOL.md)
 
-Version 2 (Phase 5) adds the durable identifiers of
-`adr/0008-message-store.md`: 16 random bytes per identity and per contact
-record, drawn when it is made and never changed or reused; zero bytes and
-duplicates are refused. A version 1 payload is still read; its records get
-identifiers when the vault is opened, and the vault is written as version
-2, after everything in it was checked and before anything can refer to
-them. A payload is written back in the version it was read in, so it has
-one encoding.
+The identifiers are the durable ones of `adr/0008-message-store.md`: 16
+random bytes per identity and per contact record, drawn when it is made
+and never changed or reused; zero bytes and duplicates are refused.
+Payload versions 1 and 2 were those of the classical builds, in vaults of
+format version 1, which are refused before anything is decrypted.
 
 Secrets are the bytes the keys were made from; the key types themselves
-cannot be exported. The local card is not stored: it is signed again
-from the seed, the transport key, the epoch and the endpoint when the
-vault is opened.
+cannot be exported. The local card is not stored: it is made again from
+the credential when the vault is opened. The rotation keys of a kit are
+not in the vault (section 3.9), and neither are the requests in the
+queue, which live in memory.
 
 Rules that are fixed now:
 
@@ -333,24 +353,26 @@ Rules that are fixed now:
   structure (S28).
 - A reader that meets a record type or payload version it does not know
   refuses to open the vault. It does not skip and continue.
-- The payload is bounded: the file is at most `MAX_VAULT_FILE_LEN`, and
-  every count in it is checked against the ceiling of the format before
-  anything is allocated for it: the limit of `limits.rs` it was made with,
-  which a later build may lower without making a vault above it
-  unreadable (`DESIGN_QUESTIONS.md` P7-5).
-- Everything read is validated again: cards are decoded and their
-  signatures verified, credentials are rebuilt with `Credentials::restore`,
-  which refuses any state no transition could have produced, labels pass
-  the display-name rules, no remote identity has two records, secrets of
-  zero bytes are refused, and a rotation must move the epoch forward with
-  another key: another public key, since X25519 clamps the scalar and two
-  secrets can be one key. Opening also refuses two identities that share a
-  key (S39). Padding after the records must be zero, so a payload has one
-  valid encoding.
+- The payload is bounded: the file is at most `MAX_VAULT_FILE_LEN`, 32
+  MiB, and every count in it is checked against what is left of the
+  payload, and against the ceiling of the format, before anything is
+  allocated for it. The quotas of `RESOURCE_LIMITS.md` section 14.4 are
+  checked when a change is made, not when the vault is read, so a later
+  build can raise them with the same format.
+- Nothing is read on trust (S81): a log is decoded event by event and
+  verified from its inception, so that only a valid log makes a key
+  state, and no key state is stored; a second history is checked against
+  the log it stands beside; every credential verifies under the event of
+  the log it names; the records of contacts are rebuilt with
+  `HeldIdentity::restore`, which refuses any state no transition could
+  have produced; an authority secret has to be the one of the head.
+  Labels pass the display-name rules, no remote identity has two records,
+  secrets of zero bytes are refused, and opening refuses two identities
+  that share a key (S39). Padding after the records must be zero, so a
+  payload has one valid encoding.
 - What is written is what can be read back: creating, restoring and
-  rotating an identity apply the same rules to the secrets before they are
-  accepted (`record::is_usable_secret`), so no accepted identity makes the
-  vault fail to open.
+  rotating an identity apply the same rules before they are accepted, so
+  no accepted identity makes the vault fail to open.
 
 ### 3.5 Writing
 
@@ -370,8 +392,8 @@ therefore never created over an existing one, and `vault` never exists in a
 partly written state.
 
 Where rename is atomic, `vault` is always either the old complete state or
-the new complete state. The identity key is never modified in place; it is
-carried along in each complete new file.
+the new complete state. The keys of an identity are never modified in
+place; they are carried along in each complete new file.
 
 At startup, after the lock is taken and the passphrase has been entered:
 
@@ -476,6 +498,40 @@ Two more limitations of the Windows build:
 - Only the last component of the directory is held open. Every operation
   names its file by the path of the directory joined with the file name,
   and Windows resolves that path again on each operation.
+
+### 3.9 The kit file
+
+The secret of a recovery kit derives the rotation keys of a key state
+(`PROTOCOL.md` section 19). The device keeps it from the making of the
+kit until the user confirms or declines the kit, and no backup holds it
+(S80). Since a copy of the vault is a backup (section 7), the secret is in
+a file of its own beside the vault, `kits` (`monolith-storage`,
+`kits.rs`):
+
+    offset  size  field
+    0       8     magic "MNLTKIT" 0x00
+    8       2     format version (1)
+    10      2     reserved (0)
+    12      24    nonce
+    36      4     payload length, tag included
+    40      n     payload
+
+    payload       u8 count (at most 9), kit*, zero padding to 1024 bytes
+    kit           identity id [16], kit secret [32]
+
+The payload is sealed with XChaCha20-Poly1305 under a key that
+HKDF-SHA256 derives from the vault key with the label
+`MONOLITH-KIT-FILE-V1`, with the whole header as associated data, and
+padded to one size whatever it holds. It is written as the vault is,
+through `kits.new`, and removed once it holds no kit.
+
+A rotation writes the kit file before the vault that holds its event, so
+the event is never durable without its kit. Until the vault is written an
+identity has two kits in the file, the kit of its head if it still waits
+and the kit of the rotation; a kit that matches no head of the vault is
+dropped when the file is next read. Rotations are made one at a time, so
+the file holds at most one kit more than there are identities, and at
+most two of one identity.
 
 ## 4. Temporary files, and saved files
 
@@ -883,9 +939,12 @@ it from older copies, backups or freed disk blocks.
 ## 7. Backups
 
 The vault file is a complete, encrypted backup of every identity it holds:
-for each, its keys, its Onion Service key, its contacts and its endpoint
-epoch. Copying it while Monolith
-is not running is a valid backup. Message history is a separate file and is
+for each, its log, its authority and transport keys, its credential, its
+Onion Service key and its contacts with their logs. It holds no rotation
+keys: the kit that waits for the user is in the kit file (section 3.9),
+which is not part of a backup, and a kit the user confirmed is on paper
+alone. Copying the vault while Monolith is not running is a valid
+backup. Message history is a separate file and is
 included only if the user copies it too. So are the transfer store and the
 blobs: a vault copied alone holds no transfer, and where a backup of the
 vault meets blobs no record names, they are removed (section 5.1).
@@ -895,8 +954,10 @@ private key does not exist in version 1.
 
 Hazards the interface must state:
 
-- A restored backup may hold an endpoint epoch lower than one issued after
-  the backup was made (PROTOCOL.md open question P3).
+- A restored backup may hold an older head of the identity's log than
+  its contacts hold. Such a device signs no event until a contact has
+  shown it its log, and ends the restore with a rotation under the last
+  kit (`IDENTITY_LIFECYCLE.md` section 6, S77).
 - Two running copies of the same identity publish the same Onion Service
   and take connections away from each other.
 - An old backup can be opened with the passphrase it had when it was made.
@@ -921,6 +982,9 @@ must find:
 | Removing staged data | the record is written before the blob goes; at most a blob no record names, removed at the next open |
 | Saving a received file | the final file complete, or absent; at most a file named `monolith-partial-...` in the folder, and the flag that a save began, which the next start reports and clears |
 | Deleting a contact or an identity | records of the transfers go with it at the next open at the latest, and their blobs |
+| Rotation of a local identity | the head before it and its kit, or the event, the authority keys, the credential under the new head and the new kit, together; the kit file is written first |
+| Abandonment of a local identity | the head before it, or the terminal event with the last credential |
+| Taking a log, a credential or a conflict mark from a peer | the record before it, or the record with all of it; what the pages of a handshake proved is durable before the stream ends, whatever ends it |
 
 Each has a test that kills the write at every step (T-CRASH): the vault's
 own tests stop a write and a creation at each step of `MemoryDir`
@@ -929,9 +993,12 @@ flushing the directory), under four outcomes of a crash (names that were
 not flushed kept or lost, contents that were not flushed lost or torn), and
 `tests/store.rs` in the core does the same for contact creation, card
 update, announced successor, promotion, block, deletion, invitation
-creation and revocation, the start of a rotation and identity creation. A
-new process finds the state before or the state after, never a lower
-epoch and never a retired key active again. For the message store,
+creation and revocation, the start of a change of transport keys,
+identity creation, a rotation and an abandonment of a local identity, and
+taking a rotation from the pages of a dial and an abandonment from a
+fetch; the kit file's own tests stop its write at each step. A new process
+finds the state before or the state after, never an older head of a log
+and never a retired key active again. For the message store,
 `messages.rs` in `monolith-storage` stops a write and a creation at each
 step, and `tests/messages.rs` in the core crashes the installation at
 every step of queueing a message and at each boundary of delivery: before

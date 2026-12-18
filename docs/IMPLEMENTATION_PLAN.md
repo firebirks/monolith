@@ -10,7 +10,10 @@ Stage 2 to Stage 3 (`DESIGN_QUESTIONS.md` section 17.9). Stage 2 ended on
 the findings of that audit (`STAGE2_1_HARDENING.md`), the same day. It
 ended on 2026-12-17 at abcb157 with a green CI run; its independent
 verification stayed partial, which the owner accepted. The owner authorized
-Stage 3 on 2026-12-17. The independent review of PQ-2 stays required
+Stage 3 on 2026-12-17. It ended locally on 2026-12-18: the product speaks
+Protocol v1 alone, and the classical session and `snow` are gone
+(`STAGE3_INTEGRATION.md`). The remote CI has not run on it, and nothing of
+it has been pushed. The independent review of PQ-2 stays required
 before Monolith is called fit for sensitive communication (section 5).
 Stages 4 to 6 are not authorized. Each stage starts only on the
 owner's brief, as every phase of the product has (release convergence

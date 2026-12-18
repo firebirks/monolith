@@ -68,7 +68,7 @@ computer is (`local`, moved there from the desktop client in Phase 8).
 | --- | --- | --- |
 | `monolith-identity` | identity, transport and endpoint public key types, fingerprints, signing and verification, redaction wrappers | know about sessions, Tor or files; draw randomness |
 | `monolith-protocol` | limits, frame and message encoding, contact cards, the credentials of a contact, the session state machine | do cryptography other than verifying a card; open sockets, touch files, know which Tor is used |
-| `monolith-session` | the handshake, the encrypted session, the transport secret key, every call to the Noise library, the random source | open sockets, touch files, read a clock, know about contacts beyond the record it is handed |
+| `monolith-session` | the fetch, the handshake, the encrypted session, the transport secret keys, the Noise engine of Protocol v1 and the primitives behind it, the random source | open sockets, touch files, read a clock, know about contacts beyond the record it is handed |
 | `monolith-tor` | the `TorBackend` trait and its implementations: SOCKS5 client, control client, listener | know about identities' meaning, messages or contacts |
 | `monolith-storage` | the vault and its records, the message store, the transfer store and staged files, saving a received file as a new file, the rules of a file of this computer | change contact or session state on its own, interpret peer input |
 | `monolith-core` | contacts, sessions, queues, policy, budgets, the command and event interface | contain UI code, socket code or file formats |
@@ -86,9 +86,10 @@ Three boundaries are enforced by dependencies, not by convention:
   library and tokio would allow them in any crate. Protocol and session
   code is sans-IO: it consumes and produces byte buffers, and takes the
   time as an argument, which also makes it directly fuzzable.
-- Only `monolith-session` links the Noise library and the crates behind
-  it. Contact logic, storage and front ends see plaintext messages on one
-  side and opaque bytes for the stream on the other.
+- Only `monolith-session` runs the Noise engine and the fetch (Protocol
+  v1 has no Noise library since Stage 3: the engine is its own, ADR
+  0015). Contact logic, storage and front ends see plaintext messages on
+  one side and opaque bytes for the stream on the other.
 - Only `monolith-storage` writes files, besides the desktop client's
   settings file and the cards a user saves on purpose (`DESKTOP.md`
   section 10). Reads outside it are limited to a fixed list:
