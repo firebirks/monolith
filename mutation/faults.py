@@ -2458,7 +2458,10 @@ STAGE3 = [
     # The contact store (`contacts.rs`): admission, withdrawal, findings.
     fault("V1", CORE + "contacts.rs", "a withdrawn session still stands for its contact",
           ("        !withdrawal.is_withdrawn()\n            && !withdrawal.is_ended()\n",
-           "        !withdrawal.is_ended()\n")),
+           "        !withdrawal.is_ended()\n"),
+          expect="survives: the store withdraws a session only in `reconcile` and "
+                 "`withdraw_all`, which drop it from the entry in the same step, under "
+                 "its lock, so `same_link` finds it no more; this is the second check"),
     fault("V2", CORE + "contacts.rs", "a session whose credential no longer stands is not withdrawn",
           ("            if record.stands(&tracked.credential) {\n                return true;\n            }\n",
            "            if true {\n                return true;\n            }\n")),
