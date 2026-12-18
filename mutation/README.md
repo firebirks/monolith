@@ -12,10 +12,13 @@ key kept.
 
 ## Files
 
-- `faults.py`: the lists `PHASE1` to `PHASE8`, and `PHASE7_WINDOWS` and
-  `PHASE8_WINDOWS` of code built on Windows only. An entry names the
-  file, the exact text to replace and its replacement, and what the fault
-  means. `expect` is `"caught"` or the reason why the fault survives.
+- `faults.py`: the lists `PHASE1` to `PHASE8`, `PHASE7_WINDOWS` and
+  `PHASE8_WINDOWS` of code built on Windows only, and `STAGE3`, the rules
+  that the integration of Protocol v1 wired into the product. An entry
+  names the file, the exact text to replace and its replacement, and what
+  the fault means. `expect` is `"caught"` or the reason why the fault
+  survives. `RETIRED` names the faults that no longer apply, each with
+  its reason.
 - `run.py`: the runner.
 - `affected.py`: the faults a change can affect, for an incremental run.
 - `test_run.py`: tests of the runner, with a small program in place of
@@ -24,6 +27,7 @@ key kept.
 ## Running
 
     python3 mutation/run.py all 3
+    python3 mutation/run.py stage3 1
     python3 mutation/run.py phase8 3
     python3 mutation/run.py phase7 3
     python3 mutation/run.py phase7w 1
@@ -111,6 +115,13 @@ whole of it.
 When code moves, a pattern may no longer match. The runner then stops
 before testing and names the entry; update the pattern so that the fault
 stays the same fault.
+
+When the code a fault changes is removed, or its rule takes a form the
+fault cannot express, the fault goes into `RETIRED` with the reason, and
+runs in no list. The runner refuses an entry of `RETIRED` that names no
+fault, or whose fault still applies to the code: a fault that can run is
+not retired. The switch to Protocol v1 retired 158 faults (see "Stage
+3" below).
 
 ## Incremental runs
 

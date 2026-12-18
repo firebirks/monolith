@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Runs the mutation suite. See README.md in this directory.
 
-Usage: python3 mutation/run.py <phase1|...|phase8|phase7w|phase8w|all> <workers> [fault id ...]
+Usage: python3 mutation/run.py <phase1|...|phase8|phase7w|phase8w|stage3|all> <workers> [fault id ...]
 
 Each fault of faults.py is applied to a copy of the committed HEAD, one at
 a time; the tests of the affected crates run; the file is restored. The
@@ -96,6 +96,36 @@ def prepare(worker, commit):
             files.extractall(tree)
     write(marker, commit)
     return tree
+
+
+def retired_check(tree):
+    """A retired fault must name a fault of the lists and must not apply to
+    the code: one that applies runs instead."""
+    problems = []
+    known = {
+        item["id"]: item
+        for name in dir(faults)
+        if name.startswith(("PHASE", "STAGE"))
+        for item in getattr(faults, name)
+    }
+    for fid in faults.RETIRED:
+        item = known.get(fid)
+        if item is None:
+            problems.append(f"{fid}: retired, and no list has it")
+            continue
+        path = os.path.join(tree, item["path"])
+        if not os.path.exists(path):
+            continue
+        text = read(path)
+        applies = True
+        for old, new in item["pairs"]:
+            if text.count(old) != 1:
+                applies = False
+                break
+            text = text.replace(old, new, 1)
+        if applies:
+            problems.append(f"{fid}: retired, and it applies to the code")
+    return problems
 
 
 def precheck(selected, tree):
@@ -492,6 +522,7 @@ def run_main():
         "phase7w": faults.PHASE7_WINDOWS,
         "phase8": faults.PHASE8,
         "phase8w": faults.PHASE8_WINDOWS,
+        "stage3": faults.STAGE3,
     }.get(
         phase,
         faults.PHASE1
@@ -501,8 +532,13 @@ def run_main():
         + faults.PHASE5
         + faults.PHASE6
         + faults.PHASE7
-        + faults.PHASE8,
+        + faults.PHASE8
+        + faults.STAGE3,
     )
+    # The faults whose code was removed or rewritten (faults.RETIRED) run
+    # in no list.
+    retired = [item["id"] for item in selected if item["id"] in faults.RETIRED]
+    selected = [item for item in selected if item["id"] not in faults.RETIRED]
     if only:
         selected = [item for item in selected if item["id"] in only]
     # Code built on Windows only: elsewhere its faults change nothing that
@@ -515,7 +551,9 @@ def run_main():
     ).stdout.strip()
 
     trees = [prepare(worker, commit) for worker in range(workers)]
-    problems = precheck(selected, trees[0])
+    if retired:
+        log(f"{len(retired)} faults of the list are retired (faults.RETIRED)")
+    problems = retired_check(trees[0]) + precheck(selected, trees[0])
     if problems:
         for problem in problems:
             log(problem)

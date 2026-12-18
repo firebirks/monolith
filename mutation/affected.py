@@ -35,6 +35,7 @@ LISTS = {
     "phase7": "PHASE7",
     "phase7w": "PHASE7_WINDOWS",
     "phase8": "PHASE8",
+    "stage3": "STAGE3",
 }
 
 # Files that change what any test builds or how the runner runs: every
@@ -89,7 +90,12 @@ def fault_lists(commit):
     """The fault entries of faults.py at `commit`, by list and by id."""
     namespace = {}
     exec(compile(show(commit, "mutation/faults.py"), "faults.py", "exec"), namespace)
-    by_list = {name: namespace.get(var, []) for name, var in LISTS.items()}
+    # A retired fault (faults.RETIRED) runs in no list.
+    retired = namespace.get("RETIRED", {})
+    by_list = {
+        name: [item for item in namespace.get(var, []) if item["id"] not in retired]
+        for name, var in LISTS.items()
+    }
     by_id = {item["id"]: item for items in by_list.values() for item in items}
     return by_list, by_id
 
