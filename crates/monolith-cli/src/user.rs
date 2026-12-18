@@ -1857,6 +1857,8 @@ mod tests {
             &["profile", "restore", "backup", PASSPHRASE],
             &["identity", "recover", "1", "--wait", "601"],
             &["identity", "show", "0"],
+            // A card is pasted when asked: an invitation carries a capability.
+            &["contact", "add", "1", "MONOLITH1:OAQNCFVWUUCXTCEV"],
         ] {
             assert_eq!(parse(words), None, "{words:?}");
         }
