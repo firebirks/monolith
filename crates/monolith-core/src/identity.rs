@@ -1013,6 +1013,13 @@ impl LocalIdentity {
         self.contacts.view(identity, keys.change_id())
     }
 
+    /// Returns true if the record of `identity` opens no session: in
+    /// conflict, abandoned, or with a newer log not kept. Nothing queued
+    /// for it would leave.
+    pub fn opens_no_session(&self, identity: &Identity) -> bool {
+        self.contacts.opens_no_session(identity)
+    }
+
     /// Every remote identity with a record.
     pub fn known(&self) -> Vec<Identity> {
         self.contacts.identities()
@@ -1303,6 +1310,11 @@ impl LocalIdentity {
         let peer = self
             .current_record(&contact)
             .ok_or(MessageError::NotAContact)?;
+        // A record that opens no session would keep the message queued for
+        // ever: it is refused instead, and nothing is stored.
+        if self.contacts.opens_no_session(&peer) {
+            return Err(MessageError::Ended);
+        }
         // The record is durable once the vault is durable up to now. That is
         // waited for first: a message enters the state only for a record
         // the vault holds, and one whose record could not be made durable
@@ -2581,6 +2593,9 @@ pub enum MessageError {
     /// The record is not the current one of a requested or accepted
     /// contact of the identity.
     NotAContact,
+    /// The record opens no session: in conflict, abandoned, or with a newer
+    /// log not kept. Nothing was stored.
+    Ended,
     /// A limit refused the message. Nothing was stored.
     Refused(Refusal),
     /// The message store or the vault could not be written.
@@ -2598,6 +2613,7 @@ impl fmt::Display for MessageError {
         match self {
             Self::Closed => f.write_str("identity closed"),
             Self::NotAContact => f.write_str("not a contact"),
+            Self::Ended => f.write_str("the contact opens no session"),
             Self::Refused(refusal) => write!(f, "{refusal}"),
             Self::Storage(error) => write!(f, "{error}"),
             Self::Randomness => f.write_str("random source failed"),
@@ -3053,7 +3069,58 @@ impl Installation {
         dir: BoxedDir,
         passphrase: &Passphrase,
     ) -> Result<(Self, Recovery), InstallationError> {
+        Self::open_shared(Arc::from(dir), passphrase)
+    }
+
+    /// Makes a new profile in `dir` from `backup`, a copy of the vault file
+    /// of a profile (`docs/STORAGE.md` section 7), and opens it as
+    /// [`Self::open`] does.
+    ///
+    /// Every identity of the backup that is not ended is restoring from its
+    /// first write on (`docs/IDENTITY_LIFECYCLE.md` sections 6.2 and 6.3):
+    /// it signs nothing until a recovery with the newest sheet ends the
+    /// restore, and its sessions take the pages of its own log that its
+    /// contacts give. A change of transport keys in progress in the backup
+    /// is dropped, as by [`LocalIdentity::mark_restoring`]. No sheet is in
+    /// a backup (S80): one that waited waits elsewhere. The messages, the
+    /// queues and the files of the profile are not in a backup either: the
+    /// new profile has none ([`Self::message_store_missing`]).
+    ///
+    /// The backup is read and checked whole before anything is written,
+    /// with the key derivation it names; the new vault is written in one
+    /// creation, which never replaces a vault. Fails with
+    /// [`InstallationError::ClassicalProfile`] for the copy of a vault of
+    /// the classical protocol, and over a vault of either protocol in
+    /// `dir`, with nothing changed.
+    pub fn restore_backup(
+        dir: BoxedDir,
+        backup: &[u8],
+        passphrase: &Passphrase,
+    ) -> Result<(Self, Recovery), InstallationError> {
+        let (params, plaintext) = monolith_storage::vault::read_backup(backup, passphrase)?;
+        let mut contents = Contents::decode(&plaintext)?;
+        drop(plaintext);
+        Self::check(&contents)?;
+        for identity in &mut contents.identities {
+            if !identity.log.head().is_abandoned() {
+                identity.restoring = true;
+                identity.change = None;
+            }
+        }
         let dir: SharedDir = Arc::from(dir);
+        drop(Vault::create(
+            dir.clone(),
+            passphrase,
+            params,
+            &contents.encode()?,
+        )?);
+        Self::open_shared(dir, passphrase)
+    }
+
+    fn open_shared(
+        dir: SharedDir,
+        passphrase: &Passphrase,
+    ) -> Result<(Self, Recovery), InstallationError> {
         let (vault, plaintext, recovery) = Vault::open(dir.clone(), passphrase)?;
         // Everything the vault holds is checked before anything is
         // written: a vault that does not open is left as it was.
@@ -3382,6 +3449,32 @@ impl Installation {
             self.shared.messages.subscribe(),
             self.shared.transfers.subscribe(),
         )
+    }
+
+    /// A copy of the vault file as it is on disk, read under the lock that
+    /// every write of the installation takes: a backup of the profile, the
+    /// state that was durable when it was read (`docs/STORAGE.md` section
+    /// 7). It is encrypted under the passphrase, and holds the identities,
+    /// their logs and keys and their contacts; no sheet (S80), no message,
+    /// no file. `None` for an installation that writes nothing.
+    pub fn backup(&self) -> Result<Option<Vec<u8>>, InstallationError> {
+        let Some(file) = &self.shared.kits else {
+            return Ok(None);
+        };
+        let _disk = lock(&file.disk);
+        let read = file.dir.read(
+            monolith_storage::dir::VAULT,
+            monolith_protocol::limits::MAX_VAULT_FILE_LEN,
+        )?;
+        read.map(Some)
+            .ok_or(InstallationError::Storage(StorageError::NotFound))
+    }
+
+    /// Follows the generations of the vault that become durable: what a
+    /// runtime watches to tell a front end that what an identity shows
+    /// changed.
+    pub(crate) fn vault_changes(&self) -> watch::Receiver<u64> {
+        self.shared.durability.follow()
     }
 
     /// The transfers of the installation.

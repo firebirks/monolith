@@ -54,6 +54,10 @@ pub(crate) struct Durability {
     applied: AtomicU64,
     /// The latest generation on disk.
     durable: watch::Sender<u64>,
+    /// The same, for those who follow what became durable without waiting
+    /// for a write: a receiver of it is not a waiter
+    /// ([`Self::waiting`]).
+    followed: watch::Sender<u64>,
     /// A write failed. Nothing is durable any more.
     failed: AtomicBool,
     /// Why, if a write said so.
@@ -80,6 +84,7 @@ impl Durability {
         Arc::new(Self {
             applied: AtomicU64::new(0),
             durable: watch::Sender::new(0),
+            followed: watch::Sender::new(0),
             failed: AtomicBool::new(false),
             error: Mutex::new(None),
             #[cfg(test)]
@@ -127,6 +132,17 @@ impl Durability {
         self.durable.send_modify(|durable| {
             *durable = (*durable).max(generation);
         });
+        self.followed.send_if_modified(|followed| {
+            let grew = generation > *followed;
+            *followed = (*followed).max(generation);
+            grew
+        });
+    }
+
+    /// Follows the generations that become durable, without counting as a
+    /// waiter: what a front end is told of, once it is on disk.
+    pub(crate) fn follow(&self) -> watch::Receiver<u64> {
+        self.followed.subscribe()
     }
 
     /// Records that a write failed, with its reason if there is one, and

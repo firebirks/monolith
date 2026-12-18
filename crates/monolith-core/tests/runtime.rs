@@ -154,6 +154,8 @@ impl Peer {
 fn options() -> RuntimeOptions {
     RuntimeOptions {
         startup_spread: Duration::ZERO,
+        // These tests look at a change of transport keys between its steps.
+        key_changes_by_hand: true,
         ..RuntimeOptions::default()
     }
 }

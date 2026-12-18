@@ -55,6 +55,7 @@ use crate::api::{
 };
 use crate::budget::Budgets;
 use crate::contacts::StoreError;
+mod lifecycle;
 mod transfer;
 
 pub use crate::blobs::SaveReader;
@@ -104,6 +105,12 @@ pub struct RuntimeOptions {
     pub acknowledgement_delay: Duration,
     /// Over how long the first delivery attempts are spread at startup.
     pub startup_spread: Duration,
+    /// The steps of a change of transport keys are left to explicit calls
+    /// of `LocalIdentity::switch_change` and `finish_change`, instead of
+    /// being taken when their condition holds (`docs/DESIGN_QUESTIONS.md`
+    /// P4-10). False in normal operation; test tooling sets it to study a
+    /// change between its steps.
+    pub key_changes_by_hand: bool,
 }
 
 impl Default for RuntimeOptions {
@@ -111,6 +118,7 @@ impl Default for RuntimeOptions {
         Self {
             acknowledgement_delay: Duration::ZERO,
             startup_spread: STARTUP_DIAL_SPREAD,
+            key_changes_by_hand: false,
         }
     }
 }
@@ -308,6 +316,7 @@ fn send_error(error: MessageError) -> SendError {
     match error {
         MessageError::Closed => SendError::UnknownIdentity,
         MessageError::NotAContact => SendError::NotAContact,
+        MessageError::Ended => SendError::ContactEnded,
         MessageError::Refused(refusal) => refused(refusal),
         MessageError::Randomness => SendError::Randomness,
         _ => SendError::Storage,
@@ -321,6 +330,14 @@ fn store_error(error: StoreError) -> CommandError {
         StoreError::OwnIdentity => CommandError::OwnIdentity,
         StoreError::Full => CommandError::Full,
         StoreError::Protocol(_) => CommandError::InvalidCard,
+        // A card imported for a record that opens no session changes
+        // nothing of it (`HeldIdentity::import`).
+        StoreError::Record(
+            monolith_protocol::v1::V1Error::InConflict
+            | monolith_protocol::v1::V1Error::Abandoned
+            | monolith_protocol::v1::V1Error::NotKept,
+        ) => CommandError::ContactEnded,
+        StoreError::NotNow => CommandError::NotNow,
         _ => CommandError::Storage,
     }
 }
@@ -1511,6 +1528,9 @@ impl<B: TorBackend + 'static> Inner<B> {
                         queued: request.is_ok(),
                     });
                 }
+                if applied.promoted_successor {
+                    self.advance_change(&identity);
+                }
             }
         }
         if actions.contains(&Action::SendContactAccept) {
@@ -1643,7 +1663,9 @@ impl<B: TorBackend + 'static> Inner<B> {
         running.shown = Some(identity.shown_by(link.session().local_card()));
         if let Some(announcement) = identity.announcement_for(link.session_ref()) {
             let sent = link.announce(announcement).await?;
-            let _ = identity.mark_announced(&sent).await;
+            if matches!(identity.mark_announced(&sent).await, Ok(true)) {
+                self.advance_change(&identity);
+            }
         }
         Ok(())
     }
@@ -1765,6 +1787,8 @@ impl<B: TorBackend + 'static> Runtime<B> {
         inner.spawn(async move { watching.watch_storage().await });
         let following = inner.clone();
         inner.spawn(async move { following.follow_transfers().await });
+        let showing = inner.clone();
+        inner.spawn(async move { showing.follow_identities().await });
         Self {
             owner: Arc::new(Owner {
                 inner: inner.clone(),
@@ -1784,15 +1808,7 @@ impl<B: TorBackend + 'static> Runtime<B> {
         let mut summaries: Vec<IdentitySummary> = lock(&self.inner.identities)
             .values()
             .filter(|held| !held.identity.is_closed())
-            .map(|held| {
-                let fingerprint = *held.identity.identity();
-                IdentitySummary {
-                    identity: held.identity.id(),
-                    fingerprint: fingerprint.to_compact_fingerprint(),
-                    full_fingerprint: fingerprint.to_full_fingerprint(),
-                    label: held.identity.label().map(|label| label.as_str().to_owned()),
-                }
-            })
+            .map(|held| lifecycle::identity_summary(&held.identity))
             .collect();
         summaries.sort_by(|a, b| a.fingerprint.cmp(&b.fingerprint));
         summaries
@@ -1817,6 +1833,8 @@ impl<B: TorBackend + 'static> Runtime<B> {
             .filter_map(|(contact, peer)| {
                 let view = held.identity.contact(&peer)?;
                 let fingerprint = peer;
+                let (standing, key_changes, card_waiting) =
+                    lifecycle::contact_standing(view.held.as_ref());
                 Some(ContactSummary {
                     contact,
                     fingerprint: fingerprint.to_compact_fingerprint(),
@@ -1828,6 +1846,9 @@ impl<B: TorBackend + 'static> Runtime<B> {
                         .held
                         .as_ref()
                         .is_some_and(|held| held.credentials().invitation().is_some()),
+                    standing,
+                    key_changes,
+                    card_waiting,
                 })
             })
             .collect();

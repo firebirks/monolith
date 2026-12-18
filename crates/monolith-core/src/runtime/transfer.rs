@@ -1371,6 +1371,10 @@ impl<B: TorBackend + 'static> Inner<B> {
             .current_record(&contact)
             .filter(|_| Self::accepted_contact(&identity, &contact))
             .ok_or(TransferError::NotAContact)?;
+        // An offer to a record that opens no session would never leave.
+        if identity.opens_no_session(&peer) {
+            return Err(TransferError::ContactEnded);
+        }
         let transfers = identity.transfers().ok_or(TransferError::UnknownIdentity)?;
         if transfers.is_failed() {
             return Err(TransferError::Storage);

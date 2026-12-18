@@ -1674,6 +1674,18 @@ impl ContactStore {
         })
     }
 
+    /// Returns true if the record of `identity` is a contact whose record
+    /// opens no session (`HeldIdentity::ended`): in conflict, abandoned, or
+    /// with a newer log not kept.
+    pub(crate) fn opens_no_session(&self, identity: &Identity) -> bool {
+        self.with_entry(identity, false, |entry| {
+            entry.is_some_and(|entry| match &entry.record {
+                Record::Contact(contact) => contact.held.ended().is_some(),
+                Record::None | Record::Declined | Record::Blocked => false,
+            })
+        })
+    }
+
     /// A copy of what is held about `identity`, or `None` without a record,
     /// with the progress of the local change `change`, the one in progress.
     pub(crate) fn view(

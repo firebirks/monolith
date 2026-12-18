@@ -101,6 +101,99 @@ pub struct IdentitySummary {
     pub full_fingerprint: String,
     /// Its local label. Never sent.
     pub label: Option<String>,
+    /// Where its recovery sheet stands.
+    pub recovery: Recovery,
+    /// What it can do now.
+    pub standing: IdentityStanding,
+    /// A contact showed this device a second history of the identity while
+    /// it restored: it moves to no new keys (`docs/PROTOCOL.md` section
+    /// 19.3, condition 3). The evidence is
+    /// [`crate::runtime::Runtime::own_conflict`].
+    pub conflict: bool,
+    /// How many times it moved to new keys: the sequence number of the head
+    /// of its log. The sheet that waits, if one does, is number
+    /// `key_changes + 1`.
+    pub key_changes: u64,
+    /// Where a change of its connection keys stands: one begins when a
+    /// recovery ends (`docs/IDENTITY_LIFECYCLE.md` section 6.2).
+    pub key_change: KeyChange,
+}
+
+/// Where the recovery sheet of a local identity stands
+/// (`docs/IDENTITY_LIFECYCLE.md` section 5.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Recovery {
+    /// A sheet waits for the user to check it, and this device holds it, so
+    /// it can be shown. Until it is checked or declined, a theft of the
+    /// device is a theft of the identity.
+    Waiting,
+    /// A sheet waits to be checked, and this device does not hold it: the
+    /// profile was restored from a backup, or its kit file is gone. A sheet
+    /// the user kept can still be checked.
+    WaitingElsewhere,
+    /// The user checked the sheet, and this device no longer holds it.
+    Confirmed,
+    /// The user declined the sheet: the identity can never move to new
+    /// keys, be recovered or be ended.
+    Declined,
+}
+
+/// What a local identity can do, as its log and this device stand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum IdentityStanding {
+    /// In use.
+    Active,
+    /// Restored from a backup: it signs nothing until a recovery with the
+    /// newest sheet ends the restore, and learns what its contacts hold of
+    /// its log meanwhile (`docs/IDENTITY_LIFECYCLE.md` sections 6.2 and
+    /// 6.3). Messages still go to and come from contacts whose sessions
+    /// open.
+    Restoring,
+    /// Its owner ended it with its sheet: it signs nothing more, and tells
+    /// the contacts it reaches until it is deleted.
+    Ended,
+}
+
+/// Where a change of the connection keys (transport keys) of a local
+/// identity stands (`docs/DESIGN_QUESTIONS.md` P4-10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum KeyChange {
+    /// None.
+    None,
+    /// New keys exist and are announced to contacts on their sessions; the
+    /// identity still answers with the old keys.
+    Announcing,
+    /// The identity answers with the new keys; the old ones go once every
+    /// accepted contact confirmed a session with the new ones.
+    Switched,
+}
+
+/// What a contact record can do, as what is held of its identity stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ContactStanding {
+    /// Sessions open as usual.
+    Active,
+    /// Two histories of the identity were shown: one of its key states
+    /// signed twice. Nothing of it is trusted and no session opens; the
+    /// user may only remove the record, and no later log clears it (S76).
+    /// The evidence is [`crate::runtime::Runtime::conflict`].
+    Conflict,
+    /// Its owner ended the identity: it opens no session again.
+    Ended,
+    /// A newer log of the identity was verified and not kept, for want of
+    /// room (`docs/RESOURCE_LIMITS.md` section 14.4, P14). No session opens
+    /// until it can be kept; nothing is cut or deleted.
+    NotKept(Room),
+}
+
+/// The room that a log not kept did not find.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Room {
+    /// The local limit of events kept for one contact
+    /// (`MAX_STORED_EVENTS_PER_CONTACT`): no change of the user makes room.
+    Contact,
+    /// The room of the profile: removing contacts or identities makes some.
+    Profile,
 }
 
 /// A contact, for a list.
@@ -123,6 +216,122 @@ pub struct ContactSummary {
     /// default request mode drops the request: it has to import the card
     /// of the local identity too (`docs/PROTOCOL.md` section 12.2).
     pub invitation: bool,
+    /// What the record can do.
+    pub standing: ContactStanding,
+    /// How many times its identity moved to new keys, as far as this record
+    /// holds its log; `None` until a page of the log was verified (a card
+    /// imported and not fetched yet). A move proven by the log needs no
+    /// decision of the user, and the fingerprint stays the same.
+    pub key_changes: Option<u64>,
+    /// A card the user imported for this contact waits until its credential
+    /// is fetched and verified; until then the record goes on with what it
+    /// held.
+    pub card_waiting: bool,
+}
+
+/// A recovery sheet that waits for the user, to show it
+/// (`docs/PROTOCOL.md` section 19.2). It is the secret that can take the
+/// identity over: `Debug` prints none of it, and both forms are wiped when
+/// it is dropped.
+#[derive(Clone)]
+pub struct RecoverySheet {
+    /// The QR form, `monolith_identity::v1::KIT_QR_LEN` (109) bytes.
+    pub qr: zeroize::Zeroizing<Vec<u8>>,
+    /// The typed form, `monolith_identity::v1::KIT_TYPED_LEN` (58)
+    /// characters of base32, upper case, without spaces.
+    pub code: zeroize::Zeroizing<String>,
+    /// The number of the sheet: 1 for the sheet of the inception, one more
+    /// after each move to new keys.
+    pub number: u64,
+}
+
+impl fmt::Debug for RecoverySheet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RecoverySheet")
+            .field("number", &self.number)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Why a command that takes a recovery sheet failed. Nothing changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum SheetError {
+    /// No such local identity, or it is closed.
+    UnknownIdentity,
+    /// The code does not read as a sheet of this identity: a character was
+    /// typed wrongly, or it is the sheet of another identity. The two
+    /// cannot be told apart (`docs/PROTOCOL.md` section 19.2).
+    Mistyped,
+    /// A sheet of this identity, but not of the keys this device holds now:
+    /// of another state, or of one this device has not learned of yet.
+    NotCurrent,
+    /// A sheet an earlier move to new keys used: it signs nothing more.
+    Used,
+    /// The identity cannot do this now: no sheet waits (to check or
+    /// decline one), it restores or it does not (to move to new keys, to
+    /// end it, to finish a recovery), it ended, it is in conflict, no
+    /// contact showed it its log yet, or a change of its connection keys
+    /// is in progress.
+    NotNow,
+    /// The profile has no room for it.
+    Full,
+    /// The vault could not be written.
+    Storage,
+    /// The runtime is shutting down.
+    ShuttingDown,
+}
+
+impl fmt::Display for SheetError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::UnknownIdentity => "no such identity",
+            Self::Mistyped => "the code does not read as a sheet of this identity",
+            Self::NotCurrent => "a sheet of another key state",
+            Self::Used => "a used sheet",
+            Self::NotNow => "not now",
+            Self::Full => "no room",
+            Self::Storage => "storage failed",
+            Self::ShuttingDown => "shutting down",
+        })
+    }
+}
+
+impl core::error::Error for SheetError {}
+
+/// What the contacts reached showed a restoring identity of its own log
+/// (`docs/PROTOCOL.md` section 19.3, condition 2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RestoreProgress {
+    /// The events of its own log this device holds.
+    pub held: u64,
+    /// Every contact that showed it its log, with the events each holds.
+    pub reached: Vec<Reached>,
+}
+
+/// A contact that showed a restoring identity its log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reached {
+    /// Its contact record, if the identity still has one.
+    pub contact: Option<ContactId>,
+    /// Its fingerprint, compact.
+    pub fingerprint: String,
+    /// The events of the identity's log it holds.
+    pub count: u64,
+}
+
+/// The two events that prove a conflict: two histories of one identity
+/// that part at one key change (`docs/PROTOCOL.md` section 17.2, S76).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConflictEvidence {
+    /// The sequence number at which they part.
+    pub sequence: u64,
+    /// The digest of the event held at that number, in groups of base32;
+    /// `None` where this device holds none there (a restoring identity
+    /// shown an event past its head).
+    pub held: Option<String>,
+    /// The digest of the other event, in the same form.
+    pub other: String,
 }
 
 /// A contact card that was imported.
@@ -150,6 +359,10 @@ pub enum SendError {
     /// The record is not the current one of a requested or accepted
     /// contact of the identity.
     NotAContact,
+    /// The record opens no session: its identity is in conflict, ended, or
+    /// its newer log was not kept ([`ContactStanding`]). A message would
+    /// never leave.
+    ContactEnded,
     /// A limit of the queue is reached.
     QueueFull,
     /// The message store is full.
@@ -175,6 +388,7 @@ impl fmt::Display for SendError {
             Self::TooLong => "text too long",
             Self::UnknownIdentity => "no such identity",
             Self::NotAContact => "not a contact",
+            Self::ContactEnded => "the contact opens no session",
             Self::QueueFull => "queue full",
             Self::StoreFull => "message store full",
             Self::Storage => "message store failed",
@@ -219,6 +433,12 @@ pub enum CommandError {
     /// No such blocked identity: it was unblocked, or the handle belongs
     /// to another identity or to an instance of it from before.
     NotBlocked,
+    /// The record of this identity opens no session (in conflict, ended,
+    /// or its newer log not kept), and a card changes nothing of it: the
+    /// user may only remove it first (S76).
+    ContactEnded,
+    /// The local identity cannot do this now (it ended, or restores).
+    NotNow,
 }
 
 impl fmt::Display for CommandError {
@@ -237,6 +457,8 @@ impl fmt::Display for CommandError {
             Self::UnknownRequest => "no such request",
             Self::UnknownInvitation => "no such invitation",
             Self::NotBlocked => "not blocked",
+            Self::ContactEnded => "the contact opens no session",
+            Self::NotNow => "not now",
         })
     }
 }
@@ -632,6 +854,9 @@ pub enum TransferError {
     UnknownIdentity,
     /// The record is not the current one of an accepted contact.
     NotAContact,
+    /// The record opens no session ([`ContactStanding`]): an offer would
+    /// never leave.
+    ContactEnded,
     /// No such transfer, or not one this command applies to now.
     UnknownTransfer,
     /// The file is larger than `MAX_TRANSFER_SIZE`.
@@ -665,6 +890,7 @@ impl fmt::Display for TransferError {
         f.write_str(match self {
             Self::UnknownIdentity => "no such identity",
             Self::NotAContact => "not an accepted contact",
+            Self::ContactEnded => "the contact opens no session",
             Self::UnknownTransfer => "no such transfer",
             Self::TooLarge => "file too large",
             Self::TooManyWaiting => "too many offers waiting",
@@ -735,6 +961,40 @@ impl fmt::Display for SaveError {
 }
 
 impl core::error::Error for SaveError {}
+
+/// Why a backup of the profile was not saved. Nothing was left under the
+/// name chosen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum BackupError {
+    /// This session writes nothing: there is no profile to back up.
+    NoProfile,
+    /// Something has the name chosen already.
+    Exists,
+    /// Not a place to save a file, as for [`SaveError::Refused`].
+    Refused,
+    /// The disk has no room left.
+    Full,
+    /// The disk failed, or the vault could not be read.
+    Io,
+    /// The runtime is shutting down.
+    ShuttingDown,
+}
+
+impl fmt::Display for BackupError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NoProfile => "no profile to back up",
+            Self::Exists => "a file of that name exists",
+            Self::Refused => "not a place a file can be saved",
+            Self::Full => "not enough disk space",
+            Self::Io => "disk failure",
+            Self::ShuttingDown => "shutting down",
+        })
+    }
+}
+
+impl core::error::Error for BackupError {}
 
 /// Something that happened: stored state once it is durable, or a change
 /// of the runtime (see the module documentation).
@@ -833,6 +1093,15 @@ pub enum Event {
     /// a file named `monolith-partial-` and 16 hexadecimal digits may be
     /// left in the folder it went to. Raised when the runtime starts.
     SaveInterrupted(TransferRef),
+    /// What a local identity shows changed, durably: its recovery sheet,
+    /// its standing, what its contacts showed it while it restores, a move
+    /// to new keys, a change of its connection keys, or the standing, the
+    /// key changes or the waiting card of one of its contacts. Read the
+    /// identity and its contacts again.
+    IdentityChanged {
+        /// Which.
+        identity: IdentityId,
+    },
 }
 
 #[cfg(test)]
