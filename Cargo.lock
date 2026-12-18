@@ -2008,9 +2008,12 @@ dependencies = [
  "monolith-core",
  "monolith-identity",
  "monolith-protocol",
+ "monolith-runtime",
  "monolith-session",
  "monolith-storage",
  "monolith-tor",
+ "monolith-ui-model",
+ "rustix 1.1.6",
  "tokio",
  "zeroize",
 ]

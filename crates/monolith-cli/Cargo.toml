@@ -15,12 +15,21 @@ path = "src/main.rs"
 monolith-core.workspace = true
 monolith-identity.workspace = true
 monolith-protocol.workspace = true
+monolith-runtime.workspace = true
 monolith-session.workspace = true
 monolith-storage.workspace = true
 monolith-tor.workspace = true
+# The words the desktop says, so that both front ends say the same
+# (`monolith_ui_model::words`, `Failure`); it reaches no toolkit.
+monolith-ui-model = { path = "../monolith-ui-model" }
 getrandom.workspace = true
 zeroize.workspace = true
 tokio = { workspace = true, features = ["io-util", "rt", "sync", "time"] }
+
+# A passphrase or a recovery code is read with the terminal's echo off
+# (src/secret.rs).
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["termios"] }
 
 [lints]
 workspace = true

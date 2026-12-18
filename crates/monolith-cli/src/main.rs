@@ -1,8 +1,8 @@
 //! Command-line front end.
 //!
-//! The command set is listed in `docs/ARCHITECTURE.md`. Phase 3 implements
-//! `tor status`, `doctor` and the two-node test `dev-chat`; the other
-//! commands report that they are not implemented yet.
+//! The command set is listed in `docs/ARCHITECTURE.md` section 5: the user
+//! commands of a profile ([`user`]), `tor status`, `doctor`, and the
+//! development drivers of the private network tests.
 
 // The CLI is the one place that writes to the terminal directly.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
@@ -15,6 +15,8 @@ compile_error!("a program must not be built with --cfg fuzzing");
 mod dev;
 mod messenger;
 mod node;
+mod secret;
+mod user;
 
 use std::process::ExitCode;
 
@@ -28,12 +30,6 @@ const USAGE: &str = "\
 Usage: monolith [options] <command>
 
 Commands:
-  status                 Show Tor, service and storage state
-  identity show          Show the local identity
-  identity fingerprint   Show the local identity fingerprint
-  contact-card show      Show the local contact card
-  contact list           List contacts
-  contact add <card>     Add a contact from a contact card
   tor status             Show Tor and service state
   doctor                 Check the Tor and storage setup
   version                Show version information
@@ -51,7 +47,9 @@ Development node on the messaging runtime, driven the same way (see the
 source of messenger.rs for the commands):
   dev-runtime <data dir> <passphrase file> [--kdf-floor] [--ack-delay <seconds>]
 
-Options (Tor endpoints, never anything but loopback or a local socket):
+Options:
+  --data-dir <folder>         the folder of the profile of the user commands
+Tor endpoints, never anything but loopback or a local socket:
   --socks <endpoint>          default 127.0.0.1:9050
   --control <endpoint>        default unix:/run/tor/control
   --control-auth <mode>       safecookie (default) or trusted-filter
@@ -89,18 +87,35 @@ fn runtime_flags(flags: &[&str]) -> Option<(bool, std::time::Duration)> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let (config, words) = match parse_options(&args) {
+    let (config, data_dir, words) = match parse_options(&args) {
         Ok(parsed) => parsed,
         Err(message) => {
-            eprintln!("monolith: {message}\n\n{USAGE}");
+            eprintln!("monolith: {message}\n\n{USAGE}\n\n{}", user::USAGE);
             return ExitCode::from(64);
         }
     };
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
 
+    if let Some(order) = user::parse(&words) {
+        let Some(dir) = data_dir else {
+            eprintln!(
+                "monolith: the user commands need --data-dir <folder>\n\n{}",
+                user::USAGE
+            );
+            return ExitCode::from(64);
+        };
+        return block_on(async move {
+            let backend = move || SystemTorBackend::new(config);
+            match user::run(&mut user::Terminal, &dir, order, backend).await {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(user::Said) => ExitCode::FAILURE,
+            }
+        });
+    }
+
     match words.as_slice() {
         [] | ["help" | "--help" | "-h"] => {
-            println!("{USAGE}");
+            println!("{USAGE}\n\n{}", user::USAGE);
             ExitCode::SUCCESS
         }
         ["version" | "--version" | "-V"] => {
@@ -140,23 +155,22 @@ fn main() -> ExitCode {
                 ExitCode::from(64)
             }
         },
-        ["status"]
-        | ["identity", "show" | "fingerprint"]
-        | ["contact-card", "show"]
-        | ["contact", "list"]
-        | ["contact", "add", _] => {
-            eprintln!("monolith: this command is not implemented yet");
-            ExitCode::from(2)
-        }
+        // A secret is never an argument: a code or a passphrase after a
+        // command is refused with the usage, unused.
         _ => {
-            eprintln!("monolith: unknown command\n\n{USAGE}");
+            eprintln!("monolith: unknown command\n\n{USAGE}\n\n{}", user::USAGE);
             ExitCode::from(64)
         }
     }
 }
 
+/// The options: the Tor configuration, the data folder of the user
+/// commands, and the command words.
+type Options = (SystemTorConfig, Option<std::path::PathBuf>, Vec<String>);
+
 /// Splits the options from the command words.
-fn parse_options(args: &[String]) -> Result<(SystemTorConfig, Vec<String>), String> {
+fn parse_options(args: &[String]) -> Result<Options, String> {
+    let mut data_dir = None;
     let mut socks = DEFAULT_SOCKS.to_owned();
     let mut control = DEFAULT_CONTROL.to_owned();
     let mut trusted_filter = false;
@@ -170,6 +184,7 @@ fn parse_options(args: &[String]) -> Result<(SystemTorConfig, Vec<String>), Stri
                 .ok_or_else(|| format!("{arg} needs a value"))
         };
         match arg.as_str() {
+            "--data-dir" => data_dir = Some(std::path::PathBuf::from(value()?)),
             "--socks" => socks = value()?,
             "--control" => control = value()?,
             "--cookie-file" => cookie = value()?,
@@ -213,6 +228,7 @@ fn parse_options(args: &[String]) -> Result<(SystemTorConfig, Vec<String>), Stri
             socks_proof: SocksProof::Off,
             target,
         },
+        data_dir,
         words,
     ))
 }

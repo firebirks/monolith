@@ -1,0 +1,1827 @@
+//! The commands for users (`docs/ARCHITECTURE.md` section 5): a profile in
+//! the folder given with `--data-dir`, opened with its passphrase.
+//!
+//! They act through the runtime the desktop client uses, so the core alone
+//! decides what is allowed, and they say what the desktop says, in its
+//! words (`monolith_ui_model::words`, `monolith_ui_model::Failure`). A
+//! secret is never an argument or an environment variable: the passphrase
+//! and the code of a recovery sheet are typed when asked, at a terminal
+//! that does not show them ([`crate::secret`]). Nothing needs a camera or a
+//! window: a sheet is read and typed as its code.
+//!
+//! Identities are named by their number in `identity list`, contacts by
+//! their number in `contact list`; a number follows the order of the list,
+//! which a deletion changes.
+
+use core::time::Duration;
+use std::io::{BufRead, IsTerminal, Read, Write};
+use std::path::{Path, PathBuf};
+
+use monolith_runtime::api::{
+    BackupError, CommandError, ContactStanding as Standing, ContactSummary, IdentityStanding,
+    IdentitySummary, Recovery, Room, SaveOutcome, SheetError,
+};
+use monolith_runtime::{MAX_BACKUP_LEN, Messenger, OpenError, TorBackend, local};
+use monolith_ui_model::{Failure, present, words};
+use zeroize::Zeroizing;
+
+use crate::secret::{self, SecretError};
+
+/// How long `identity recover` waits for contacts by default, and at most.
+const RECOVER_WAIT: u64 = 60;
+const RECOVER_WAIT_MAX: u64 = 600;
+
+/// How long the runtime has to close sessions when a command ends.
+const SHUTDOWN: Duration = Duration::from_secs(10);
+
+/// What a command reads and writes: the terminal, or a script in tests.
+pub(crate) trait Console {
+    /// Writes a line.
+    fn say(&mut self, line: &str);
+    /// Reads a line the user types, shown as it is typed; `None` once the
+    /// input ended.
+    fn ask(&mut self, prompt: &str) -> Option<String>;
+    /// Reads a secret, not shown ([`secret::read`]).
+    fn secret(&mut self, prompt: &str) -> Result<Zeroizing<String>, SecretError>;
+    /// Clears the screen and what scrolled off it, once a sheet was written
+    /// down.
+    fn clear(&mut self);
+}
+
+/// The terminal of the process.
+pub(crate) struct Terminal;
+
+impl Console for Terminal {
+    fn say(&mut self, line: &str) {
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "{line}");
+        let _ = out.flush();
+    }
+
+    fn ask(&mut self, prompt: &str) -> Option<String> {
+        let mut out = std::io::stdout().lock();
+        let _ = out.write_all(prompt.as_bytes());
+        let _ = out.flush();
+        drop(out);
+        let mut line = String::new();
+        match std::io::stdin().lock().read_line(&mut line) {
+            Ok(0) | Err(_) => None,
+            Ok(_) => Some(line.trim().to_owned()),
+        }
+    }
+
+    fn secret(&mut self, prompt: &str) -> Result<Zeroizing<String>, SecretError> {
+        secret::read(prompt)
+    }
+
+    fn clear(&mut self) {
+        let mut out = std::io::stdout();
+        if out.is_terminal() {
+            // Erase the screen and the scrollback, and go to the top.
+            let _ = out.write_all(b"\x1b[2J\x1b[3J\x1b[H");
+            let _ = out.flush();
+        }
+    }
+}
+
+/// A user command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Order {
+    CreateProfile,
+    Backup(PathBuf),
+    Restore(PathBuf),
+    Status,
+    Identities,
+    NewIdentity(Option<String>),
+    ShowIdentity(usize),
+    Card(usize),
+    Sheet(usize),
+    Move(usize),
+    End(usize),
+    Recover { identity: usize, wait: u64 },
+    Contacts(usize),
+    AddContact(usize, String),
+    ShowContact(usize, usize),
+    Verify(usize, usize, bool),
+    Remove(usize, usize),
+    Block(usize, usize),
+}
+
+/// The usage of the user commands.
+pub(crate) const USAGE: &str = "\
+Profile, in the folder given with --data-dir <folder>:
+  profile create                 Make a new profile; asks for its passphrase
+  profile backup <new file>      Save a backup of the profile as a new file
+  profile restore <backup file>  Make the profile from a backup
+Identities, named by their number in identity list:
+  status                         What needs you, identity by identity
+  identity list                  The identities, with their recovery sheets
+  identity new [name]            Make an identity and show its recovery sheet
+  identity show <n>              Its fingerprints, sheet and moves to new keys
+  identity card <n>              Its card, to give to the people you talk to
+  identity sheet <n>             Check its recovery sheet, or decline it
+  identity move <n>              Move it to new keys with its newest sheet
+  identity end <n>               End it for good with its newest sheet
+  identity recover <n> [--wait <seconds>]
+                                 Finish the recovery of a restored identity
+Contacts of identity n, named by their number in contact list:
+  contact list <n>               The contacts and their states
+  contact add <n> <card>         Add a contact from their card
+  contact show <n> <c>           Fingerprints, state, and the two versions of
+                                 a contact in conflict
+  contact verify <n> <c>         Mark as verified after comparing fingerprints
+  contact unverify <n> <c>       Mark as not verified
+  contact remove <n> <c>         Remove a contact
+  contact block <n> <c>          Block a contact
+The passphrase and recovery codes are typed when asked, never given as
+arguments; on Windows the desktop app reads them instead.";
+
+/// A number of a list, from 1.
+fn number(word: &str) -> Option<usize> {
+    word.parse().ok().filter(|n| *n > 0)
+}
+
+/// The user command `words` name, if they name one.
+pub(crate) fn parse(words: &[&str]) -> Option<Order> {
+    Some(match words {
+        ["profile", "create"] => Order::CreateProfile,
+        ["profile", "backup", file] => Order::Backup(PathBuf::from(file)),
+        ["profile", "restore", file] => Order::Restore(PathBuf::from(file)),
+        ["status"] => Order::Status,
+        ["identity", "list"] => Order::Identities,
+        ["identity", "new"] => Order::NewIdentity(None),
+        ["identity", "new", name @ ..] => Order::NewIdentity(Some(name.join(" "))),
+        ["identity", "show", n] => Order::ShowIdentity(number(n)?),
+        ["identity", "card", n] => Order::Card(number(n)?),
+        ["identity", "sheet", n] => Order::Sheet(number(n)?),
+        ["identity", "move", n] => Order::Move(number(n)?),
+        ["identity", "end", n] => Order::End(number(n)?),
+        ["identity", "recover", n] => Order::Recover {
+            identity: number(n)?,
+            wait: RECOVER_WAIT,
+        },
+        ["identity", "recover", n, "--wait", seconds] => Order::Recover {
+            identity: number(n)?,
+            wait: seconds
+                .parse()
+                .ok()
+                .filter(|wait| *wait <= RECOVER_WAIT_MAX)?,
+        },
+        ["contact", "list", n] => Order::Contacts(number(n)?),
+        ["contact", "add", n, card] => Order::AddContact(number(n)?, (*card).to_owned()),
+        ["contact", "show", n, c] => Order::ShowContact(number(n)?, number(c)?),
+        ["contact", "verify", n, c] => Order::Verify(number(n)?, number(c)?, true),
+        ["contact", "unverify", n, c] => Order::Verify(number(n)?, number(c)?, false),
+        ["contact", "remove", n, c] => Order::Remove(number(n)?, number(c)?),
+        ["contact", "block", n, c] => Order::Block(number(n)?, number(c)?),
+        _ => return None,
+    })
+}
+
+/// A failure that was said to the user.
+#[derive(Debug)]
+pub(crate) struct Said;
+
+type Done = Result<(), Said>;
+
+/// Says `failure` and gives up.
+fn fail(console: &mut dyn Console, failure: Failure) -> Said {
+    console.say(failure.message());
+    Said
+}
+
+/// Runs `order` on the profile in `dir`, with a Tor backend made by
+/// `backend`. Returns once the runtime stopped.
+pub(crate) async fn run<B: TorBackend + 'static>(
+    console: &mut dyn Console,
+    dir: &Path,
+    order: Order,
+    backend: impl FnOnce() -> B,
+) -> Done {
+    let messenger = match &order {
+        Order::CreateProfile => create(console, dir, backend)?,
+        Order::Restore(file) => restore(console, dir, file, backend)?,
+        _ => open(console, dir, backend)?,
+    };
+    let done = act(console, &messenger, dir, order).await;
+    messenger.shutdown(SHUTDOWN).await;
+    done
+}
+
+/// Reads a secret, saying why when it cannot be read.
+fn secret(console: &mut dyn Console, prompt: &str) -> Result<Zeroizing<String>, Said> {
+    console.secret(prompt).map_err(|error| {
+        console.say(error.message());
+        Said
+    })
+}
+
+fn create<B: TorBackend + 'static>(
+    console: &mut dyn Console,
+    dir: &Path,
+    backend: impl FnOnce() -> B,
+) -> Result<Messenger<B>, Said> {
+    console.say(
+        "Choose a passphrase. Your identities, contacts and messages are kept encrypted under \
+         it. Without it nothing can be recovered, not even from a backup.",
+    );
+    let passphrase = secret(console, "Passphrase: ")?;
+    let again = secret(console, "Passphrase again: ")?;
+    if passphrase != again {
+        console.say("The two passphrases differ.");
+        return Err(Said);
+    }
+    if passphrase.is_empty() {
+        return Err(fail(console, Failure::UnusablePassphrase));
+    }
+    let messenger = Messenger::create(dir, &passphrase, backend())
+        .map_err(|error| fail(console, open_error(error)))?;
+    console.say(&format!("Profile made in {}.", dir.display()));
+    Ok(messenger)
+}
+
+fn open<B: TorBackend + 'static>(
+    console: &mut dyn Console,
+    dir: &Path,
+    backend: impl FnOnce() -> B,
+) -> Result<Messenger<B>, Said> {
+    if !monolith_runtime::profile_exists(dir) {
+        console.say(&format!(
+            "There is no profile in {}. Make one with profile create, or restore a backup with \
+             profile restore.",
+            dir.display()
+        ));
+        return Err(Said);
+    }
+    let passphrase = secret(console, "Passphrase: ")?;
+    Messenger::open(dir, &passphrase, backend()).map_err(|error| {
+        let failure = open_error(error);
+        console.say(failure.message());
+        if matches!(failure, Failure::EarlierProfile | Failure::RecoveryNeeded) {
+            console.say(&format!("The folder: {}", dir.display()));
+        }
+        Said
+    })
+}
+
+fn restore<B: TorBackend + 'static>(
+    console: &mut dyn Console,
+    dir: &Path,
+    file: &Path,
+    backend: impl FnOnce() -> B,
+) -> Result<Messenger<B>, Said> {
+    console.say(words::RESTORE);
+    let backup = read_backup(file).map_err(|failure| fail(console, failure))?;
+    let passphrase = secret(console, "Passphrase of the backup: ")?;
+    let messenger = Messenger::restore(dir, &backup, &passphrase, backend())
+        .map_err(|error| fail(console, restore_error(error)))?;
+    console.say(&format!("Profile restored in {}.", dir.display()));
+    Ok(messenger)
+}
+
+/// The bytes of a backup file: a regular file of this computer of at most
+/// [`MAX_BACKUP_LEN`] bytes, read as the desktop reads one.
+fn read_backup(file: &Path) -> Result<Zeroizing<Vec<u8>>, Failure> {
+    let (opened, metadata) = local::open_regular(file).map_err(|_| Failure::File)?;
+    if metadata.len() > MAX_BACKUP_LEN {
+        return Err(Failure::FileTooLarge);
+    }
+    let room = usize::try_from(metadata.len().saturating_add(1)).map_err(|_| Failure::File)?;
+    let mut bytes = Zeroizing::new(Vec::with_capacity(room));
+    opened
+        .take(MAX_BACKUP_LEN.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|_| Failure::File)?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_BACKUP_LEN {
+        return Err(Failure::FileTooLarge);
+    }
+    Ok(bytes)
+}
+
+async fn act<B: TorBackend + 'static>(
+    console: &mut dyn Console,
+    messenger: &Messenger<B>,
+    dir: &Path,
+    order: Order,
+) -> Done {
+    let cli = Cli {
+        messenger,
+        dir: dir.display().to_string(),
+    };
+    match order {
+        Order::CreateProfile => {
+            cli.next(console, "Make an identity with:", "identity new");
+            Ok(())
+        }
+        Order::Restore(_) => {
+            cli.restored(console);
+            Ok(())
+        }
+        Order::Backup(file) => cli.backup(console, &file).await,
+        Order::Status => {
+            cli.status(console);
+            Ok(())
+        }
+        Order::Identities => {
+            cli.identities(console);
+            Ok(())
+        }
+        Order::NewIdentity(name) => cli.new_identity(console, name.as_deref()).await,
+        Order::ShowIdentity(n) => cli.show_identity(console, n),
+        Order::Card(n) => cli.card(console, n),
+        Order::Sheet(n) => {
+            let identity = cli.identity(console, n)?;
+            cli.sheet(console, n, &identity, Purpose::Waiting).await
+        }
+        Order::Move(n) => cli.move_keys(console, n).await,
+        Order::End(n) => cli.end(console, n).await,
+        Order::Recover { identity, wait } => cli.recover(console, identity, wait).await,
+        Order::Contacts(n) => cli.contacts(console, n),
+        Order::AddContact(n, card) => cli.add_contact(console, n, &card).await,
+        Order::ShowContact(n, c) => cli.show_contact(console, n, c),
+        Order::Verify(n, c, verified) => cli.verify(console, n, c, verified).await,
+        Order::Remove(n, c) => cli.remove(console, n, c, false).await,
+        Order::Block(n, c) => cli.remove(console, n, c, true).await,
+    }
+}
+
+/// Why a recovery sheet is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Purpose {
+    Created,
+    Waiting,
+    Moved,
+    Recovered,
+}
+
+impl Purpose {
+    const fn opening(self) -> &'static str {
+        match self {
+            Self::Created => words::SHEET_CREATED,
+            Self::Waiting => words::SHEET_WAITING,
+            Self::Moved => words::SHEET_MOVED,
+            Self::Recovered => words::SHEET_RECOVERED,
+        }
+    }
+}
+
+struct Cli<'a, B: TorBackend + 'static> {
+    messenger: &'a Messenger<B>,
+    /// The data folder, as given.
+    dir: String,
+}
+
+impl<B: TorBackend + 'static> Cli<'_, B> {
+    /// Says the command that comes next.
+    fn next(&self, console: &mut dyn Console, lead: &str, command: &str) {
+        console.say(lead);
+        console.say(&format!("  monolith --data-dir {} {command}", self.dir));
+    }
+
+    /// Identity `n` of the list.
+    fn identity(&self, console: &mut dyn Console, n: usize) -> Result<IdentitySummary, Said> {
+        self.messenger
+            .identities()
+            .into_iter()
+            .nth(n.saturating_sub(1))
+            .ok_or_else(|| {
+                console.say(&format!("There is no identity {n}; see identity list."));
+                Said
+            })
+    }
+
+    /// Identity `n` again, as it is now.
+    fn again(
+        &self,
+        console: &mut dyn Console,
+        identity: &IdentitySummary,
+    ) -> Result<IdentitySummary, Said> {
+        self.messenger
+            .identities()
+            .into_iter()
+            .find(|summary| summary.identity == identity.identity)
+            .ok_or_else(|| fail(console, Failure::NoSuchIdentity))
+    }
+
+    /// Contact `c` of identity `n`.
+    fn contact(
+        &self,
+        console: &mut dyn Console,
+        n: usize,
+        c: usize,
+    ) -> Result<(IdentitySummary, ContactSummary), Said> {
+        let identity = self.identity(console, n)?;
+        let contact = self
+            .messenger
+            .contacts(&identity.identity)
+            .map_err(|error| fail(console, command_error(error)))?
+            .into_iter()
+            .nth(c.saturating_sub(1))
+            .ok_or_else(|| {
+                console.say(&format!(
+                    "Identity {n} has no contact {c}; see contact list {n}."
+                ));
+                Said
+            })?;
+        Ok((identity, contact))
+    }
+
+    fn restored(&self, console: &mut dyn Console) {
+        for (identity, n) in self.messenger.identities().iter().zip(1_usize..) {
+            if identity.standing == IdentityStanding::Restoring {
+                self.next(
+                    console,
+                    &format!(
+                        "{} still uses the keys of the backup until you finish its recovery:",
+                        identity_name(identity)
+                    ),
+                    &format!("identity recover {n}"),
+                );
+            }
+        }
+    }
+
+    async fn backup(&self, console: &mut dyn Console, file: &Path) -> Done {
+        console.say(words::BACKUP);
+        console.say(words::BACKUP_AND_SHEET);
+        match self.messenger.save_backup(file).await {
+            Ok(SaveOutcome::Saved) => {
+                console.say("Backup saved. Keep it apart from your recovery sheets.");
+                Ok(())
+            }
+            Ok(_) => {
+                console.say(
+                    "Backup saved, but Monolith could not make sure it is on the disk. Save it \
+                     again before you rely on it.",
+                );
+                Err(Said)
+            }
+            Err(error) => Err(fail(console, backup_error(error))),
+        }
+    }
+
+    fn status(&self, console: &mut dyn Console) {
+        let identities = self.messenger.identities();
+        if identities.is_empty() {
+            self.next(console, "No identity yet. Make one with:", "identity new");
+            return;
+        }
+        for (identity, n) in identities.iter().zip(1_usize..) {
+            console.say(&format!("{n}  {}", identity_name(identity)));
+            let mut quiet = true;
+            if let Some(attention) = attention(identity) {
+                console.say(&format!("   {attention}"));
+                quiet = false;
+            }
+            let contacts = self
+                .messenger
+                .contacts(&identity.identity)
+                .unwrap_or_default();
+            let blocked = contacts
+                .iter()
+                .filter(|contact| contact.standing != Standing::Active)
+                .count();
+            if blocked > 0 {
+                console.say(&format!(
+                    "   {blocked} of its contacts can be sent nothing; see contact list {n}."
+                ));
+                quiet = false;
+            }
+            if quiet {
+                console.say("   Nothing needs you.");
+            }
+        }
+    }
+
+    fn identities(&self, console: &mut dyn Console) {
+        let identities = self.messenger.identities();
+        if identities.is_empty() {
+            self.next(console, "No identity yet. Make one with:", "identity new");
+        }
+        for (identity, n) in identities.iter().zip(1_usize..) {
+            console.say(&format!("{n}  {}", identity_name(identity)));
+            console.say(&format!("   Fingerprint: {}", identity.fingerprint));
+            console.say(&format!(
+                "   Recovery sheet: {}",
+                words::recovery(
+                    identity_standing(identity.standing),
+                    recovery(identity.recovery)
+                )
+            ));
+        }
+    }
+
+    async fn new_identity(&self, console: &mut dyn Console, name: Option<&str>) -> Done {
+        let id = self
+            .messenger
+            .create_identity(name.filter(|name| !name.is_empty()))
+            .await
+            .map_err(|error| fail(console, command_error(error)))?;
+        let identities = self.messenger.identities();
+        let Some((identity, n)) = identities
+            .into_iter()
+            .zip(1_usize..)
+            .find(|(summary, _)| summary.identity == id)
+        else {
+            return Err(fail(console, Failure::NoSuchIdentity));
+        };
+        console.say(&format!(
+            "Made identity {n}, {}, fingerprint {}.",
+            identity_name(&identity),
+            identity.fingerprint
+        ));
+        let done = self.sheet(console, n, &identity, Purpose::Created).await;
+        self.next(
+            console,
+            "Give your card to the people you talk to:",
+            &format!("identity card {n}"),
+        );
+        done
+    }
+
+    fn show_identity(&self, console: &mut dyn Console, n: usize) -> Done {
+        let identity = self.identity(console, n)?;
+        console.say(&identity_name(&identity));
+        console.say("Fingerprint, to compare in person or by phone:");
+        for line in groups(&identity.full_fingerprint) {
+            console.say(&format!("    {line}"));
+        }
+        console.say(&format!("Short form: {}", identity.fingerprint));
+        console.say(&format!(
+            "Recovery sheet: {}",
+            words::recovery(
+                identity_standing(identity.standing),
+                recovery(identity.recovery)
+            )
+        ));
+        match identity.key_changes {
+            0 => {}
+            1 => console.say("It moved to new keys once."),
+            moves => console.say(&format!("It moved to new keys {moves} times.")),
+        }
+        if identity.conflict {
+            console.say(words::FINISH_OWN_CONFLICT);
+        }
+        Ok(())
+    }
+
+    fn card(&self, console: &mut dyn Console, n: usize) -> Done {
+        let identity = self.identity(console, n)?;
+        let card = self
+            .messenger
+            .own_card(&identity.identity)
+            .map_err(|error| fail(console, command_error(error)))?;
+        console.say(&card);
+        console.say(
+            "This is your card: give it to the people you want to talk to. It is not your \
+             recovery sheet. Whoever adds it should compare your fingerprint with you, in person \
+             or by phone.",
+        );
+        Ok(())
+    }
+
+    /// The recovery sheet of `identity` (number `n`): shown and checked,
+    /// left for later, or declined (`docs/IDENTITY_LIFECYCLE.md` section
+    /// 5.2). Nothing is decided without the user typing it.
+    async fn sheet(
+        &self,
+        console: &mut dyn Console,
+        n: usize,
+        identity: &IdentitySummary,
+        purpose: Purpose,
+    ) -> Done {
+        match identity.recovery {
+            Recovery::Waiting => {}
+            Recovery::WaitingElsewhere => {
+                console.say("This device no longer holds the sheet: type its code to check it.");
+                return self
+                    .check(console, n, identity, purpose)
+                    .await
+                    .map_err(|_| Said);
+            }
+            _ => {
+                console.say(&format!(
+                    "Recovery sheet: {}",
+                    words::recovery(
+                        identity_standing(identity.standing),
+                        recovery(identity.recovery)
+                    )
+                ));
+                return Ok(());
+            }
+        }
+        console.say(purpose.opening());
+        for line in [
+            words::SHEET_SECRET,
+            words::SHEET_KEEP_APART,
+            words::SHEET_NO_PHOTO,
+            words::SHEET_NEEDS_BACKUP,
+        ] {
+            console.say(&format!("- {line}"));
+        }
+        console.say(words::SHEET_LATER);
+        loop {
+            // No answer is taken for another: declining is typed in full.
+            match console
+                .ask("Type show to see the sheet now, later to be reminded, or decline: ")
+                .as_deref()
+            {
+                Some("show") => break,
+                Some("decline") => return self.decline(console, n, identity).await,
+                Some("later") | None => return self.later(console, n),
+                Some(_) => console.say("Type show, later or decline."),
+            }
+        }
+        loop {
+            self.show_sheet(console, identity)?;
+            match self.check(console, n, identity, purpose).await {
+                Err(Shown::Again) => continue,
+                Err(Shown::Said) => return Err(Said),
+                Ok(()) => return Ok(()),
+            }
+        }
+    }
+
+    fn later(&self, console: &mut dyn Console, n: usize) -> Done {
+        self.next(
+            console,
+            "The sheet waits on this device until you check it. To see it again:",
+            &format!("identity sheet {n}"),
+        );
+        Ok(())
+    }
+
+    fn show_sheet(&self, console: &mut dyn Console, identity: &IdentitySummary) -> Done {
+        let sheet = self
+            .messenger
+            .kit_sheet(&identity.identity)
+            .map_err(|error| fail(console, sheet_error(error)))?;
+        console.say("");
+        console.say("YOUR RECOVERY SHEET");
+        console.say(&format!("Secret. {}", words::SHEET_NOT_A_CARD));
+        console.say(&format!("Identity: {}", identity_name(identity)));
+        console.say(&format!("Fingerprint: {}", identity.fingerprint));
+        console.say(&format!("Sheet: number {}", sheet.number));
+        console.say("Recovery code:");
+        for line in present::code_lines(&sheet.code).lines() {
+            console.say(&format!("    {line}"));
+        }
+        console.say(words::SHEET_WRITE);
+        for line in [
+            words::SHEET_SECRET,
+            words::SHEET_KEEP_APART,
+            words::SHEET_NO_PHOTO,
+        ] {
+            console.say(&format!("- {line}"));
+        }
+        drop(sheet);
+        let _ = console.ask("Press Enter once it is written down; the screen is then cleared.");
+        console.clear();
+        Ok(())
+    }
+
+    /// Asks for the code of the sheet and checks it.
+    async fn check(
+        &self,
+        console: &mut dyn Console,
+        n: usize,
+        identity: &IdentitySummary,
+        purpose: Purpose,
+    ) -> Result<(), Shown> {
+        let shown = identity.recovery == Recovery::Waiting;
+        loop {
+            console.say(words::SHEET_CHECK);
+            let code = secret(console, "Recovery code: ")?;
+            if code.trim().is_empty() {
+                // Left for later, as the user chose.
+                return Ok(self.later(console, n)?);
+            }
+            match self.messenger.confirm_kit(&identity.identity, &code).await {
+                Ok(()) => {
+                    console.say(words::SHEET_CHECKED);
+                    if matches!(purpose, Purpose::Moved | Purpose::Recovered) {
+                        console.say(words::SHEET_DESTROY_OLD);
+                    }
+                    console.say(words::SHEET_KEEP);
+                    self.next(console, "To make a backup:", "profile backup <new file>");
+                    return Ok(());
+                }
+                Err(SheetError::Mistyped) => {
+                    console.say(Failure::SheetMistyped.message());
+                    let prompt = if shown {
+                        "Type again to type it again, show to see the sheet again, or later: "
+                    } else {
+                        "Type again to type it again, or later: "
+                    };
+                    match console.ask(prompt).as_deref() {
+                        Some("again") => {}
+                        Some("show") if shown => return Err(Shown::Again),
+                        _ => return Ok(self.later(console, n)?),
+                    }
+                }
+                Err(error) => return Err(fail(console, sheet_error(error)).into()),
+            }
+        }
+    }
+
+    async fn decline(
+        &self,
+        console: &mut dyn Console,
+        n: usize,
+        identity: &IdentitySummary,
+    ) -> Done {
+        console.say(words::SHEET_DECLINE);
+        let answer =
+            console.ask("Type decline to decline the sheet, or anything else to keep it: ");
+        if answer.as_deref() != Some("decline") {
+            return self.later(console, n);
+        }
+        self.messenger
+            .decline_kit(&identity.identity)
+            .await
+            .map_err(|error| fail(console, sheet_error(error)))?;
+        console.say("Declined. Monolith erased the sheet from this device.");
+        Ok(())
+    }
+
+    /// Moves identity `n` to new keys (`docs/IDENTITY_LIFECYCLE.md`
+    /// section 6.1), then shows its new sheet.
+    async fn move_keys(&self, console: &mut dyn Console, n: usize) -> Done {
+        let identity = self.identity(console, n)?;
+        console.say(words::MOVE);
+        for line in [words::MOVE_CONTACTS, words::MOVE_NEEDS] {
+            console.say(&format!("- {line}"));
+        }
+        if console
+            .ask("Type move to go on, or anything else to stop: ")
+            .as_deref()
+            != Some("move")
+        {
+            return Ok(());
+        }
+        console.say(words::MOVE_ENTER);
+        let code = secret(console, "Recovery code: ")?;
+        self.messenger
+            .rotate(&identity.identity, &code)
+            .await
+            .map_err(|error| fail(console, sheet_error(error)))?;
+        drop(code);
+        console.say("Moved to new keys.");
+        let identity = self.again(console, &identity)?;
+        self.sheet(console, n, &identity, Purpose::Moved).await
+    }
+
+    /// Ends identity `n` for good (`docs/IDENTITY_LIFECYCLE.md` section 8).
+    async fn end(&self, console: &mut dyn Console, n: usize) -> Done {
+        let identity = self.identity(console, n)?;
+        console.say(words::END);
+        for line in [words::END_COPIES, words::END_DELETE, words::END_REMOVE] {
+            console.say(&format!("- {line}"));
+        }
+        if console
+            .ask("Type end to end this identity for good, or anything else to stop: ")
+            .as_deref()
+            != Some("end")
+        {
+            return Ok(());
+        }
+        console.say(words::END_ENTER);
+        let code = secret(console, "Recovery code: ")?;
+        self.messenger
+            .abandon(&identity.identity, &code)
+            .await
+            .map_err(|error| fail(console, sheet_error(error)))?;
+        console.say("This identity is ended. Its contacts are told the next time they connect.");
+        Ok(())
+    }
+
+    /// Finishes the recovery of restored identity `n`
+    /// (`docs/IDENTITY_LIFECYCLE.md` sections 6.2 and 6.3): asks the
+    /// contacts, waits `wait` seconds for them, says what they showed, and
+    /// takes the newest sheet.
+    async fn recover(&self, console: &mut dyn Console, n: usize, wait: u64) -> Done {
+        let identity = self.identity(console, n)?;
+        if identity.standing != IdentityStanding::Restoring {
+            console.say(
+                "This identity was not restored from a backup: there is no recovery to finish.",
+            );
+            return Err(Said);
+        }
+        console.say(words::FINISH);
+        let asked = self
+            .messenger
+            .ask_contacts(&identity.identity)
+            .map_err(|error| fail(console, command_error(error)))?;
+        console.say(&match asked {
+            0 => "No contact could be asked.".to_owned(),
+            1 => "1 contact was asked.".to_owned(),
+            n => format!("{n} contacts were asked."),
+        });
+        if wait > 0 {
+            console.say(&format!("Waiting {wait} seconds for them to answer..."));
+        }
+        let mut said = Vec::new();
+        for second in 0..=wait {
+            if second > 0 {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            let progress = self
+                .messenger
+                .restore_progress(&identity.identity)
+                .map_err(|error| fail(console, command_error(error)))?;
+            for reached in &progress.reached {
+                let line = words::reached(
+                    &self.reached_name(&identity, reached),
+                    reached.count.saturating_sub(1),
+                );
+                if !said.contains(&line) {
+                    console.say(&format!("- {line}"));
+                    said.push(line);
+                }
+            }
+        }
+        if let Some(evidence) = self
+            .messenger
+            .own_conflict(&identity.identity)
+            .ok()
+            .flatten()
+        {
+            console.say(words::FINISH_OWN_CONFLICT);
+            evidence_lines(
+                console,
+                evidence.sequence,
+                evidence.held.as_deref(),
+                &evidence.other,
+            );
+            return Err(Said);
+        }
+        let progress = self
+            .messenger
+            .restore_progress(&identity.identity)
+            .map_err(|error| fail(console, command_error(error)))?;
+        if progress.reached.is_empty() {
+            console.say(words::FINISH_NONE);
+            self.next(
+                console,
+                "Try again while your contacts are online:",
+                &format!("identity recover {n}"),
+            );
+            return Err(Said);
+        }
+        console.say(&words::sheet_to_use(words::lowest_sheet(
+            progress.held.saturating_sub(1),
+            progress
+                .reached
+                .iter()
+                .map(|reached| reached.count.saturating_sub(1)),
+        )));
+        console.say(words::FINISH_NEWEST);
+        if console
+            .ask("Type newest if it is the newest recovery sheet you have: ")
+            .as_deref()
+            != Some("newest")
+        {
+            return Err(Said);
+        }
+        let code = secret(console, "Recovery code: ")?;
+        if let Err(error) = self
+            .messenger
+            .finish_restoring(&identity.identity, &code)
+            .await
+        {
+            return Err(fail(
+                console,
+                finish_failure(self.messenger, &identity, error),
+            ));
+        }
+        drop(code);
+        console.say("Recovered.");
+        let identity = self.again(console, &identity)?;
+        self.sheet(console, n, &identity, Purpose::Recovered).await
+    }
+
+    /// The name of a contact that showed a restoring identity its log.
+    fn reached_name(
+        &self,
+        identity: &IdentitySummary,
+        reached: &monolith_runtime::api::Reached,
+    ) -> String {
+        reached
+            .contact
+            .and_then(|contact| {
+                self.messenger
+                    .contacts(&identity.identity)
+                    .ok()?
+                    .into_iter()
+                    .find(|summary| summary.contact == contact)
+            })
+            .map_or_else(
+                || reached.fingerprint.clone(),
+                |contact| contact_name(&contact),
+            )
+    }
+
+    fn contacts(&self, console: &mut dyn Console, n: usize) -> Done {
+        let identity = self.identity(console, n)?;
+        let contacts = self
+            .messenger
+            .contacts(&identity.identity)
+            .map_err(|error| fail(console, command_error(error)))?;
+        if contacts.is_empty() {
+            self.next(
+                console,
+                "No contact yet. Add one from their card with:",
+                &format!("contact add {n} <card>"),
+            );
+        }
+        for (contact, c) in contacts.iter().zip(1_usize..) {
+            console.say(&format!("{c}  {}", contact_name(contact)));
+            console.say(&format!("   Fingerprint: {}", contact.fingerprint));
+            console.say(&format!("   {}", contact_state(contact)));
+        }
+        Ok(())
+    }
+
+    async fn add_contact(&self, console: &mut dyn Console, n: usize, card: &str) -> Done {
+        let identity = self.identity(console, n)?;
+        let added = self
+            .messenger
+            .add_contact(&identity.identity, card)
+            .await
+            .map_err(|error| fail(console, command_error(error)))?;
+        let contacts = self
+            .messenger
+            .contacts(&identity.identity)
+            .map_err(|error| fail(console, command_error(error)))?;
+        let Some((contact, c)) = contacts
+            .iter()
+            .zip(1_usize..)
+            .find(|(contact, _)| contact.contact == added.contact)
+        else {
+            return Err(fail(console, Failure::NoSuchContact));
+        };
+        console.say(&format!("Added contact {c}, {}.", contact_name(contact)));
+        console.say(
+            "A card does not prove who gave it. Compare this fingerprint with the one they read \
+             to you, in person or by phone:",
+        );
+        for line in groups(&contact.full_fingerprint) {
+            console.say(&format!("    {line}"));
+        }
+        self.next(
+            console,
+            "If every group is the same, mark them verified:",
+            &format!("contact verify {n} {c}"),
+        );
+        Ok(())
+    }
+
+    fn show_contact(&self, console: &mut dyn Console, n: usize, c: usize) -> Done {
+        let (identity, contact) = self.contact(console, n, c)?;
+        console.say(&contact_name(&contact));
+        console.say("Fingerprint, to compare in person or by phone:");
+        for line in groups(&contact.full_fingerprint) {
+            console.say(&format!("    {line}"));
+        }
+        console.say(&format!("Short form: {}", contact.fingerprint));
+        console.say(&contact_state(&contact));
+        match contact.standing {
+            Standing::Conflict => {
+                console.say(&format!("- {}", words::CONFLICT_BLOCKED));
+                console.say(&format!("- {}", words::CONFLICT_TALK));
+                match self
+                    .messenger
+                    .conflict(&identity.identity, &contact.contact)
+                {
+                    Ok(Some(evidence)) => evidence_lines(
+                        console,
+                        evidence.sequence,
+                        evidence.held.as_deref(),
+                        &evidence.other,
+                    ),
+                    Ok(None) => {}
+                    Err(error) => return Err(fail(console, command_error(error))),
+                }
+            }
+            Standing::NotKept(Room::Contact) => console.say(words::NOT_KEPT_CONTACT),
+            Standing::NotKept(Room::Profile) => console.say(words::NOT_KEPT_PROFILE),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    async fn verify(&self, console: &mut dyn Console, n: usize, c: usize, verified: bool) -> Done {
+        let (identity, contact) = self.contact(console, n, c)?;
+        if verified {
+            console.say(
+                "Compare this fingerprint with the one they read to you, in person or by phone:",
+            );
+            for line in groups(&contact.full_fingerprint) {
+                console.say(&format!("    {line}"));
+            }
+            if console
+                .ask("Type same if every group is the same: ")
+                .as_deref()
+                != Some("same")
+            {
+                console.say("Not marked as verified.");
+                return Ok(());
+            }
+        }
+        self.messenger
+            .set_contact_verified(&identity.identity, &contact.contact, verified)
+            .await
+            .map_err(|error| fail(console, command_error(error)))?;
+        console.say(if verified {
+            "Marked as verified."
+        } else {
+            "Marked as not verified."
+        });
+        Ok(())
+    }
+
+    async fn remove(&self, console: &mut dyn Console, n: usize, c: usize, block: bool) -> Done {
+        let (identity, contact) = self.contact(console, n, c)?;
+        let name = contact_name(&contact);
+        let (said, word) = if block {
+            (
+                format!(
+                    "{name} will not be able to reach you. Messages not yet delivered to them will \
+                     not be sent. {STAYS}"
+                ),
+                "block",
+            )
+        } else {
+            (
+                format!(
+                    "{name} is removed from your contacts. Messages not yet delivered to them will \
+                     not be sent. {STAYS} To talk again, add their card again; ask them for it if \
+                     you no longer have it."
+                ),
+                "remove",
+            )
+        };
+        console.say(&said);
+        if console
+            .ask(&format!("Type {word} to go on, or anything else to stop: "))
+            .as_deref()
+            != Some(word)
+        {
+            return Ok(());
+        }
+        let result = if block {
+            self.messenger
+                .block_contact(&identity.identity, &contact.contact)
+                .await
+        } else {
+            self.messenger
+                .delete_contact(&identity.identity, &contact.contact)
+                .await
+        };
+        result.map_err(|error| fail(console, command_error(error)))?;
+        console.say(if block { "Blocked." } else { "Removed." });
+        Ok(())
+    }
+}
+
+/// What the desktop says of the conversation of a contact once removed.
+const STAYS: &str = "Your conversation stays on this device as \"Former contact\" and the start \
+                     of their fingerprint, until you delete it.";
+
+/// How a sheet flow ended.
+enum Shown {
+    /// The user asked to see the sheet again.
+    Again,
+    /// A failure was said.
+    Said,
+}
+
+impl From<Said> for Shown {
+    fn from(_: Said) -> Self {
+        Self::Said
+    }
+}
+
+/// The two events behind a conflict.
+fn evidence_lines(console: &mut dyn Console, sequence: u64, held: Option<&str>, other: &str) {
+    console.say(&format!("At move to new keys number {sequence}"));
+    if let Some(held) = held {
+        console.say("The version Monolith had:");
+        console.say(&format!("    {held}"));
+    }
+    console.say("The other version:");
+    console.say(&format!("    {other}"));
+}
+
+/// What needs the user about `identity`, if anything.
+fn attention(identity: &IdentitySummary) -> Option<&'static str> {
+    if identity.conflict {
+        return Some(words::FINISH_OWN_CONFLICT);
+    }
+    match (identity.standing, identity.recovery) {
+        (IdentityStanding::Ended, _) => Some("You ended this identity."),
+        (IdentityStanding::Restoring, _) => Some(words::recovery(
+            monolith_ui_model::IdentityStanding::Restoring,
+            monolith_ui_model::Recovery::WaitingElsewhere,
+        )),
+        (_, Recovery::Waiting) => Some(words::SHEET_WAITING),
+        (_, Recovery::WaitingElsewhere) => Some(words::recovery(
+            monolith_ui_model::IdentityStanding::Active,
+            monolith_ui_model::Recovery::WaitingElsewhere,
+        )),
+        _ => None,
+    }
+}
+
+/// The name of an identity: its label, or the start of its fingerprint,
+/// as the desktop names it.
+fn identity_name(identity: &IdentitySummary) -> String {
+    match identity.label.as_deref().filter(|label| !label.is_empty()) {
+        Some(label) => shown(label),
+        None => format!("Identity {}", present::first_group(&identity.fingerprint)),
+    }
+}
+
+/// The name of a contact: its alias, or the start of its fingerprint.
+fn contact_name(contact: &ContactSummary) -> String {
+    match contact.alias.as_deref().filter(|alias| !alias.is_empty()) {
+        Some(alias) => shown(alias),
+        None => present::fallback_contact_name(&contact.fingerprint),
+    }
+}
+
+/// A contact's state in a line: never a colour, always words.
+fn contact_state(contact: &ContactSummary) -> String {
+    let verified = if !contact.accepted {
+        "Waiting for them to accept."
+    } else if contact.verified {
+        "Verified."
+    } else {
+        "Not verified."
+    };
+    match words::contact_standing(contact_standing(contact.standing), contact.key_changes) {
+        Some(more) => format!("{verified} {more}"),
+        None => verified.to_owned(),
+    }
+}
+
+/// A fingerprint in its full form, five groups a line.
+fn groups(fingerprint: &str) -> Vec<String> {
+    fingerprint
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .chunks(5)
+        .map(|line| line.join(" "))
+        .collect()
+}
+
+/// Text the user or a peer chose, made safe to write to a terminal: a
+/// control character or a mark that reorders text is written escaped.
+fn shown(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_control()
+                || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            {
+                c.escape_unicode().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
+}
+
+const fn identity_standing(standing: IdentityStanding) -> monolith_ui_model::IdentityStanding {
+    match standing {
+        IdentityStanding::Active => monolith_ui_model::IdentityStanding::Active,
+        IdentityStanding::Restoring => monolith_ui_model::IdentityStanding::Restoring,
+        IdentityStanding::Ended => monolith_ui_model::IdentityStanding::Ended,
+    }
+}
+
+const fn recovery(recovery: Recovery) -> monolith_ui_model::Recovery {
+    match recovery {
+        Recovery::Waiting => monolith_ui_model::Recovery::Waiting,
+        Recovery::WaitingElsewhere => monolith_ui_model::Recovery::WaitingElsewhere,
+        Recovery::Confirmed => monolith_ui_model::Recovery::Confirmed,
+        Recovery::Declined => monolith_ui_model::Recovery::Declined,
+    }
+}
+
+const fn contact_standing(standing: Standing) -> monolith_ui_model::ContactStanding {
+    match standing {
+        Standing::Active => monolith_ui_model::ContactStanding::Active,
+        Standing::Conflict => monolith_ui_model::ContactStanding::Conflict,
+        Standing::Ended => monolith_ui_model::ContactStanding::Ended,
+        Standing::NotKept(Room::Contact) => {
+            monolith_ui_model::ContactStanding::NotKept(monolith_ui_model::Room::Contact)
+        }
+        Standing::NotKept(Room::Profile) => {
+            monolith_ui_model::ContactStanding::NotKept(monolith_ui_model::Room::Profile)
+        }
+    }
+}
+
+/// As the desktop says a profile that did not open
+/// (`monolith-desktop/src/convert.rs`).
+const fn open_error(error: OpenError) -> Failure {
+    match error {
+        OpenError::AuthenticationFailed => Failure::WrongPassphrase,
+        OpenError::BadPassphrase => Failure::UnusablePassphrase,
+        OpenError::Locked => Failure::InUse,
+        OpenError::Permissions => Failure::UnsafePermissions,
+        OpenError::RecoveryNeeded => Failure::RecoveryNeeded,
+        OpenError::Invalid => Failure::Damaged,
+        OpenError::Newer => Failure::NewerProfile,
+        OpenError::ClassicalProfile => Failure::EarlierProfile,
+        OpenError::Io => Failure::Disk,
+        _ => Failure::Unexpected,
+    }
+}
+
+const fn restore_error(error: OpenError) -> Failure {
+    match error {
+        OpenError::AuthenticationFailed | OpenError::Invalid => Failure::BackupDoesNotOpen,
+        OpenError::ClassicalProfile => Failure::EarlierBackup,
+        OpenError::Exists => Failure::ProfileExists,
+        other => open_error(other),
+    }
+}
+
+const fn backup_error(error: BackupError) -> Failure {
+    match error {
+        BackupError::NoProfile => Failure::NoProfileToBackUp,
+        BackupError::Exists => Failure::FileExists,
+        BackupError::Refused => Failure::SavePlaceRefused,
+        BackupError::Full | BackupError::Io => Failure::Disk,
+        BackupError::ShuttingDown => Failure::ShuttingDown,
+        _ => Failure::Unexpected,
+    }
+}
+
+const fn sheet_error(error: SheetError) -> Failure {
+    match error {
+        SheetError::UnknownIdentity => Failure::NoSuchIdentity,
+        SheetError::Mistyped => Failure::SheetMistyped,
+        SheetError::NotCurrent => Failure::SheetNotCurrent,
+        SheetError::Used => Failure::SheetUsed,
+        SheetError::NotNow => Failure::NotNow,
+        SheetError::Full => Failure::ProfileFull,
+        SheetError::Storage => Failure::Storage,
+        SheetError::ShuttingDown => Failure::ShuttingDown,
+        _ => Failure::Unexpected,
+    }
+}
+
+/// Why the end of a restore was refused, as the desktop says it.
+fn finish_failure<B: TorBackend + 'static>(
+    messenger: &Messenger<B>,
+    identity: &IdentitySummary,
+    error: SheetError,
+) -> Failure {
+    match error {
+        SheetError::NotCurrent => Failure::SheetAhead,
+        SheetError::NotNow => {
+            if messenger
+                .own_conflict(&identity.identity)
+                .ok()
+                .flatten()
+                .is_some()
+            {
+                Failure::OwnConflict
+            } else if messenger
+                .restore_progress(&identity.identity)
+                .is_ok_and(|progress| progress.reached.is_empty())
+            {
+                Failure::NoContactYet
+            } else {
+                Failure::NotNow
+            }
+        }
+        other => sheet_error(other),
+    }
+}
+
+const fn command_error(error: CommandError) -> Failure {
+    match error {
+        CommandError::UnknownIdentity => Failure::NoSuchIdentity,
+        CommandError::UnknownContact => Failure::NoSuchContact,
+        CommandError::InvalidCard => Failure::InvalidCard,
+        CommandError::InvalidText => Failure::InvalidText,
+        CommandError::Full => Failure::Full,
+        CommandError::Blocked => Failure::Blocked,
+        CommandError::OwnIdentity => Failure::OwnCard,
+        CommandError::Tor => Failure::Tor,
+        CommandError::Storage => Failure::Storage,
+        CommandError::ShuttingDown => Failure::ShuttingDown,
+        CommandError::ContactEnded => Failure::ContactEndedCard,
+        CommandError::NotNow => Failure::NotNow,
+        _ => Failure::Unexpected,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use std::collections::VecDeque;
+
+    use monolith_tor::{MockNetwork, MockTorBackend};
+
+    use super::*;
+
+    const PASSPHRASE: &str = "correct horse battery";
+
+    /// Typed instead of a secret: the code of the sheet shown last, in
+    /// small letters and with dashes, which do not matter.
+    const SHOWN_CODE: &str = "<the code shown>";
+
+    /// A user who types what the test says, and what was said to them.
+    #[derive(Default)]
+    struct Script {
+        answers: VecDeque<&'static str>,
+        secrets: VecDeque<String>,
+        said: Vec<String>,
+        cleared: usize,
+    }
+
+    impl Script {
+        fn new(answers: &[&'static str], secrets: &[&str]) -> Self {
+            Self {
+                answers: answers.iter().copied().collect(),
+                secrets: secrets.iter().map(|secret| (*secret).to_owned()).collect(),
+                ..Self::default()
+            }
+        }
+
+        /// The code of the sheet shown last, as it was shown.
+        fn shown_code(&self) -> Option<String> {
+            let at = self
+                .said
+                .iter()
+                .rposition(|line| line == "Recovery code:")?;
+            Some(
+                self.said[at.saturating_add(1)..]
+                    .iter()
+                    .take_while(|line| line.starts_with("    "))
+                    .map(|line| line.trim())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )
+        }
+
+        fn all(&self) -> String {
+            self.said.join("\n")
+        }
+
+        fn says(&self, part: &str) -> bool {
+            self.said.iter().any(|line| line.contains(part))
+        }
+    }
+
+    impl Console for Script {
+        fn say(&mut self, line: &str) {
+            self.said.push(line.to_owned());
+        }
+
+        fn ask(&mut self, prompt: &str) -> Option<String> {
+            self.said.push(prompt.to_owned());
+            self.answers.pop_front().map(str::to_owned)
+        }
+
+        fn secret(&mut self, prompt: &str) -> Result<Zeroizing<String>, SecretError> {
+            self.said.push(prompt.to_owned());
+            let secret = self.secrets.pop_front().ok_or(SecretError::Ended)?;
+            if secret == SHOWN_CODE {
+                let code = self.shown_code().expect("no sheet was shown");
+                return Ok(Zeroizing::new(code.to_lowercase().replace(' ', "-")));
+            }
+            Ok(Zeroizing::new(secret))
+        }
+
+        fn clear(&mut self) {
+            self.cleared = self.cleared.saturating_add(1);
+        }
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("monolith-cli-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    /// Runs `words` as the user command they name, on the profile in
+    /// `dir`, on `network`.
+    fn run_on(network: &MockNetwork, dir: &Path, words: &[&str], script: &mut Script) -> Done {
+        let order = parse(words).expect("not a user command");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let network = network.clone();
+        runtime.block_on(run(script, dir, order, move || -> MockTorBackend {
+            network.backend()
+        }))
+    }
+
+    /// A profile in `dir` with one identity, "Personal", whose sheet was
+    /// shown and checked. Returns the code of that sheet.
+    fn profile_with_checked_sheet(network: &MockNetwork, dir: &Path) -> String {
+        let mut script = Script::new(&[], &[PASSPHRASE, PASSPHRASE]);
+        run_on(network, dir, &["profile", "create"], &mut script).unwrap();
+        let mut script = Script::new(&["show", ""], &[PASSPHRASE, SHOWN_CODE]);
+        run_on(network, dir, &["identity", "new", "Personal"], &mut script).unwrap();
+        assert!(script.says(words::SHEET_CHECKED), "{}", script.all());
+        script.shown_code().unwrap()
+    }
+
+    #[test]
+    fn a_new_identity_shows_its_sheet_and_checks_the_code_typed_back() {
+        let network = MockNetwork::new();
+        let dir = scratch("new");
+        let mut script = Script::new(&[], &[PASSPHRASE, PASSPHRASE]);
+        run_on(&network, &dir, &["profile", "create"], &mut script).unwrap();
+        assert!(script.says("Without it nothing can be recovered"));
+
+        let mut script = Script::new(&["show", ""], &[PASSPHRASE, SHOWN_CODE]);
+        run_on(
+            &network,
+            &dir,
+            &["identity", "new", "Personal"],
+            &mut script,
+        )
+        .unwrap();
+        // The steps of the desktop, in its words: what the sheet is before
+        // it is shown, the sheet, the check, then the backup.
+        let all = script.all();
+        let order = [
+            words::SHEET_CREATED,
+            "YOUR RECOVERY SHEET",
+            words::SHEET_NOT_A_CARD,
+            "Sheet: number 1",
+            words::SHEET_WRITE,
+            words::SHEET_CHECK,
+            words::SHEET_CHECKED,
+            words::SHEET_KEEP,
+            "profile backup <new file>",
+            "identity card 1",
+        ];
+        let mut from = 0;
+        for part in order {
+            let at = all[from..]
+                .find(part)
+                .unwrap_or_else(|| panic!("{part:?} in {all}"));
+            from += at + part.len();
+        }
+        // Shown once, then the screen was cleared.
+        let code = script.shown_code().unwrap();
+        assert_eq!(code.replace(' ', "").len(), 58, "{code}");
+        let first_line = code.split(' ').take(5).collect::<Vec<_>>().join(" ");
+        assert_eq!(all.matches(&first_line).count(), 1, "{all}");
+        assert_eq!(script.cleared, 1);
+        assert!(!script.says(words::SHEET_DESTROY_OLD));
+
+        let mut script = Script::new(&[], &[PASSPHRASE]);
+        run_on(&network, &dir, &["identity", "list"], &mut script).unwrap();
+        assert!(script.says("1  Personal"));
+        assert!(script.says("Recovery sheet: Checked."), "{}", script.all());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_mistyped_code_is_said_and_leaves_the_sheet_waiting() {
+        let network = MockNetwork::new();
+        let dir = scratch("mistyped");
+        let mut script = Script::new(&[], &[PASSPHRASE, PASSPHRASE]);
+        run_on(&network, &dir, &["profile", "create"], &mut script).unwrap();
+        let wrong = "A".repeat(58);
+        let mut script = Script::new(&["show", "", "later"], &[PASSPHRASE, &wrong]);
+        run_on(&network, &dir, &["identity", "new"], &mut script).unwrap();
+        assert!(
+            script.says(Failure::SheetMistyped.message()),
+            "{}",
+            script.all()
+        );
+        assert!(!script.says(words::SHEET_CHECKED));
+        // The code typed is never said back.
+        assert!(script.said.iter().all(|line| !line.contains(&wrong)));
+        assert!(script.says("identity sheet 1"));
+
+        // Typed again later, from the sheet shown again.
+        let mut script = Script::new(&["show", ""], &[PASSPHRASE, SHOWN_CODE]);
+        run_on(&network, &dir, &["identity", "sheet", "1"], &mut script).unwrap();
+        assert!(script.says(words::SHEET_WAITING));
+        assert!(script.says(words::SHEET_CHECKED), "{}", script.all());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn declining_is_typed_in_full_and_never_taken_for_another_answer() {
+        let network = MockNetwork::new();
+        let dir = scratch("decline");
+        let mut script = Script::new(&[], &[PASSPHRASE, PASSPHRASE]);
+        run_on(&network, &dir, &["profile", "create"], &mut script).unwrap();
+        // An empty answer, a yes and a decline taken back decline nothing.
+        let mut script = Script::new(&["", "yes", "decline", "no"], &[PASSPHRASE]);
+        run_on(&network, &dir, &["identity", "new"], &mut script).unwrap();
+        assert!(script.says("Type show, later or decline."));
+        assert!(script.says(words::SHEET_DECLINE));
+        assert!(!script.says("Declined."));
+        let mut script = Script::new(&[], &[PASSPHRASE]);
+        run_on(&network, &dir, &["identity", "list"], &mut script).unwrap();
+        assert!(
+            script.says("Recovery sheet: Not checked yet."),
+            "{}",
+            script.all()
+        );
+
+        let mut script = Script::new(&["decline", "decline"], &[PASSPHRASE]);
+        run_on(&network, &dir, &["identity", "sheet", "1"], &mut script).unwrap();
+        assert!(script.says("Declined. Monolith erased the sheet from this device."));
+        let mut script = Script::new(&[], &[PASSPHRASE]);
+        run_on(&network, &dir, &["identity", "list"], &mut script).unwrap();
+        assert!(script.says("Recovery sheet: Declined."), "{}", script.all());
+        // Nothing to move or end with any more.
+        let mut script = Script::new(&["move"], &[PASSPHRASE, &"A".repeat(58)]);
+        assert!(run_on(&network, &dir, &["identity", "move", "1"], &mut script).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_move_to_new_keys_takes_the_newest_sheet_and_shows_the_next() {
+        let network = MockNetwork::new();
+        let dir = scratch("move");
+        let first = profile_with_checked_sheet(&network, &dir);
+
+        // Stopped before the code is asked: nothing moves.
+        let mut script = Script::new(&["no"], &[PASSPHRASE]);
+        run_on(&network, &dir, &["identity", "move", "1"], &mut script).unwrap();
+        assert!(script.says(words::MOVE));
+        assert!(!script.says("Recovery code: "));
+
+        let mut script = Script::new(&["move", "show", ""], &[PASSPHRASE, &first, SHOWN_CODE]);
+        run_on(&network, &dir, &["identity", "move", "1"], &mut script).unwrap();
+        let all = script.all();
+        assert!(all.contains("Moved to new keys."), "{all}");
+        assert!(all.contains(words::SHEET_MOVED));
+        assert!(all.contains("Sheet: number 2"));
+        assert!(all.contains(words::SHEET_DESTROY_OLD));
+
+        // The first sheet signed its move: it signs nothing more.
+        let mut script = Script::new(&["move"], &[PASSPHRASE, &first]);
+        assert!(run_on(&network, &dir, &["identity", "move", "1"], &mut script).is_err());
+        assert!(
+            script.says(Failure::SheetUsed.message()),
+            "{}",
+            script.all()
+        );
+        let mut script = Script::new(&[], &[PASSPHRASE]);
+        run_on(&network, &dir, &["identity", "show", "1"], &mut script).unwrap();
+        assert!(
+            script.says("It moved to new keys once."),
+            "{}",
+            script.all()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ending_an_identity_is_typed_twice_and_said_apart_from_deleting_it() {
+        let network = MockNetwork::new();
+        let dir = scratch("end");
+        let code = profile_with_checked_sheet(&network, &dir);
+        let mut script = Script::new(&["end"], &[PASSPHRASE, &code]);
+        run_on(&network, &dir, &["identity", "end", "1"], &mut script).unwrap();
+        for part in [
+            words::END,
+            words::END_COPIES,
+            words::END_DELETE,
+            words::END_REMOVE,
+        ] {
+            assert!(script.says(part), "{part}");
+        }
+        assert!(script.says("This identity is ended."), "{}", script.all());
+        let mut script = Script::new(&[], &[PASSPHRASE]);
+        run_on(&network, &dir, &["status"], &mut script).unwrap();
+        assert!(script.says("You ended this identity."), "{}", script.all());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_backup_restores_a_profile_whose_identities_wait_for_their_recovery() {
+        let network = MockNetwork::new();
+        let dir = scratch("backup");
+        let _ = profile_with_checked_sheet(&network, &dir);
+        let place = scratch("backup-file");
+        std::fs::create_dir_all(&place).unwrap();
+        let file = place.join("monolith-profile.backup");
+        let file_arg = file.to_str().unwrap();
+        let mut script = Script::new(&[], &[PASSPHRASE]);
+        run_on(
+            &network,
+            &dir,
+            &["profile", "backup", file_arg],
+            &mut script,
+        )
+        .unwrap();
+        assert!(script.says(words::BACKUP));
+        assert!(script.says("Backup saved."), "{}", script.all());
+        // Never over a file.
+        let mut script = Script::new(&[], &[PASSPHRASE]);
+        assert!(
+            run_on(
+                &network,
+                &dir,
+                &["profile", "backup", file_arg],
+                &mut script
+            )
+            .is_err()
+        );
+        assert!(script.says(Failure::FileExists.message()));
+
+        let restored = scratch("restored");
+        let mut script = Script::new(&[], &["not the passphrase"]);
+        assert!(
+            run_on(
+                &network,
+                &restored,
+                &["profile", "restore", file_arg],
+                &mut script
+            )
+            .is_err()
+        );
+        assert!(
+            script.says(Failure::BackupDoesNotOpen.message()),
+            "{}",
+            script.all()
+        );
+        let mut script = Script::new(&[], &[PASSPHRASE]);
+        run_on(
+            &network,
+            &restored,
+            &["profile", "restore", file_arg],
+            &mut script,
+        )
+        .unwrap();
+        assert!(script.says(words::RESTORE));
+        assert!(
+            script
+                .says("Personal still uses the keys of the backup until you finish its recovery:"),
+            "{}",
+            script.all()
+        );
+
+        // No contact to show the identity its history: nothing to finish
+        // yet, and no code is asked.
+        let mut script = Script::new(&[], &[PASSPHRASE]);
+        let words = ["identity", "recover", "1", "--wait", "0"];
+        assert!(run_on(&network, &restored, &words, &mut script).is_err());
+        assert!(script.says(words::FINISH));
+        assert!(script.says("No contact could be asked."));
+        assert!(script.says(words::FINISH_NONE), "{}", script.all());
+        assert!(!script.says("Recovery code: "));
+        for dir in [dir, place, restored] {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn a_card_added_is_not_verified_until_the_fingerprints_are_compared() {
+        let network = MockNetwork::new();
+        let (ours, theirs) = (scratch("ours"), scratch("theirs"));
+        let _ = profile_with_checked_sheet(&network, &ours);
+        let _ = profile_with_checked_sheet(&network, &theirs);
+        let mut script = Script::new(&[], &[PASSPHRASE]);
+        run_on(&network, &theirs, &["identity", "card", "1"], &mut script).unwrap();
+        let card = script.said[script
+            .said
+            .iter()
+            .position(|line| line.starts_with("MONOLITH1:"))
+            .unwrap()]
+        .clone();
+        assert_eq!(card.len(), 242, "{card}");
+
+        let mut script = Script::new(&[], &[PASSPHRASE]);
+        run_on(
+            &network,
+            &ours,
+            &["contact", "add", "1", &card],
+            &mut script,
+        )
+        .unwrap();
+        assert!(script.says("Added contact 1, Contact "), "{}", script.all());
+        assert!(script.says("A card does not prove who gave it."));
+        let mut script = Script::new(&[], &[PASSPHRASE]);
+        run_on(&network, &ours, &["contact", "list", "1"], &mut script).unwrap();
+        assert!(
+            script.says("Waiting for them to accept."),
+            "{}",
+            script.all()
+        );
+
+        // Anything but "same" marks nothing.
+        let mut script = Script::new(&["yes"], &[PASSPHRASE]);
+        run_on(
+            &network,
+            &ours,
+            &["contact", "verify", "1", "1"],
+            &mut script,
+        )
+        .unwrap();
+        assert!(script.says("Not marked as verified."));
+        let mut script = Script::new(&["same"], &[PASSPHRASE]);
+        run_on(
+            &network,
+            &ours,
+            &["contact", "verify", "1", "1"],
+            &mut script,
+        )
+        .unwrap();
+        assert!(script.says("Marked as verified."));
+
+        let mut script = Script::new(&["remove"], &[PASSPHRASE]);
+        run_on(
+            &network,
+            &ours,
+            &["contact", "remove", "1", "1"],
+            &mut script,
+        )
+        .unwrap();
+        assert!(script.says("Removed."), "{}", script.all());
+        let mut script = Script::new(&[], &[PASSPHRASE]);
+        assert!(run_on(&network, &ours, &["contact", "show", "1", "1"], &mut script).is_err());
+        for dir in [ours, theirs] {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn a_folder_without_a_profile_is_said_before_any_passphrase_is_asked() {
+        let network = MockNetwork::new();
+        let dir = scratch("none");
+        let mut script = Script::new(&[], &[]);
+        assert!(run_on(&network, &dir, &["identity", "list"], &mut script).is_err());
+        assert!(script.says("There is no profile in"), "{}", script.all());
+        assert!(!script.says("Passphrase: "));
+    }
+
+    #[test]
+    fn a_wrong_passphrase_is_said_as_the_desktop_says_it() {
+        let network = MockNetwork::new();
+        let dir = scratch("wrong");
+        let mut script = Script::new(&[], &[PASSPHRASE, PASSPHRASE]);
+        run_on(&network, &dir, &["profile", "create"], &mut script).unwrap();
+        let mut script = Script::new(&[], &["wrong"]);
+        assert!(run_on(&network, &dir, &["status"], &mut script).is_err());
+        assert!(script.says(Failure::WrongPassphrase.message()));
+        // Two different passphrases make no profile.
+        let other = scratch("differ");
+        let mut script = Script::new(&[], &[PASSPHRASE, "another"]);
+        assert!(run_on(&network, &other, &["profile", "create"], &mut script).is_err());
+        assert!(script.says("The two passphrases differ."));
+        assert!(!monolith_runtime::profile_exists(&other));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_secret_is_never_an_argument() {
+        assert_eq!(parse(&["profile", "create"]), Some(Order::CreateProfile));
+        for words in [
+            &["profile", "create", PASSPHRASE][..],
+            &["identity", "move", "1", "KQ7MZ4RT2WPLXNEB"],
+            &["identity", "end", "1", "KQ7MZ4RT2WPLXNEB"],
+            &["identity", "sheet", "1", "KQ7MZ4RT2WPLXNEB"],
+            &["identity", "recover", "1", "KQ7MZ4RT2WPLXNEB"],
+            &["profile", "restore", "backup", PASSPHRASE],
+            &["identity", "recover", "1", "--wait", "601"],
+            &["identity", "show", "0"],
+        ] {
+            assert_eq!(parse(words), None, "{words:?}");
+        }
+        assert_eq!(
+            parse(&["identity", "new", "Work", "and", "travel"]),
+            Some(Order::NewIdentity(Some("Work and travel".to_owned())))
+        );
+    }
+
+    #[test]
+    fn names_are_written_safely_to_a_terminal() {
+        let name = shown("Bob\u{1b}[31m red\u{202e}gnp.exe\u{7}");
+        assert!(!name.contains('\u{1b}') && !name.contains('\u{202e}') && !name.contains('\u{7}'));
+        assert!(name.starts_with("Bob\\u{1b}[31m red"), "{name}");
+        assert_eq!(shown("Alice Martin"), "Alice Martin");
+    }
+
+    #[test]
+    fn a_full_fingerprint_is_shown_five_groups_a_line() {
+        let full = "AF3K 72PQ 9XZT M4LB D8EV 61RC KQ7M Z4RT 2WPL XNEB 6D3H VC5J AYSG";
+        assert_eq!(
+            groups(full),
+            [
+                "AF3K 72PQ 9XZT M4LB D8EV",
+                "61RC KQ7M Z4RT 2WPL XNEB",
+                "6D3H VC5J AYSG"
+            ]
+        );
+    }
+}
