@@ -2536,6 +2536,9 @@ STAGE3 = [
     fault("V24", CORE + "link.rs", "a dial that no message 2 answered does not fetch again (4.4, 16.4)",
           ("                identity.contacts.mark_refetch(credential);\n            }\n",
            "            }\n")),
+    fault("V25", CORE + "link.rs", "what the pages proved is not durable when the handshake ends on them",
+          ("            keep_recorded(identity, depends).await?;\n            return Err(error);\n",
+           "            return Err(error);\n")),
 ]
 
 

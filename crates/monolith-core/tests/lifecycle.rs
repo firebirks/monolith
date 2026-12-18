@@ -15,7 +15,8 @@
 mod common;
 
 use common::{
-    befriend, connect, fixed_endpoint, history, node, node_fixed, node_signing, run, step,
+    befriend, confirm_both, connect, fixed_endpoint, history, node, node_fixed, node_in,
+    node_signing, run, step,
 };
 use monolith_core::contacts::StoreError;
 use monolith_core::identity::{ChangeState, Installation, KitStanding, ReadKit};
@@ -24,6 +25,8 @@ use monolith_identity::EndpointEpoch;
 use monolith_identity::v1::{KitSheet, RecoveryKit};
 use monolith_protocol::v1::Ended;
 use monolith_protocol::v1::body::Message;
+use monolith_storage::dir::MemoryDir;
+use monolith_storage::vault::{KdfParams, Passphrase};
 use monolith_tor::MockNetwork;
 
 /// The kit the inception of the identity of `seed` commits to, typed.
@@ -280,5 +283,76 @@ fn a_contact_learns_an_abandonment_from_a_fetch() {
         let held = bob.identity.contact(&alice.id()).unwrap().held.unwrap();
         assert_eq!(held.ended(), Some(Ended::Abandoned));
         assert_eq!(held.log(), Some(&alice.identity.log()));
+    });
+}
+
+#[test]
+fn a_second_history_marks_the_contact_in_conflict_for_good_and_ends_its_sessions() {
+    // Two devices of one identity sign two events at one sequence number
+    // (S76): the device that rotated is lost, and a backup from before is
+    // restored with a contact that holds only the inception, and ends its
+    // restore with the kit of the inception. A contact that holds the
+    // first event and is shown the second marks the identity in conflict,
+    // ends its sessions with it, and keeps the mark across a restart.
+    run(async {
+        let network = MockNetwork::new();
+        let alice = node_signing(&network, 1, 1, 1).await;
+        let bob_dir = MemoryDir::new();
+        let passphrase = Passphrase::new("a second history").unwrap();
+        let installation =
+            Installation::create(Box::new(bob_dir.clone()), &passphrase, KdfParams::FLOOR).unwrap();
+        let mut bob = node_in(installation, &network, 2, 2, 1).await;
+        let mut carol = node(&network, 3).await;
+        befriend(&alice, &mut bob).await;
+        befriend(&alice, &mut carol).await;
+        let id = alice.id();
+        // Alice rotates and tells Bob; a session under her new head stays
+        // open.
+        alice.identity.rotate(&first_kit(1)).await.unwrap();
+        let (at_alice, at_bob) = connect(&alice, &mut bob).await;
+        let (_at_alice, at_bob) = (at_alice.unwrap(), at_bob.unwrap());
+        let held = bob.identity.contact(&id).unwrap().held.unwrap();
+        assert_eq!(held.log().unwrap().count(), 2);
+        assert!(!at_bob.link.is_withdrawn());
+        drop(alice);
+        // The backup learns from Carol a log of one event, and rotates with
+        // the kit of the inception: another event 1.
+        let backup = node_fixed(
+            Installation::ephemeral(),
+            &network,
+            1,
+            1,
+            1,
+            fixed_endpoint(1),
+        )
+        .await;
+        backup.identity.import(&carol.card()).await.unwrap();
+        let (backup_link, carol_link) = confirm_both(&backup, &mut carol).await;
+        drop((backup_link, carol_link));
+        assert_eq!(backup.identity.restore_progress(), vec![(carol.id(), 1)]);
+        backup
+            .identity
+            .finish_restoring(&first_kit(1))
+            .await
+            .unwrap();
+        assert_eq!(backup.identity.log().count(), 2);
+        // It dials Bob: its pages show the other event 1. Bob marks the
+        // identity, admits nothing, and the session he had with it ends.
+        backup.identity.import(&bob.card()).await.unwrap();
+        let (_, at_bob_again) = connect(&backup, &mut bob).await;
+        assert!(at_bob_again.is_err());
+        let held = bob.identity.contact(&id).unwrap().held.unwrap();
+        assert_eq!(held.ended(), Some(Ended::Conflict));
+        assert!(at_bob.link.is_withdrawn());
+        // Neither history opens a session any more.
+        let (_, at_bob_again) = connect(&backup, &mut bob).await;
+        assert!(at_bob_again.is_err());
+        // The mark is durable.
+        drop((at_bob, bob));
+        let (reopened, _) = Installation::open(Box::new(bob_dir), &passphrase).unwrap();
+        let bob = reopened.identities()[0].clone();
+        let held = bob.contact(&id).unwrap().held.unwrap();
+        assert_eq!(held.ended(), Some(Ended::Conflict));
+        drop(backup.service);
     });
 }

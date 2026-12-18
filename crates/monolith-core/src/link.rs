@@ -1009,19 +1009,33 @@ where
     let view = identity.contacts.record_view(&claimed_identity);
     let mut log = claimed.follow(view)?;
     let mut depends = record_findings(identity, &claimed_identity, &mut log);
-    while !log.is_complete() {
-        if start == end {
-            end = within(log.deadline(), read_some(&mut stream, &mut buffer[..])).await?;
-            start = 0;
+    let read: Result<Authentication, LinkError> = async {
+        while !log.is_complete() {
+            if start == end {
+                end = within(log.deadline(), read_some(&mut stream, &mut buffer[..])).await?;
+                start = 0;
+            }
+            let pending = buffer.get(start..end).ok_or(LinkError::Stream)?;
+            let (used, page) = log.receive(pending, now())?;
+            start = start.saturating_add(used).min(end);
+            if page {
+                depends = depends.max(record_findings(identity, &claimed_identity, &mut log));
+            }
         }
-        let pending = buffer.get(start..end).ok_or(LinkError::Stream)?;
-        let (used, page) = log.receive(pending, now())?;
-        start = start.saturating_add(used).min(end);
-        if page {
-            depends = depends.max(record_findings(identity, &claimed_identity, &mut log));
-        }
+        Ok(log.authenticate()?)
     }
-    let inbound = match log.authenticate()? {
+    .await;
+    let authentication = match read {
+        Ok(authentication) => authentication,
+        Err(error) => {
+            // What the pages proved stands also when the handshake ends
+            // on them: a second history, or longer log, is durable before
+            // the link ends (section 17, S31).
+            keep_recorded(identity, depends).await?;
+            return Err(error);
+        }
+    };
+    let inbound = match authentication {
         Authentication::Peer(inbound) => inbound,
         Authentication::Behind(mut behind) => {
             // What the pages proved stands before anything is sent.
