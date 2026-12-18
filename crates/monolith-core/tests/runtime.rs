@@ -36,8 +36,9 @@ use monolith_core::runtime::{Runtime, RuntimeOptions};
 use monolith_protocol::body::{FileChunk, MessageId, TransferId};
 use monolith_protocol::limits::{
     CHAT_MESSAGE_RATE, CONTACT_SESSION_RATE, CONTROL_MESSAGE_RATE, DUPLICATE_PROBE_TIMEOUT,
-    FILE_OFFER_RATE, HANDSHAKE_TIMEOUT, MAX_CHAT_TEXT_LEN, MAX_TRANSFER_SIZE, MESSAGE_ACK_TIMEOUT,
-    PONG_TIMEOUT, PROFILE_UPDATE_RATE, RateLimit, SESSION_LINGER,
+    FILE_OFFER_RATE, HANDSHAKE_TIMEOUT, LOCAL_TOR_RETRY_MAX, MAX_CHAT_TEXT_LEN, MAX_TRANSFER_SIZE,
+    MESSAGE_ACK_TIMEOUT, PONG_TIMEOUT, PROFILE_UPDATE_RATE, RECONNECT_JITTER_PERCENT, RateLimit,
+    SESSION_LINGER,
 };
 use monolith_protocol::text::{ChatText, DisplayName, Filename, ProfileText};
 use monolith_protocol::v1::body::Message;
@@ -303,7 +304,9 @@ fn a_queue_goes_out_soon_after_tor_comes_back_from_a_long_absence() {
         b.start(&network, options()).await;
         let mut events = a.runtime().subscribe();
         // Two hours without the SOCKS endpoint of Tor, as when Tor Browser
-        // stays closed: nothing of the attempts leaves the computer.
+        // stays closed: nothing of the attempts leaves the computer, and
+        // they come at most this far apart, jitter included.
+        let longest = LOCAL_TOR_RETRY_MAX * (100 + RECONNECT_JITTER_PERCENT) / 100;
         network.set_socks_available(false);
         a.runtime()
             .send_message(&a.id(), &at_a, "back soon")
@@ -316,12 +319,15 @@ fn a_queue_goes_out_soon_after_tor_comes_back_from_a_long_absence() {
             })
             .await;
             if let Event::DeliveryDeferred { retry_in, .. } = deferred {
-                assert!(retry_in <= Duration::from_secs(90), "{retry_in:?}");
+                assert!(retry_in <= longest, "{retry_in:?}");
             }
         }
+        // The next attempt may be due as late as the end of the longest
+        // delay: the wait goes a second beyond it, so that an attempt due
+        // at that very instant is not taken for a late one.
         network.set_socks_available(true);
         tokio::time::timeout(
-            Duration::from_secs(90),
+            longest + Duration::from_secs(1),
             event(&mut events, |event| {
                 matches!(event, Event::MessageDelivered(_))
             }),
