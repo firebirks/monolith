@@ -30,7 +30,7 @@ use monolith_core::api::{
     CommandError, ContactId, DeferReason, Event, IdentityId, MessageStatus, SendError, ServiceState,
 };
 use monolith_core::budget::Budgets;
-use monolith_core::identity::{Installation, LocalIdentity};
+use monolith_core::identity::{Installation, LocalIdentity, ReadKit};
 use monolith_core::link::{Link, dial};
 use monolith_core::runtime::{Runtime, RuntimeOptions};
 use monolith_protocol::body::{FileChunk, MessageId, TransferId};
@@ -40,9 +40,9 @@ use monolith_protocol::limits::{
     PONG_TIMEOUT, PROFILE_UPDATE_RATE, RateLimit, SESSION_LINGER,
 };
 use monolith_protocol::text::{ChatText, DisplayName, Filename, ProfileText};
-use monolith_protocol::v1::VerifiedCredential;
 use monolith_protocol::v1::body::Message;
 use monolith_protocol::v1::session::Action;
+use monolith_protocol::v1::{Ended, VerifiedCredential};
 use monolith_storage::dir::{CrashOutcome, MemoryDir};
 use monolith_storage::vault::{KdfParams, Passphrase};
 use monolith_tor::{
@@ -2576,5 +2576,91 @@ fn a_send_a_shutdown_cuts_short_says_so() {
         assert_eq!(sending.await.unwrap(), Err(SendError::ShuttingDown));
         drop(released);
         let _ = verifying.await.unwrap();
+    });
+}
+
+/// A fresh `a` and `b` that hold each other, with a session that delivered
+/// a message from `a` and still runs.
+async fn running_session(network: &MockNetwork) -> (Peer, Peer, ContactId, ContactId) {
+    let mut a = Peer::fresh(1).await;
+    let mut b = Peer::new(2).await;
+    let at_a = a.add(&b).await;
+    let at_b = b.add(&a).await;
+    a.start(network, options()).await;
+    b.start(network, options()).await;
+    a.runtime()
+        .send_message(&a.id(), &at_a, "hello")
+        .await
+        .unwrap();
+    until(|| a.statuses(&at_a) == vec![MessageStatus::Delivered]).await;
+    assert_eq!(network.dials(), 1);
+    assert_eq!(a.runtime().sessions(&a.id(), &at_a).unwrap(), 1);
+    (a, b, at_a, at_b)
+}
+
+#[test]
+fn a_rotation_is_sent_on_the_session_that_runs() {
+    // Section 16.4, step 5: once durable, the new credential and the last
+    // page of the log go out on every confirmed session. The contact takes
+    // both, withdraws the session made under the state the rotation left
+    // (S49), and the next session is made with the new credential.
+    run_paused(async {
+        let network = MockNetwork::new();
+        let (mut a, mut b, at_a, at_b) = running_session(&network).await;
+        let sheet = a.identity.kit_sheet().unwrap();
+        let credential = a.identity.rotate(&ReadKit::Sheet(sheet)).await.unwrap();
+        let held = || {
+            b.identity
+                .contact(a.identity.identity())
+                .and_then(|view| view.held)
+                .unwrap()
+        };
+        until(|| {
+            held().log().is_some_and(|log| log.count() == 2)
+                && held().credentials().active().credential() == Some(&credential)
+        })
+        .await;
+        assert_eq!(held().log(), Some(&a.identity.log()));
+        // It came on the session that ran: nothing was dialed for it.
+        assert_eq!(network.dials(), 1);
+        until(|| {
+            a.runtime().sessions(&a.id(), &at_a).unwrap() == 0
+                && b.runtime().sessions(&b.id(), &at_b).unwrap() == 0
+        })
+        .await;
+        a.runtime()
+            .send_message(&a.id(), &at_a, "after the rotation")
+            .await
+            .unwrap();
+        until(|| a.statuses(&at_a) == vec![MessageStatus::Delivered; 2]).await;
+        assert_eq!(network.dials(), 2);
+        a.stop().await;
+        b.stop().await;
+    });
+}
+
+#[test]
+fn an_abandonment_is_sent_on_the_session_that_runs_and_ends_it() {
+    // Section 16.4, propagating an abandonment, step 2.
+    run_paused(async {
+        let network = MockNetwork::new();
+        let (mut a, mut b, at_a, at_b) = running_session(&network).await;
+        let sheet = a.identity.kit_sheet().unwrap();
+        a.identity.abandon(&ReadKit::Sheet(sheet)).await.unwrap();
+        until(|| {
+            b.identity
+                .contact(a.identity.identity())
+                .and_then(|view| view.held)
+                .is_some_and(|held| held.ended() == Some(Ended::Abandoned))
+        })
+        .await;
+        until(|| {
+            a.runtime().sessions(&a.id(), &at_a).unwrap() == 0
+                && b.runtime().sessions(&b.id(), &at_b).unwrap() == 0
+        })
+        .await;
+        assert_eq!(network.dials(), 1);
+        a.stop().await;
+        b.stop().await;
     });
 }

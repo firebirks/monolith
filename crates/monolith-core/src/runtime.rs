@@ -249,6 +249,10 @@ struct Running {
     activity: Instant,
     /// The file transfers of the session (`transfer`).
     files: transfer::Files,
+    /// The count of the identity's own log the session showed the contact,
+    /// once confirmed: a rotation or an abandonment after it is sent on it
+    /// (`PROTOCOL.md` section 16.4).
+    shown: Option<u64>,
 }
 
 impl Running {
@@ -1032,6 +1036,7 @@ impl<B: TorBackend + 'static> Inner<B> {
                 ping: None,
                 activity: Instant::now(),
                 files: transfer::Files::default(),
+                shown: None,
             },
             ended: Ended::Other,
         };
@@ -1150,6 +1155,7 @@ impl<B: TorBackend + 'static> Inner<B> {
         S: AsyncRead + AsyncWrite + Unpin + Send,
     {
         let identity = runtime.identity.clone();
+        let mut own = identity.own_changes();
         loop {
             // A message store that failed takes nothing in and records no
             // delivery: the session has nothing left to do.
@@ -1160,6 +1166,22 @@ impl<B: TorBackend + 'static> Inner<B> {
                 || self.halted(&identity)
             {
                 return link_close(link).await.map(|()| Ended::Other);
+            }
+            // The identity rotated or ended since the session showed the
+            // contact its log: the session is sent the new state, and an
+            // abandoned identity then ends it (`PROTOCOL.md` section 16.4).
+            if let Some(shown) = running.shown {
+                let (count, abandoned) = identity.presented_state();
+                if count > shown {
+                    if let Some(update) = identity.current_update() {
+                        link.send(&Message::EndpointUpdate(Box::new(update)))
+                            .await?;
+                    }
+                    running.shown = Some(count);
+                }
+                if abandoned {
+                    return link_close(link).await.map(|()| Ended::Other);
+                }
             }
             // A message the queue no longer holds as its head was
             // acknowledged on another session, or deleted: nothing waits
@@ -1244,6 +1266,12 @@ impl<B: TorBackend + 'static> Inner<B> {
                     }
                     core::future::pending::<()>().await;
                 });
+                let mut rotated = pin!(async {
+                    if own.changed().await.is_ok() {
+                        return;
+                    }
+                    core::future::pending::<()>().await;
+                });
                 let mut timer = pin!(async {
                     match deadline {
                         Some(deadline) => tokio::time::sleep_until(deadline).await,
@@ -1259,6 +1287,9 @@ impl<B: TorBackend + 'static> Inner<B> {
                         return Poll::Ready(Next::Changed);
                     }
                     if transferred.as_mut().poll(cx).is_ready() {
+                        return Poll::Ready(Next::Changed);
+                    }
+                    if rotated.as_mut().poll(cx).is_ready() {
                         return Poll::Ready(Next::Changed);
                     }
                     if timer.as_mut().poll(cx).is_ready() {
@@ -1606,6 +1637,10 @@ impl<B: TorBackend + 'static> Inner<B> {
                     .await?;
             }
         }
+        // What the session showed of the identity's own log: a later
+        // rotation or abandonment is sent on it, and so is one made while
+        // it was being established.
+        running.shown = Some(identity.shown_by(link.session().local_card()));
         if let Some(announcement) = identity.announcement_for(link.session_ref()) {
             let sent = link.announce(announcement).await?;
             let _ = identity.mark_announced(&sent).await;

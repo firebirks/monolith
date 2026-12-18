@@ -122,6 +122,10 @@ pub enum StoreError {
     /// identity's log commits to: of another state, or of another identity
     /// (`docs/IDENTITY_LIFECYCLE.md` sections 5.2 and 6.3).
     WrongKit,
+    /// The recovery kit given is one an earlier key state of the local
+    /// identity committed to: the event that left that state used it, and
+    /// it signs nothing more (`docs/PROTOCOL.md` section 19.3).
+    UsedKit,
 }
 
 impl fmt::Display for StoreError {
@@ -141,6 +145,7 @@ impl fmt::Display for StoreError {
             Self::AlreadyApplied => f.write_str("applied already"),
             Self::NotNow => f.write_str("not possible for this identity now"),
             Self::WrongKit => f.write_str("not the recovery kit of this identity"),
+            Self::UsedKit => f.write_str("a recovery kit used already"),
         }
     }
 }

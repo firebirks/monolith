@@ -18,7 +18,7 @@
 //! installation ([`crate::persist`]).
 
 use core::fmt;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
@@ -143,6 +143,54 @@ fn presented(
     KeyLog::new(&log.identity(), events).map_err(|_| invalid_key())
 }
 
+/// Whether the identity may rotate now: restoring as `restoring` says
+/// (with a contact reached), not abandoned, not in conflict, and not
+/// changing its transport keys.
+fn rotates(keys: &Keys, restoring: bool) -> bool {
+    keys.restoring == restoring
+        && (!restoring || !keys.reached.is_empty())
+        && keys.conflict.is_none()
+        && keys.change.is_none()
+        && !keys.log.head().is_abandoned()
+}
+
+/// Signs the rotation of `keys` with `kit` (`docs/PROTOCOL.md` section
+/// 16.4, steps 1 to 3): the kit checked first, new authority keys and a new
+/// kit from the random source, and the active credential issued again
+/// under the new head at epoch 1. Nothing of `keys` changes.
+fn rotation(keys: &Keys, kit: &ReadKit) -> Result<Rotated, StoreError> {
+    let used = kit.checked(&keys.log)?;
+    let authority = CompositeSecretKey::generate().map_err(|_| randomness())?;
+    let next = RecoveryKit::generate().map_err(|_| randomness())?;
+    let event = KeyEvent::rotation(keys.log.head(), used, authority.public_key(), &next)
+        .map_err(|_| invalid_key())?;
+    let log = keys.log.followed_by(event).map_err(|_| invalid_key())?;
+    let transport = TransportSecretKeys::from_seed(&keys.transport).map_err(|_| invalid_key())?;
+    let credential = Credential::issue(
+        log.head(),
+        &authority,
+        EndpointEpoch::FIRST,
+        transport.public_keys(),
+        keys.credential.endpoint(),
+    )?;
+    drop(transport);
+    let party = party(
+        &keys.transport,
+        &credential,
+        &log,
+        keys.retired.as_ref(),
+        false,
+    )?;
+    Ok(Rotated {
+        from: *keys.log.head().head(),
+        log,
+        authority,
+        credential,
+        party,
+        secret: Zeroizing::new(*next.secret()),
+    })
+}
+
 /// The local party of the transport secret keys of `transport`, stated by
 /// `credential` under `log`, the identity's own log. `retired` names the
 /// transport keys retired last, whose card still fetches the credential
@@ -239,6 +287,15 @@ struct Keys {
     instance: u64,
     /// The number of the next change of transport keys of this instance.
     changes: u64,
+    /// The party presented before a rotation or an abandonment, with the
+    /// generation that makes the new state durable: until it is, the new
+    /// keys, event and credential answer, dial and are handed out nowhere
+    /// (`docs/PROTOCOL.md` section 16.4, step 4).
+    before: Option<(Arc<LocalParty>, u64)>,
+    /// While the identity restores: the count of its own log each contact
+    /// it reached showed it, by pages or by a session under the backup's
+    /// credential (`docs/PROTOCOL.md` section 19.3, condition 2).
+    reached: BTreeMap<Identity, u64>,
 }
 
 impl Keys {
@@ -258,12 +315,29 @@ impl Keys {
         self.change.as_ref().map(|change| change.id)
     }
 
+    /// The party of the active credential, with `durable` the generation
+    /// on disk: the one from before a rotation or an abandonment that is
+    /// not durable yet.
+    fn presenting(&self, durable: u64) -> Arc<LocalParty> {
+        match &self.before {
+            Some((party, until)) if durable < *until => party.clone(),
+            _ => self.party.clone(),
+        }
+    }
+
     /// The party that answers, with `durable` the generation on disk.
     fn answering(&self, durable: u64) -> Arc<LocalParty> {
         match &self.change {
             Some(change) if change.switched_by(durable) => change.party.clone(),
-            _ => self.party.clone(),
+            _ => self.presenting(durable),
         }
+    }
+
+    /// Every party a session of the identity may have been made with.
+    fn parties(&self) -> impl Iterator<Item = &Arc<LocalParty>> {
+        core::iter::once(&self.party)
+            .chain(self.change.as_ref().map(|change| &change.party))
+            .chain(self.before.as_ref().map(|(party, _)| party))
     }
 
     /// Signs nothing: the identity is restoring, abandoned, or its
@@ -271,6 +345,69 @@ impl Keys {
     fn signs_nothing(&self) -> bool {
         self.restoring || self.authority.is_none() || self.log.head().is_abandoned()
     }
+}
+
+/// A recovery kit as the user gives it back (`docs/PROTOCOL.md` section
+/// 19.2): scanned from its sheet, which names the head it was made for, or
+/// typed, the secret alone.
+pub enum ReadKit {
+    /// The QR form.
+    Sheet(KitSheet),
+    /// The typed form, read for the identity it was typed for.
+    Typed(RecoveryKit),
+}
+
+impl ReadKit {
+    /// The kit, if it is the kit of the head of `log`, checked before
+    /// anything is signed with it (`docs/PROTOCOL.md` sections 16.4, step
+    /// 1, and 19.3): the head committed to its rotation keys, and a sheet
+    /// names the head's identity, sequence number and digest. A kit that an
+    /// earlier state committed to was used by the event that left that
+    /// state, and is refused with [`StoreError::UsedKit`]; any other with
+    /// [`StoreError::WrongKit`].
+    fn checked(&self, log: &KeyLog) -> Result<&RecoveryKit, StoreError> {
+        let head = log.head();
+        let (kit, matches) = match self {
+            Self::Sheet(sheet) => (sheet.kit(), sheet.matches_head(head)),
+            Self::Typed(kit) => (kit, kit.matches_head(head)),
+        };
+        if matches {
+            return Ok(kit);
+        }
+        let commitment = kit.commitment();
+        let used = log
+            .events()
+            .iter()
+            .rev()
+            .skip(1)
+            .any(|event| *event.next_commitment() == commitment);
+        Err(if used {
+            StoreError::UsedKit
+        } else {
+            StoreError::WrongKit
+        })
+    }
+}
+
+impl fmt::Debug for ReadKit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Sheet(_) => "ReadKit::Sheet",
+            Self::Typed(_) => "ReadKit::Typed",
+        })
+    }
+}
+
+/// A rotation signed and not installed yet.
+struct Rotated {
+    /// The digest of the head it leaves.
+    from: [u8; 32],
+    log: KeyLog,
+    authority: CompositeSecretKey,
+    credential: VerifiedCredential,
+    party: Arc<LocalParty>,
+    /// The secret of the kit the new head commits to.
+    secret: Zeroizing<[u8; 32]>,
 }
 
 /// One local change of transport keys, as its identity numbers them:
@@ -480,6 +617,10 @@ pub struct LocalIdentity {
     quota: Arc<Quota>,
     /// Turns true when the identity is closed.
     closed: watch::Sender<bool>,
+    /// Counts the rotations and the abandonment of the identity once they
+    /// are durable: the sessions that run send the new state
+    /// (`docs/PROTOCOL.md` section 16.4, step 5).
+    presented: watch::Sender<u64>,
     /// The generation that makes the identity durable in its installation:
     /// it is listed only from then on. 0 for an identity read from the
     /// vault; `u64::MAX` while it is being stamped.
@@ -531,6 +672,7 @@ impl LocalIdentity {
             durability: shared.durability.clone(),
             quota: shared.quota.clone(),
             closed: watch::Sender::new(false),
+            presented: watch::Sender::new(0),
             added_at: AtomicU64::new(0),
             #[cfg(test)]
             hooks: Mutex::new(HashMap::new()),
@@ -909,7 +1051,7 @@ impl LocalIdentity {
             Some(change) if change.switched_by(durable) && view.successor_announced => {
                 change.party.clone()
             }
-            _ => keys.party.clone(),
+            _ => keys.presenting(durable),
         };
         Some((local, plan))
     }
@@ -982,7 +1124,20 @@ impl LocalIdentity {
             // marked with the keys held: the mark is for that change and no
             // other. It is made in the step that finds the session standing
             // for the contact it was admitted for.
-            let keys = lock(&self.keys);
+            let mut keys = lock(&self.keys);
+            if keys.restoring {
+                // A contact admitted the backup's credential: it holds the
+                // log up to the state of that credential (section 19.3,
+                // condition 2).
+                let count = keys
+                    .parties()
+                    .find(|party| party.card() == *session.local)
+                    .map(|party| party.log().count());
+                if let Some(count) = count {
+                    let shown = keys.reached.entry(*session.peer.identity()).or_insert(0);
+                    *shown = (*shown).max(count);
+                }
+            }
             if let Some(change) = keys
                 .change
                 .as_ref()
@@ -1000,7 +1155,7 @@ impl LocalIdentity {
         }
         if received.actions.contains(&Action::Restore) {
             if let Message::LogPage(page) = &received.message {
-                let (restored, depends) = self.take_own_page(page)?;
+                let (restored, depends) = self.take_own_page(page, session.peer.identity())?;
                 applied.restored = Some(restored);
                 generation = generation.max(depends);
             }
@@ -1014,11 +1169,15 @@ impl LocalIdentity {
     /// (section 17.2), from the log it holds. A longer log is taken, in
     /// the room the user's own changes may use; a second history marks the
     /// identity in conflict, and it rotates nothing until the user decides.
-    fn take_own_page(&self, page: &LogPage) -> Result<(OwnLog, u64), StoreError> {
+    fn take_own_page(&self, page: &LogPage, peer: &Identity) -> Result<(OwnLog, u64), StoreError> {
         let mut keys = lock(&self.keys);
         if !keys.restoring || self.is_closed() {
             return Ok((OwnLog::Held, self.durability.applied()));
         }
+        // What this contact holds of the identity's log, for condition 2 of
+        // section 19.3.
+        let shown = keys.reached.entry(*peer).or_insert(0);
+        *shown = (*shown).max(page.count());
         let offer = keys
             .log
             .offer(page.events())
@@ -1659,22 +1818,65 @@ impl LocalIdentity {
         if self.is_closed() {
             return None;
         }
-        let parties =
-            core::iter::once(&keys.party).chain(keys.change.as_ref().map(|change| &change.party));
-        let party = parties.into_iter().find(|party| party.card() == *local)?;
+        let party = keys.parties().find(|party| party.card() == *local)?;
         EndpointUpdate::new(party.log(), party.credential().credential()).ok()
     }
 
-    /// The identity's own log as the party of `local` presents it: what a
-    /// LogPage that answers a LogRequest is taken from.
-    pub fn presented_log(&self, local: &Card) -> Option<KeyLog> {
+    /// The count of the identity's own log that the party of `local`
+    /// presented: what a session made with it showed the contact. 0 for a
+    /// party the identity no longer holds.
+    pub(crate) fn shown_by(&self, local: &Card) -> u64 {
+        lock(&self.keys)
+            .parties()
+            .find(|party| party.card() == *local)
+            .map_or(0, |party| party.log().count())
+    }
+
+    /// The count of the identity's own log that its active credential
+    /// presents, once durable, and whether that log ends in the
+    /// abandonment of the identity.
+    pub(crate) fn presented_state(&self) -> (u64, bool) {
+        let durable = self.durability.durable();
+        let party = lock(&self.keys).presenting(durable);
+        let log = party.log();
+        (log.count(), log.head().is_abandoned())
+    }
+
+    /// The identity's active credential with the last page of its own log,
+    /// once durable: what every confirmed session is sent after a rotation
+    /// or an abandonment (`docs/PROTOCOL.md` section 16.4). `None` once
+    /// the identity was closed.
+    pub(crate) fn current_update(&self) -> Option<EndpointUpdate> {
+        let durable = self.durability.durable();
         let keys = lock(&self.keys);
         if self.is_closed() {
             return None;
         }
-        let parties =
-            core::iter::once(&keys.party).chain(keys.change.as_ref().map(|change| &change.party));
-        let party = parties.into_iter().find(|party| party.card() == *local)?;
+        let party = keys.presenting(durable);
+        EndpointUpdate::new(party.log(), party.credential().credential()).ok()
+    }
+
+    /// Follows the rotations and the abandonment of the identity, once
+    /// durable.
+    pub(crate) fn own_changes(&self) -> watch::Receiver<u64> {
+        self.presented.subscribe()
+    }
+
+    /// The identity's own log as the party of `local` presents it: what a
+    /// LogPage that answers a LogRequest is taken from. A session made
+    /// before a rotation or an abandonment is given the log the identity
+    /// presents now, which extends it.
+    pub fn presented_log(&self, local: &Card) -> Option<KeyLog> {
+        let durable = self.durability.durable();
+        let keys = lock(&self.keys);
+        if self.is_closed() {
+            return None;
+        }
+        let party = keys
+            .parties()
+            .find(|party| party.card() == *local)
+            .cloned()
+            .unwrap_or_else(|| keys.presenting(durable));
         Some(party.log().clone())
     }
 
@@ -1946,8 +2148,17 @@ impl LocalIdentity {
     /// The sheet of the kit that waits for the user, to show it: its QR
     /// form and its typed form. `None` once the device no longer holds it.
     pub fn kit_sheet(&self) -> Option<KitSheet> {
+        let durable = self.durability.durable();
         let keys = lock(&self.keys);
         if self.is_closed() || keys.kit.state != KitState::Waiting {
+            return None;
+        }
+        // The kit of a rotation is shown once the rotation is durable.
+        if keys
+            .before
+            .as_ref()
+            .is_some_and(|(_, until)| durable < *until)
+        {
             return None;
         }
         let secret = keys.kit.secret.as_ref()?;
@@ -2039,11 +2250,234 @@ impl LocalIdentity {
                 true,
             )?;
             keys.restoring = true;
+            keys.reached.clear();
             keys.change = None;
             keys.party = party;
             self.durability.bump()
         };
         self.commit(generation).await
+    }
+
+    // --- Rotation, abandonment and the end of a restore ----------------
+
+    /// Rotates the identity's key state with its recovery kit
+    /// (`docs/IDENTITY_LIFECYCLE.md` section 3.1, `docs/PROTOCOL.md`
+    /// section 16.4). The kit is checked against the head before anything
+    /// is signed: a sheet must name the head ([`ReadKit`]). New authority
+    /// keys and a new kit come from the random source; the rotation commits
+    /// to the new kit, and the active credential is issued again under the
+    /// new head at epoch 1, with the same transport keys and endpoint. The
+    /// new kit is in the kit file before the vault names its head (S80),
+    /// and waits for the user as at the inception; the old sheet is no
+    /// longer a kit. The new state answers, dials and is handed out only
+    /// once it is durable (S48); then the sessions that run are sent it.
+    ///
+    /// Refused with [`StoreError::NotNow`] while the identity restores
+    /// ([`Self::finish_restoring`] ends a restore), is abandoned, is in
+    /// conflict, or changes its transport keys (finish the change first).
+    /// Returns the new credential, durable.
+    pub async fn rotate(&self, kit: &ReadKit) -> Result<VerifiedCredential, StoreError> {
+        self.rotate_from(kit, false).await
+    }
+
+    /// Ends a restore from a backup with a rotation
+    /// (`docs/IDENTITY_LIFECYCLE.md` section 6.2, step 4, and
+    /// `docs/PROTOCOL.md` section 19.3), then begins a change to new
+    /// transport keys: a thief of the backup holds the old ones. Allowed
+    /// only while the identity restores, after at least one contact showed
+    /// it its log ([`Self::restore_progress`]), with no second history of
+    /// the identity shown, and with the kit of the head it holds: a kit an
+    /// earlier state committed to is refused with [`StoreError::UsedKit`],
+    /// a kit that matches nothing it holds with [`StoreError::WrongKit`]
+    /// (the head it was made for is not known yet: ask more contacts).
+    ///
+    /// The caller asked every contact of the backup it could reach first,
+    /// and the user confirmed that the kit is the last one made (conditions
+    /// 2 and 5 of section 19.3): the device cannot tell either. The
+    /// rotation is durable when the change begins; if the change fails,
+    /// the rotation stands and [`Self::begin_change`] can be called again.
+    /// Returns the successor credential of the change.
+    pub async fn finish_restoring(&self, kit: &ReadKit) -> Result<VerifiedCredential, StoreError> {
+        self.rotate_from(kit, true).await?;
+        self.begin_change().await
+    }
+
+    /// The contacts that showed the restoring identity its own log, with
+    /// the count each showed: pages of a contact that holds more, or a
+    /// session under the backup's credential (`docs/PROTOCOL.md` section
+    /// 19.3, condition 2). Empty when the identity does not restore.
+    pub fn restore_progress(&self) -> Vec<(Identity, u64)> {
+        let keys = lock(&self.keys);
+        keys.reached
+            .iter()
+            .map(|(identity, count)| (*identity, *count))
+            .collect()
+    }
+
+    async fn rotate_from(
+        &self,
+        kit: &ReadKit,
+        restoring: bool,
+    ) -> Result<VerifiedCredential, StoreError> {
+        self.check_open()?;
+        let shared = self.shared.upgrade().ok_or(StoreError::Failed)?;
+        let writing = shared.kit_writes.lock().await;
+        let rotated = {
+            let keys = lock(&self.keys);
+            if self.is_closed() {
+                return Err(StoreError::Failed);
+            }
+            if !rotates(&keys, restoring) {
+                return Err(StoreError::NotNow);
+            }
+            rotation(&keys, kit)?
+        };
+        // The kit the new head commits to is kept before the vault names
+        // that head (S80).
+        shared
+            .write_kits(
+                &writing,
+                Some(PendingKit {
+                    identity: self.id,
+                    secret: rotated.secret.clone(),
+                }),
+            )
+            .await
+            .map_err(|error| StoreError::Commit(CommitError::Storage(error)))?;
+        self.hook("rotation signed");
+        let installed = {
+            let mut keys = lock(&self.keys);
+            let unchanged = !self.is_closed()
+                && rotates(&keys, restoring)
+                && *keys.log.head().head() == rotated.from;
+            let before = identity_accounted_len(keys.log.events().len());
+            let after = identity_accounted_len(rotated.log.events().len());
+            if !unchanged {
+                Err(StoreError::NotNow)
+            } else if !self.quota.change(before, after, By::User) {
+                Err(StoreError::Full)
+            } else {
+                let durable = self.durability.durable();
+                let previous = keys.presenting(durable);
+                let credential = rotated.credential.clone();
+                keys.log = rotated.log;
+                keys.authority = Some(rotated.authority);
+                keys.credential = rotated.credential;
+                keys.party = rotated.party;
+                keys.kit = Kit {
+                    state: KitState::Waiting,
+                    secret: Some(rotated.secret),
+                };
+                keys.restoring = false;
+                keys.reached.clear();
+                let generation = self.durability.bump();
+                keys.before = Some((previous, generation));
+                Ok((generation, credential))
+            }
+        };
+        let (generation, credential) = match installed {
+            Ok(installed) => installed,
+            Err(error) => {
+                // The kit of a rotation that was not made goes again.
+                let _ = shared.write_kits(&writing, None).await;
+                return Err(error);
+            }
+        };
+        self.hook("rotation installed");
+        self.commit(generation).await?;
+        self.presented_durably(generation);
+        Ok(credential)
+    }
+
+    /// Abandons the identity with its recovery kit (`docs/PROTOCOL.md`
+    /// section 16.4, `docs/IDENTITY_LIFECYCLE.md` section 4): the terminal
+    /// event reveals the kit's rotation keys and states no authority keys.
+    /// The kit is checked as for a rotation. The event is durable before it
+    /// is sent anywhere; from then on the identity signs nothing, keeps its
+    /// last credential and transport keys, and sends the event with that
+    /// credential on every confirmed session, which it then closes, and in
+    /// the pages of every session it opens, until the user removes it.
+    ///
+    /// Refused with [`StoreError::NotNow`] while the identity restores
+    /// (it may be behind its head), is abandoned already, changes its
+    /// transport keys (finish the change first), or was shown an event of
+    /// itself signed at the next sequence number (S77). Durable when this
+    /// returns.
+    pub async fn abandon(&self, kit: &ReadKit) -> Result<(), StoreError> {
+        self.check_open()?;
+        let shared = self.shared.upgrade().ok_or(StoreError::Failed)?;
+        let writing = shared.kit_writes.lock().await;
+        let generation = {
+            let mut keys = lock(&self.keys);
+            if self.is_closed() {
+                return Err(StoreError::Failed);
+            }
+            // S77: a second history shown at the next sequence number is an
+            // event signed there already.
+            let next_seen = keys
+                .conflict
+                .as_ref()
+                .is_some_and(|evidence| evidence.event().sequence() > keys.log.head().sequence());
+            if keys.restoring
+                || keys.change.is_some()
+                || keys.log.head().is_abandoned()
+                || next_seen
+            {
+                return Err(StoreError::NotNow);
+            }
+            let used = kit.checked(&keys.log)?;
+            let event = KeyEvent::abandonment(keys.log.head(), used).map_err(|_| invalid_key())?;
+            let log = keys.log.followed_by(event).map_err(|_| invalid_key())?;
+            let party = party(
+                &keys.transport,
+                &keys.credential,
+                &log,
+                keys.retired.as_ref(),
+                false,
+            )?;
+            let before = identity_accounted_len(keys.log.events().len());
+            let after = identity_accounted_len(log.events().len());
+            if !self.quota.change(before, after, By::User) {
+                return Err(StoreError::Full);
+            }
+            let durable = self.durability.durable();
+            let previous = keys.presenting(durable);
+            keys.log = log;
+            keys.authority = None;
+            keys.party = party;
+            // The user read the kit back to abandon: no kit waits any more.
+            keys.kit = Kit {
+                state: KitState::Confirmed,
+                secret: None,
+            };
+            let generation = self.durability.bump();
+            keys.before = Some((previous, generation));
+            generation
+        };
+        self.commit(generation).await?;
+        self.presented_durably(generation);
+        // The vault no longer depends on a waiting kit of this identity.
+        shared
+            .write_kits(&writing, None)
+            .await
+            .map_err(|error| StoreError::Commit(CommitError::Storage(error)))
+    }
+
+    /// The new state of `generation` is durable: the party from before is
+    /// dropped, and the sessions that run are told.
+    fn presented_durably(&self, generation: u64) {
+        {
+            let mut keys = lock(&self.keys);
+            if keys
+                .before
+                .as_ref()
+                .is_some_and(|(_, until)| *until <= generation)
+            {
+                keys.before = None;
+            }
+        }
+        self.presented
+            .send_modify(|count| *count = count.wrapping_add(1));
     }
 
     // --- Storage ----------------------------------------------------------
@@ -2892,6 +3326,8 @@ impl Installation {
             change,
             instance,
             changes: 1,
+            before: None,
+            reached: BTreeMap::new(),
         };
         Ok(LocalIdentity::new(
             Parts {
@@ -3019,6 +3455,8 @@ impl Installation {
                     change: None,
                     instance,
                     changes: 0,
+                    before: None,
+                    reached: BTreeMap::new(),
                 },
                 settings: Settings {
                     request_mode: RequestMode::default(),
@@ -3120,6 +3558,8 @@ impl Installation {
                     change: None,
                     instance,
                     changes: 0,
+                    before: None,
+                    reached: BTreeMap::new(),
                 },
                 settings: Settings {
                     request_mode: RequestMode::default(),
@@ -3947,5 +4387,110 @@ mod tests {
         assert!(keys.onion.is_none());
         assert!(keys.kit.secret.is_none());
         assert!(keys.change.is_none());
+    }
+
+    #[test]
+    fn a_rotation_answers_and_is_handed_out_only_once_it_is_durable() {
+        // S48 and section 16.4, step 4: the new event, keys and credential
+        // are in memory while the vault write waits; nothing of them is
+        // shown until it is done.
+        run(async {
+            let dir = monolith_storage::dir::MemoryDir::new();
+            let passphrase = Passphrase::new("a rotation").unwrap();
+            let installation =
+                Installation::create(Box::new(dir.clone()), &passphrase, KdfParams::FLOOR).unwrap();
+            let identity = installation
+                .create_identity(
+                    endpoint(1),
+                    Some(&OnionServiceSecret::from_bytes(&[1; ONION_SECRET_LEN])),
+                    None,
+                )
+                .await
+                .unwrap();
+            let sheet = identity.kit_sheet().unwrap();
+            identity.confirm_kit(sheet.kit()).await.unwrap();
+            let card = identity.card();
+            let credential = identity.credential();
+            let holding = dir.clone();
+            lock(&identity.hooks)
+                .insert("rotation signed", Box::new(move || holding.hold_writes()));
+            let rotating = {
+                let identity = identity.clone();
+                tokio::spawn(async move { identity.rotate(&ReadKit::Sheet(sheet)).await })
+            };
+            while !dir.write_held() {
+                tokio::time::sleep(core::time::Duration::from_millis(1)).await;
+            }
+            assert_eq!(lock(&identity.keys).log.count(), 2);
+            assert_eq!(identity.card(), card);
+            assert_eq!(identity.credential(), credential);
+            assert_eq!(identity.answering_party().unwrap().card(), card);
+            assert_eq!(identity.presented_state(), (1, false));
+            assert_eq!(
+                identity.current_update().unwrap().credential(),
+                credential.credential()
+            );
+            assert!(identity.kit_sheet().is_none());
+            dir.release_writes();
+            let rotated = rotating.await.unwrap().unwrap();
+            assert_eq!(identity.credential(), rotated);
+            assert_ne!(identity.card(), card);
+            assert_eq!(identity.answering_party().unwrap().card(), identity.card());
+            assert_eq!(identity.presented_state(), (2, false));
+            assert!(lock(&identity.keys).before.is_none());
+            let log = identity.log();
+            assert!(identity.kit_sheet().unwrap().matches_head(log.head()));
+        });
+    }
+
+    #[test]
+    fn a_device_shown_a_second_history_of_itself_signs_no_event_there() {
+        // S77 and section 19.3, condition 3: a contact showed an event of
+        // the identity at the next sequence number that is not its own. The
+        // device rotates nothing and does not abandon at that number.
+        let installation = Installation::ephemeral();
+        let identity = fresh(&installation, 1);
+        let sheet = identity.kit_sheet().unwrap();
+        let secret = *sheet.kit().secret();
+        let log = identity.log();
+        let rotation = |seed: u8| {
+            let authority =
+                CompositeSecretKey::from_seed(&[seed; COMPOSITE_SECRET_KEY_LEN]).unwrap();
+            let next = RecoveryKit::from_secret(&[seed; KIT_SECRET_LEN]).unwrap();
+            let kit = RecoveryKit::from_secret(&secret).unwrap();
+            KeyEvent::rotation(log.head(), &kit, authority.public_key(), &next).unwrap()
+        };
+        let evidence = log
+            .followed_by(rotation(0x51))
+            .unwrap()
+            .second_history(rotation(0x52))
+            .unwrap();
+        lock(&identity.keys).conflict = Some(evidence);
+        let typed = || ReadKit::Typed(RecoveryKit::from_secret(&secret).unwrap());
+        for refused in [
+            run(identity.rotate(&typed())).err(),
+            run(identity.abandon(&typed())).err(),
+        ] {
+            assert!(matches!(refused, Some(StoreError::NotNow)), "{refused:?}");
+        }
+        assert_eq!(identity.log(), log);
+        // A second history at an earlier number leaves the next one free:
+        // the identity may still be ended with its kit, and only that.
+        lock(&identity.keys).conflict = None;
+        run(identity.rotate(&ReadKit::Sheet(sheet))).unwrap();
+        let rotated = identity.log();
+        let evidence = log
+            .followed_by(rotation(0x53))
+            .unwrap()
+            .second_history(rotation(0x54))
+            .unwrap();
+        lock(&identity.keys).conflict = Some(evidence);
+        let kit = identity.kit_sheet().unwrap();
+        let refused = run(identity.rotate(&ReadKit::Sheet(kit))).err();
+        assert!(matches!(refused, Some(StoreError::NotNow)), "{refused:?}");
+        assert_eq!(identity.log(), rotated);
+        let kit = identity.kit_sheet().unwrap();
+        run(identity.abandon(&ReadKit::Sheet(kit))).unwrap();
+        assert!(identity.is_abandoned());
     }
 }

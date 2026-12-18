@@ -1,0 +1,254 @@
+//! The lifecycle of a local identity in the core (`docs/IDENTITY_LIFECYCLE.md`
+//! sections 3, 4 and 6; `docs/PROTOCOL.md` sections 16.4 and 19.3): a
+//! rotation with the recovery kit, an abandonment, and the end of a restore
+//! from a backup, with what a contact learns of each.
+
+// Test code builds its own inputs.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+
+mod common;
+
+use common::{
+    befriend, connect, fixed_endpoint, history, node, node_fixed, node_signing, run, step,
+};
+use monolith_core::contacts::StoreError;
+use monolith_core::identity::{ChangeState, Installation, KitStanding, ReadKit};
+use monolith_core::link::LinkError;
+use monolith_identity::EndpointEpoch;
+use monolith_identity::v1::{KitSheet, RecoveryKit};
+use monolith_protocol::v1::Ended;
+use monolith_protocol::v1::body::Message;
+use monolith_tor::MockNetwork;
+
+/// The kit the inception of the identity of `seed` commits to, typed.
+fn first_kit(seed: u8) -> ReadKit {
+    ReadKit::Typed(RecoveryKit::from_secret(history(seed).kit.secret()).unwrap())
+}
+
+#[test]
+fn a_rotation_with_the_kit_moves_the_head_and_reissues_the_credential_under_it() {
+    run(async {
+        let network = MockNetwork::new();
+        let alice = node_signing(&network, 1, 1, 1).await;
+        let before = alice.identity.credential();
+        let credential = alice.identity.rotate(&first_kit(1)).await.unwrap();
+        let log = alice.identity.log();
+        // A rotation: one event more, of the same identity.
+        assert_eq!(log.count(), 2);
+        assert_eq!(log.identity(), alice.id());
+        // The credential is issued again under the new head, at epoch 1,
+        // with the same transport keys and endpoint (section 16.4, step 3).
+        assert_eq!(credential.key_state(), log.head().head());
+        assert_eq!(credential.epoch(), EndpointEpoch::FIRST);
+        assert_eq!(
+            credential.transport_commitment(),
+            before.transport_commitment()
+        );
+        assert_eq!(credential.endpoint(), before.endpoint());
+        assert_eq!(alice.identity.credential(), credential);
+        // The new kit waits for the user, and is the head's.
+        assert_eq!(alice.identity.kit(), KitStanding::Waiting);
+        assert!(alice.identity.kit_sheet().unwrap().matches_head(log.head()));
+        // The old kit was used by the rotation: it signs nothing more.
+        for refused in [
+            alice.identity.rotate(&first_kit(1)).await.err(),
+            alice.identity.abandon(&first_kit(1)).await.err(),
+        ] {
+            assert!(matches!(refused, Some(StoreError::UsedKit)), "{refused:?}");
+        }
+        assert_eq!(alice.identity.log(), log);
+    });
+}
+
+#[test]
+fn a_sheet_that_does_not_name_the_head_signs_nothing() {
+    // C10: the commitment of the head is the commitment of the kit, but the
+    // sheet names another sequence number. It is refused before anything
+    // is signed; the same kit typed is the head's.
+    run(async {
+        let network = MockNetwork::new();
+        let alice = node_signing(&network, 1, 1, 1).await;
+        let log = alice.identity.log();
+        let sheet = KitSheet::for_head(
+            log.head(),
+            RecoveryKit::from_secret(history(1).kit.secret()).unwrap(),
+        )
+        .unwrap();
+        let mut bytes = *sheet.encode();
+        // The last byte of the sequence number: the check bytes cover the
+        // identity and the secret only.
+        bytes[40] ^= 1;
+        let elsewhere = KitSheet::decode(&bytes).unwrap();
+        assert!(elsewhere.kit().matches_head(log.head()));
+        assert!(!elsewhere.matches_head(log.head()));
+        let refused = alice.identity.rotate(&ReadKit::Sheet(elsewhere)).await;
+        assert!(matches!(refused, Err(StoreError::WrongKit)), "{refused:?}");
+        let elsewhere = KitSheet::decode(&bytes).unwrap();
+        let refused = alice.identity.abandon(&ReadKit::Sheet(elsewhere)).await;
+        assert!(matches!(refused, Err(StoreError::WrongKit)), "{refused:?}");
+        assert_eq!(alice.identity.log(), log);
+        assert_eq!(alice.identity.kit(), KitStanding::Confirmed);
+        // The sheet of the head goes through.
+        alice.identity.rotate(&ReadKit::Sheet(sheet)).await.unwrap();
+        assert_eq!(alice.identity.log().count(), 2);
+    });
+}
+
+#[test]
+fn a_kit_of_another_identity_signs_nothing() {
+    run(async {
+        let network = MockNetwork::new();
+        let alice = node_signing(&network, 1, 1, 1).await;
+        let log = alice.identity.log();
+        for refused in [
+            alice.identity.rotate(&first_kit(2)).await.err(),
+            alice.identity.abandon(&first_kit(2)).await.err(),
+        ] {
+            assert!(matches!(refused, Some(StoreError::WrongKit)), "{refused:?}");
+        }
+        assert_eq!(alice.identity.log(), log);
+    });
+}
+
+#[test]
+fn a_contact_follows_a_rotation_from_the_pages_of_a_dial() {
+    run(async {
+        let network = MockNetwork::new();
+        let alice = node_signing(&network, 1, 1, 1).await;
+        let mut bob = node(&network, 2).await;
+        befriend(&alice, &mut bob).await;
+        let credential = alice.identity.rotate(&first_kit(1)).await.unwrap();
+        let (at_alice, at_bob) = connect(&alice, &mut bob).await;
+        let (at_alice, at_bob) = (at_alice.unwrap(), at_bob.unwrap());
+        // Bob took the longer log from the initiator's pages, and admitted
+        // the credential issued under its head.
+        let held = bob.identity.contact(&alice.id()).unwrap().held.unwrap();
+        assert_eq!(held.log(), Some(&alice.identity.log()));
+        assert_eq!(at_bob.link.session().peer_credential(), &credential);
+        drop(at_alice);
+        drop(at_bob);
+    });
+}
+
+#[test]
+fn an_abandoned_identity_signs_nothing_and_its_contact_ends_the_record() {
+    run(async {
+        let network = MockNetwork::new();
+        let alice = node_signing(&network, 1, 1, 1).await;
+        let mut bob = node(&network, 2).await;
+        befriend(&alice, &mut bob).await;
+        let credential = alice.identity.credential();
+        alice.identity.abandon(&first_kit(1)).await.unwrap();
+        assert!(alice.identity.is_abandoned());
+        assert_eq!(alice.identity.log().count(), 2);
+        // It keeps its last credential, and signs nothing more.
+        assert_eq!(alice.identity.credential(), credential);
+        for refused in [
+            alice.identity.begin_change().await.err(),
+            alice.identity.rotate(&first_kit(1)).await.err(),
+            alice.identity.abandon(&first_kit(1)).await.err(),
+        ] {
+            assert!(matches!(refused, Some(StoreError::NotNow)), "{refused:?}");
+        }
+        assert!(alice.identity.kit_sheet().is_none());
+        // Its dial carries the terminal event: Bob ends the record, admits
+        // nothing and closes. Alice's side is done after its pages, and
+        // gets nothing but the end.
+        let (at_alice, at_bob) = connect(&alice, &mut bob).await;
+        assert!(at_bob.is_err());
+        let mut at_alice = at_alice.unwrap();
+        assert!(at_alice.link.receive().await.is_err());
+        let held = bob.identity.contact(&alice.id()).unwrap().held.unwrap();
+        assert_eq!(held.ended(), Some(Ended::Abandoned));
+        assert_eq!(held.log(), Some(&alice.identity.log()));
+    });
+}
+
+#[test]
+fn a_restored_identity_learns_its_head_from_a_contact_and_rotates_with_the_last_kit() {
+    run(async {
+        let network = MockNetwork::new();
+        let alice = node_signing(&network, 1, 1, 1).await;
+        let mut bob = node(&network, 2).await;
+        befriend(&alice, &mut bob).await;
+        // Alice rotates and tells Bob; her new kit is the last one made.
+        alice.identity.rotate(&first_kit(1)).await.unwrap();
+        let last = *alice.identity.kit_sheet().unwrap().encode();
+        let (at_alice, at_bob) = connect(&alice, &mut bob).await;
+        drop((at_alice.unwrap(), at_bob.unwrap()));
+        let head = alice.identity.log();
+        // The device is lost. A backup from before the rotation is restored
+        // on another one, with Bob in it.
+        drop(alice);
+        let backup = node_fixed(
+            Installation::ephemeral(),
+            &network,
+            1,
+            1,
+            1,
+            fixed_endpoint(1),
+        )
+        .await;
+        assert!(backup.identity.is_restoring());
+        assert_eq!(backup.identity.log().count(), 1);
+        backup.identity.import(&bob.card()).await.unwrap();
+        // Nothing is signed before a contact showed the log.
+        let refused = backup.identity.finish_restoring(&first_kit(1)).await;
+        assert!(matches!(refused, Err(StoreError::NotNow)), "{refused:?}");
+        let refused = backup.identity.rotate(&first_kit(1)).await;
+        assert!(matches!(refused, Err(StoreError::NotNow)), "{refused:?}");
+        // Bob holds more than the backup's credential names: he gives the
+        // events that follow, admits nothing, and closes.
+        let (at_backup, at_bob) = connect(&backup, &mut bob).await;
+        assert!(
+            matches!(at_bob, Err(LinkError::Behind)),
+            "{:?}",
+            at_bob.err()
+        );
+        let mut at_backup = at_backup.unwrap();
+        let mut pages = 0;
+        while let Ok(arrived) = step(&mut at_backup.link, &backup.identity).await {
+            if matches!(arrived.message, Message::LogPage(_)) {
+                pages += 1;
+            }
+        }
+        assert_eq!(pages, 1);
+        assert_eq!(backup.identity.log(), head);
+        assert_eq!(backup.identity.restore_progress(), vec![(bob.id(), 2)]);
+        assert!(backup.identity.is_restoring());
+        // The kit of the inception was used by the rotation Bob showed.
+        let refused = backup.identity.finish_restoring(&first_kit(1)).await;
+        assert!(matches!(refused, Err(StoreError::UsedKit)), "{refused:?}");
+        // The last kit rotates, and a change to new transport keys begins.
+        let sheet = KitSheet::decode(&last).unwrap();
+        let successor = backup
+            .identity
+            .finish_restoring(&ReadKit::Sheet(sheet))
+            .await
+            .unwrap();
+        let log = backup.identity.log();
+        assert_eq!(log.count(), 3);
+        let digests = |events: &[monolith_identity::v1::KeyEvent]| {
+            events
+                .iter()
+                .map(|event| event.digest())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(digests(&log.events()[..2]), digests(head.events()));
+        assert!(!backup.identity.is_restoring());
+        assert!(backup.identity.restore_progress().is_empty());
+        assert_eq!(backup.identity.change(), ChangeState::Announcing);
+        assert_eq!(successor.key_state(), log.head().head());
+        assert_ne!(
+            successor.transport_commitment(),
+            backup.identity.credential().transport_commitment()
+        );
+        assert_eq!(backup.identity.kit(), KitStanding::Waiting);
+    });
+}
