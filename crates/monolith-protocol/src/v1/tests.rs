@@ -151,6 +151,26 @@ fn the_card_in_the_specification_is_the_vector() {
 }
 
 #[test]
+fn debug_output_of_cards_and_credentials_shows_nothing() {
+    let credential = Credential::decode(&v("responder", "credential")).unwrap();
+    let card = Card::for_credential(&credential, Some(capability()));
+    assert_eq!(format!("{card:?}"), "Card([redacted])");
+    assert_eq!(
+        format!("{credential:?}"),
+        "Credential { epoch: 1, rest: \"[redacted]\" }"
+    );
+    let verified = credential.verify_under(&responder_head()).unwrap();
+    assert_eq!(
+        format!("{verified:?}"),
+        "VerifiedCredential { sequence: 1, credential: Credential { epoch: 1, rest: \"[redacted]\" } }"
+    );
+    assert_eq!(
+        format!("{:?}", capability()),
+        "InvitationCapability([redacted])"
+    );
+}
+
+#[test]
 fn the_pages_are_reproduced() {
     let log = [
         event("responder", "inception"),

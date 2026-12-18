@@ -708,6 +708,48 @@ fn every_part_of_message_2_is_authenticated() {
 }
 
 #[test]
+fn handshake_messages_of_another_handshake_or_sent_back_are_refused() {
+    let initiator_side = local("initiator");
+    let responder_side = local("responder");
+    let dialed = responder_side.credential();
+    // The answer the responder gave to another message 1 of the same
+    // initiator.
+    let (_, other) = initiator_start(&initiator_side, dialed, MessageRandomness::from_os).unwrap();
+    let (_, answer) = Responder::new(&responder_side)
+        .read_message_1(&other, MessageRandomness::from_os)
+        .unwrap();
+    let (initiator, _) =
+        initiator_start(&initiator_side, dialed, MessageRandomness::from_os).unwrap();
+    let refused = initiator.read_message_2(&answer).err();
+    assert!(
+        matches!(
+            refused,
+            Some(EngineError::Decrypt | EngineError::InvalidKey)
+        ),
+        "{refused:?}"
+    );
+    // The initiator's own message 1 sent back, which has the length of a
+    // message 2.
+    assert_eq!(MESSAGE1_LEN, MESSAGE2_LEN);
+    let (initiator, m1) =
+        initiator_start(&initiator_side, dialed, MessageRandomness::from_os).unwrap();
+    let refused = initiator.read_message_2(&m1).err();
+    assert!(
+        matches!(
+            refused,
+            Some(EngineError::Decrypt | EngineError::InvalidKey)
+        ),
+        "{refused:?}"
+    );
+    // The responder's message 2 sent to a responder as a message 1.
+    assert!(
+        Responder::new(&responder_side)
+            .read_message_1(&answer, MessageRandomness::from_os)
+            .is_err()
+    );
+}
+
+#[test]
 fn every_part_of_message_3_and_4_is_authenticated() {
     let initiator_side = local("initiator");
     let responder_side = local("responder");
