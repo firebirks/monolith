@@ -4154,3 +4154,74 @@ The physical checks of the QR codes of Stage 4 stay pending the user's
 validation. If Stage 4.1 changes printable material, its checklist says
 which checks are repeated. No document says that Monolith is fit for
 sensitive communication before the independent review.
+
+### 17.11 Stage 4.1: the decisions on phase A (2026-12-19)
+
+The owner read the design of phase A (`STAGE4_1_RECOVERY.md` and ADR
+0021, as committed in fb629c8), approved the separation of the recovery
+on the device from the later telling of the contacts, and decided on its
+residual decisions:
+
+- RD1. The direction of ADR 0021 is approved in principle. Its normative
+  text stays subject to the owner's explicit approval, after the owner
+  has read it whole.
+- RD2. The recovered identity can be used at once with new contacts. The
+  first operation the user asks for that makes the new state public
+  while contacts are pending, the export of the card included, asks an
+  explicit confirmation that is understandable, not preselected, without
+  cryptographic terms, and not repeated for every new contact.
+- RD3. Pages that verify count toward the head, and the mere admission
+  of a session by a contact added after the restore does not.
+- RD4. The address of the Onion Service is kept in Stage 4.1. Changing it
+  is recorded as a separate future study, with particular attention to
+  the recovery after the theft of a device.
+- RD5. The vault's payload version 4: version 3 is still read, version 4
+  is written, and the file's envelope, its encryption and its key
+  derivation do not change. The consequences of the migration and the
+  compatibility of backups are documented.
+- RD6. A backup is asked for after a move to new keys, after the end of a
+  recovery and after the end of a change of connection keys. The user
+  can postpone, with a notice that stays. No automatic backup to an
+  outside service.
+- RD7. The check of the recovery material has no lasting effect and
+  records no result.
+- RD8. The state needed for the continuity of a recovery is kept, in
+  principle. Before the implementation, the design states what stays in
+  the vault after a pending contact is deleted, what would let it be
+  recognized, which earlier material is kept, when it is erased for good,
+  what it means for privacy, how the vault's quotas hold, how the state
+  changes after RD10, and how the user is told: a precise and documented
+  semantics of deletion, with no data kept longer than needed.
+- RD9. The suggestion to add the card of an old contact again is shown
+  as words on the recovery screen.
+- RD10. Ending the change of keys while contacts are pending is approved
+  in principle, with an explicit confirmation that lists the contacts
+  concerned and says what follows; never run automatically, never
+  preselected, never at an implicit deadline.
+
+Requirements on what the user sees:
+
+1. The user can tell apart a restore in progress, a recovery finished on
+   the device, the telling of the contacts in progress, the telling
+   finished, a recovery undone, and an identity in conflict.
+2. When a rotation made on the device is undone, a notice stays; it says
+   which sheets made since the restore no longer work, which backups
+   saved since hold the undone state as far as the device knows, and how
+   to go on, without assuming that the user kept every earlier document.
+   The advice to destroy old sheets is reviewed for the time a recovery
+   can still be undone.
+3. The design says when the first round of checks is over with contacts
+   that cannot be reached, were deleted or do not answer. A contact that
+   does not answer never holds back the normal use of the identity
+   indefinitely.
+4. The state of the backup describes how the last backup agrees with the
+   state the device knows, and never suggests that the program can
+   vouch for the file's existence, its future readability or its being
+   up to date everywhere.
+5. The functional cases and the acceptance criteria include these
+   decisions.
+
+No further general study of the recovery is needed. The frozen normative
+texts are not changed yet, phase B is not started, nothing is pushed,
+merged, tagged or released, Stage 5 is not authorized, and PQ-2 stays
+open.

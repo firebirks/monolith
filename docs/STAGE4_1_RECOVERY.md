@@ -4,10 +4,15 @@ Status: phase A, design, 2026-12-19, on e723e49 and the documents that
 follow it. Nothing here is implemented. The owner authorized Stage 4.1
 in two phases (`DESIGN_QUESTIONS.md` section 17.10): this design, with
 the amendment of the specification it needs (ADR 0021, proposed), and
-then, once the owner approves both and the residual decisions of
-section 14, the implementation (phase B). Stage 5 is not authorized. No
-document says that Monolith is fit for sensitive communication before
-the independent review of PQ-2.
+then, once the owner approves both, the implementation (phase B). The
+owner decided on the residual decisions of the version committed first
+(fb629c8) and approved the direction of ADR 0021 in principle
+(`DESIGN_QUESTIONS.md` section 17.11); this version carries those
+decisions, answers what the owner asked about deletion (RD8) and the end
+of the wait (RD10), and lists what is left to decide (section 14). The
+normative text of ADR 0021 still needs the owner's explicit approval.
+Stage 5 is not authorized. No document says that Monolith is fit for
+sensitive communication before the independent review of PQ-2.
 
 ## 1. Goal and scope
 
@@ -22,24 +27,27 @@ In scope:
 - the recovery on the device: the rotation signed without any contact
   reached, when the backup's head and the sheet agree;
 - the check of each contact the identity held before it is shown the
-  new state, and what a check that finds a later event does;
+  new state, what a check that finds a later event does, and the end of
+  the wait by the user;
 - which contacts show a head: a contact of the backup by admitting the
-  backup's credential, any contact by pages (decision 3,
+  backup's credential, any contact by pages (decision 3, RD3,
   `STAGE4_FRONTENDS.md` section 23.3);
 - the change of transport keys that follows the recovery, switched at
   once;
-- readiness: the state of the backup and of the sheet, a request for a
-  backup after every change of keys, a check of the recovery material
-  with no lasting effect (decision 5);
-- the vault's payload, version 4, for the state above (decision 6,
-  section 11);
+- the confirmation before the first operation that would make the new
+  state public while contacts wait (RD2);
+- readiness: what the device knows of the last backup it saved and of
+  the sheet, a request for a backup after every change of keys, a check
+  of the recovery material with no lasting effect (decision 5, RD6, RD7);
+- the vault's payload, version 4, and what it keeps and erases (RD5,
+  RD8);
 - the words, the desktop and the CLI for all of it.
 
 Out of scope: the sheet as the anchor of the state (decision 8), a long
 code on the sheet (decision 9), recovery without a backup (P12, decision
 10), a single permanent sheet and the sheet in the backup (decision 11),
-any change of the Onion Service address (decision 12, section 9 analyses
-it), the command line's reading of secrets on Windows (a separate task
+any change of the Onion Service address (RD4: a future study of its
+own), the command line's reading of secrets on Windows (a separate task
 before the public beta), Stage 5.
 
 Constraints of the brief, for both phases: Rust 1.87; no `unsafe` in the
@@ -67,10 +75,12 @@ jobs; no push, merge, tag or release without the owner.
   right.
 - `finish_restoring` rotates with the sheet, keeping the transport keys,
   and begins a change of transport keys; the runtime then switches once
-  every accepted contact was sent the new keys.
+  every accepted contact was sent the new keys. The runtime can end a
+  change by force (`finish_key_change`); no front end offers it.
 - The words say that a contact must be online (`FINISH_NONE`, `RESTORE`),
   and the desktop, the CLI and the UI model refuse the end of a recovery
-  before a contact was reached.
+  before a contact was reached. After a recovery they tell the user to
+  destroy "your old sheet" (`SHEET_DESTROY_OLD`).
 
 The counting is a defect against the text of `PROTOCOL.md` section 19.3,
 which has the device dial its contacts with the backup's credential; it
@@ -86,9 +96,11 @@ rule the amendment changes.
   key state), or any contact sends the pages of section 4.8 (its head is
   their count). Nothing else shows a head.
 - **Pending contact**: a contact the identity held when it rotated, not
-  yet shown the rotation. A mark of the identity of the contact: deleting
-  the record keeps the mark, and a record of that identity made later
-  (by a card or a request) is pending.
+  yet shown the rotation. A mark on the contact's record: it ends when the
+  contact is shown the rotation, when the user deletes or blocks the
+  contact, when the contact authenticates a session with the new transport
+  keys (it then holds a card of the new state that the user gave it), and
+  when the user ends the wait.
 - **Backup party**: the backup's credential, its transport keys and the
   log up to its key state; what a pending contact is given.
 - **Old-keys party**: the credential of the new key state with the
@@ -101,16 +113,20 @@ rule the amendment changes.
   the session of a check it admitted, or on the session the device opens
   with the old-keys party right after pages that agree with its log and
   stop at or before the head it rotated from.
-- **First round**: after the rotation, one check of every pending
-  contact. No show happens before it is over.
+- **First round**: after the rotation, one counted attempt to check
+  every pending contact (section 4.4). No show happens before it is over.
 - **Shown**: anything signed since the restore was sent to a peer (an
   event, or a credential under a key state made since, in a handshake,
   an EndpointUpdate or a fetch answer), or a card of such a state was
   exported. Recorded durably before the bytes leave.
 - **Drop**: undoing everything signed since the restore, which nobody
-  was shown (section 4, T6a).
+  was shown (T6a).
+- **Ending the wait**: the user's decision to stop waiting for the
+  contacts still pending (section 4.5, RD10).
 
 ## 4. States and transitions
+
+### 4.1 States and transitions
 
 A restored identity is in one of these states. The first exists today;
 the second is new; the third is any identity; the fourth exists today and
@@ -119,7 +135,7 @@ gains one way in.
 | State | Stored | What the identity does |
 | --- | --- | --- |
 | Restoring | `restoring`, the heads shown | presents the backup party to everyone; dials its contacts; takes pages; signs nothing |
-| Recovered, telling its contacts | the events signed since the restore, the backup party, the old-keys party, the pending identities, `shown`, whether the first round is over | answers with the new transport keys; works with every contact that is not pending; gives pending contacts the backup party and nothing newer; checks and shows them |
+| Recovered, telling its contacts | the events signed since the restore, the backup party, the old-keys party, the pending marks, `shown`, where the first round stands, the sheets made and backups saved since the restore | answers with the new transport keys; works with every contact that is not pending; gives pending contacts the backup party and nothing newer; checks and shows them |
 | Active | as any identity | as today |
 | In conflict with itself | the evidence of the second history | rotates no more; goes on with the contacts that hold its rotation; shows the user both events |
 
@@ -133,66 +149,194 @@ gains one way in.
    | in pages (T3)    |  finish with the sheet (T4)   | drop: later event
    v                  v                               | found, nothing shown (T6a)
  In conflict  <--  Recovered, telling its contacts ---+
- with itself  (T6b)   |  ^ checks, shows, new contacts (T5, T7)
-                      |  |
+ with itself  (T6b)   |  ^ checks, shows, deletions, new contacts
+                      |  |  (T5, T5b, T7, D)
                       v
-                    Active  (nobody pending: T8)
+                    Active  (nobody pending: T8; the user ends the wait: T9)
 ```
 
 | | From | Trigger | Effect | Durable write |
 | --- | --- | --- | --- | --- |
 | T1 | (none) | restore of a backup saved by an Active or Restoring identity | Restoring | the new vault, in one creation, as today |
-| T1b | (none) | restore of a backup saved while Recovered | Restoring at the backup's head; the pending identities of that backup stay pending, with its backup party; `shown` set | the same |
+| T1b | (none) | restore of a backup saved while Recovered | Restoring at the backup's head; the contacts pending in that backup stay pending, with its backup party; `shown` set | the same |
 | T2 | Restoring | a contact shows a head | the head kept for condition 2; pages taken into the log | the head and the log |
 | T3 | Restoring | pages with a second history | in conflict with itself, as today | the evidence |
-| T4 | Restoring | the user finishes with a sheet: conditions 1, 3, 4 and 5 of section 19.3, and condition 2 as amended (no contact needed) | rotation signed; new sheet to confirm; old-keys party and successor signed, the switch made; every contact held now pending; the first round begins (at once, or once online); if no contact is held, Active at once | the rotation, the new kit, the change, both parties, the pending identities, in one write before anything is sent or answered |
-| T5 | Recovered | a show (section 3) to a pending contact, after the first round | events after its head, the credential of the new key state and the successor sent; no longer pending | `shown` and the pending identities, before the update is sent |
-| T6a | Recovered | a check: pages with an event after the head the device rotated from; `shown` not set | drop: every event signed since the restore, their authority keys and kits, the change and its new keys deleted; the pages taken against the log up to that head; Restoring again, answering with the backup's keys; the user is told that the sheets made since the restore are void, which sheet can now finish, and that backups saved since then hold the dropped state | one write: the log, the keys, the kits, the change, `restoring` |
+| T4 | Restoring | the user finishes with a sheet: conditions 1, 3, 4 and 5 of section 19.3, and condition 2 as amended (no contact needed) | rotation signed; new sheet to confirm; old-keys party and successor signed, the switch made; every contact held now pending; the first round not begun; if no contact is held, Active at once | the rotation, the new kit, the change, both parties, the pending marks, in one write before anything is sent or answered |
+| T5 | Recovered | a show to a pending contact, after the first round | events after its head, the credential of the new key state and the successor sent; no longer pending | `shown` and the mark, before the update is sent |
+| T5b | Recovered | a pending contact authenticates a session with the new transport keys | no longer pending; nothing is sent that it does not hold | the mark |
+| D | Recovered | the user deletes or blocks a pending contact | the record ends as any deletion or block; its mark goes with it | the record, in the write of the deletion |
+| T6a | Recovered | a check: pages with an event after the head the device rotated from; `shown` not set | drop: every event signed since the restore, their authority keys and kits, the change and its new keys deleted; the pages taken against the log up to that head; Restoring again, answering with the backup's keys; the notice of section 4.6 | one write: the log, the keys, the kits, the change, `restoring`, the record of the drop |
 | T6b | Recovered | the same, `shown` set | in conflict with itself; nothing more shown to any pending contact; the user sees both events | the evidence |
-| T7 | Recovered | anything signed since the restore is about to reach a peer that is not pending (a contact added after the rotation, an exported card), or the identity is ended | `shown` set | `shown`, before the bytes leave |
-| T8 | Recovered | no identity is pending any more | Active; both parties deleted | the pending identities, the parties |
+| T7 | Recovered | anything signed since the restore is about to reach a peer that is not pending (a contact added after the rotation, an exported card), or the identity is ended; the first time, after the user's confirmation (section 4.3) | `shown` set | `shown`, before the bytes leave |
+| T8 | Recovered | no contact is pending any more (T5, T5b, D) | Active; the backup party and the record of the recovery erased; the change of transport keys goes on as any | in the write that leaves none pending |
+| T9 | Recovered | the user ends the wait (section 4.5) | Active; the marks cleared; `shown` set; the change ended by force; the backup party and the record of the recovery erased | one write |
 
-Also:
+### 4.2 What the user sees
 
-- **The first round.** After the rotation, the device checks every
-  pending contact once before it shows the rotation to any of them; a
-  durable mark records that it is over. A contact holding a later event
-  can thus show it first: the device still asks every contact it can
-  reach, not only the first that answers. If the recovery was made
-  offline, the round is made once the device is online. A restart during
-  the round starts it again. Contacts added after the rotation do not
-  wait for it. A check made during the round shows nothing; once the
-  round is over, each show is made on a check of its own (the check that
-  ends the round included).
-- **A pending contact that opens a session.** After T4 it dials the old
-  keys, which the device no longer answers. Before T4 (Restoring) it is
-  answered with the backup's keys as today; nothing newer exists, and the
-  session shows no head.
-- **A contact added while Restoring** is held when the identity rotates,
-  so it is pending like the contacts of the backup. Its admission shows
-  no head before the rotation (decision 3), but after it a check of it
-  is as good as any: if it held the identity from elsewhere, with a later
-  event, it sends pages.
-- **A contact added after the rotation** is not pending: it gets the
-  card of the new transport keys and the new state at once (T7). One that
-  already held the identity from elsewhere (added on the lost device
-  after the backup) cannot be told apart (L7).
-- **Deleting a pending contact** stops the dials to it; its identity
-  stays pending. T8 therefore waits for it for good, which costs only
-  the two parties kept in the vault.
-- **Dropping the old transport keys by force** while contacts are
-  pending: allowed, as section 11.4 allows it, after the user is told
-  which contacts can then no longer be reached; they stay pending.
-- **A second move to new keys while Recovered**: allowed, as for any
-  identity; a later T6a drops it too.
-- **Ending the identity** while Recovered: allowed with the newest
-  sheet; it sets `shown` (T7). A pending contact gets the end only at a
-  show, with the rotation; if a check shows a later event, it gets
-  nothing (T6b).
-- **In conflict with itself** (T6b): the identity keeps its sessions,
-  messages and transfers with every contact that holds its rotation,
-  can be ended, and moves to new keys no more, as an identity in conflict
-  with itself does today. The words advise a new identity.
+The user is shown one of six states for a restored identity. They follow
+from the stored state alone, in this order of precedence, so that exactly
+one holds:
+
+| State shown | Holds when | What it says |
+| --- | --- | --- |
+| Identity in conflict | in conflict with itself (T3 or T6b) | that two different moves of the identity exist; both, side by side, as today; after T6b, which contacts follow this device and that the others are told nothing more; the advice to make a new identity |
+| Recovery undone | Restoring with the record of a drop (T6a) | the notice of section 4.6 |
+| Restore in progress | Restoring | that the identity was restored from a backup; the number of the sheet that can finish it; the heads contacts showed so far, if any; that the newest sheet finishes it on this device when the backup holds the last move |
+| Recovered on this device | Recovered, the first round not begun | that the recovery is finished on this device and the identity can be used; that N earlier contacts are not told yet, and will be once the device is online; that nothing else waits for them |
+| Telling earlier contacts | Recovered, the first round begun or over | how many earlier contacts were told and how many still wait, each with when it was last tried and what happened; how to end the wait (section 4.5) |
+| Earlier contacts told | Active, with the summary of a recovery the user has not dismissed | how many contacts were told, deleted by the user, or no longer waited for; then nothing more about the recovery |
+
+A state is never shown that the stored state does not hold: a recovery is
+called finished only after the write of T4, a contact told only after the
+write of T5, and the recovery undone only after the write of T6a.
+
+### 4.3 The confirmation before the first show (RD2)
+
+While an identity is Recovered, at least one contact is pending and
+`shown` is not set, the first operation the user asks for that would show
+the new state to someone waits for the user's confirmation.
+
+- The operations: showing, saving, copying or printing the identity's
+  card or an invitation; adding a contact by its card; accepting a
+  contact's request; ending the identity; ending the wait (whose own
+  confirmation includes this one, section 4.5). Nothing else asks: not a
+  message or a file to a contact added after the rotation (there is none
+  before `shown`), not the sheet, a backup, a move to new keys or the
+  check of the recovery material, none of which shows the new state.
+- Confirmed: `shown` is written before the operation shows anything, and
+  no later operation of this recovery asks again, since nothing is left
+  to become irreversible. Declined or abandoned: the operation is not
+  done, nothing is written, and the next such operation asks again,
+  because each is a new request of the user.
+- Not preselected: on the desktop a box that is not checked ("I
+  understand that this recovery can then no longer be undone"), a button
+  to go on that stays disabled until the box is checked, and the focus
+  and the Enter key on "Not now". In the CLI the operation goes on only
+  if the user types `yes`; an empty line, the end of the input or any
+  other answer stops it, and no option skips the question.
+- The words, with no cryptographic term (section 13): that the identity
+  is recovered on this device; that N earlier contacts are not told yet,
+  and how many were checked so far; that Monolith first checks with each
+  of them that the sheet used was the newest one; that if the user goes
+  on now, the recovery can no longer be undone if a check then finds that
+  the sheet had already been used, and that some earlier contacts could
+  then no longer talk to this identity; that waiting costs nothing else;
+  and that the question is not asked again for this recovery.
+
+### 4.4 The first round
+
+The first round lets a contact that holds a later event show it before
+any pending contact is shown the rotation. It never holds back the use of
+the identity: only the shows to pending contacts wait for it.
+
+- Who is in it: the contacts pending when it begins. It begins at T4 if
+  the device is online then, and otherwise as soon as it is; a start that
+  finds it begun and not over begins it again from the start.
+- What counts as an attempt: a dial that ended, whatever the outcome: the
+  contact admitted the backup party, sent pages, refused, did not answer
+  within the deadline of the handshake (at most 72 s, P13), or its
+  service or a circuit to it could not be reached. It counts only if this
+  device's Tor was ready when the dial began; a failure of this device's
+  own network does not count, and the contact is dialed again.
+- Who leaves it: a contact deleted or blocked, one that is no longer
+  pending (T5b), all of them when the user ends the wait.
+- When it is over: once every contact still in it has one counted
+  attempt. Dials run 4 at a time (`MAX_CONCURRENT_DIALS`), so once the
+  device is online the round lasts at most the deadline of one handshake
+  per 4 contacts that do not answer: 6 minutes for 20 such contacts, 5
+  hours in the worst case of 1000 contacts of which none answers. A
+  contact that never answers costs one attempt.
+- What waits for it: the shows to pending contacts. Nothing else: the
+  identity sends and receives with contacts added after the rotation, its
+  card can be shown (after the confirmation of section 4.3), backups,
+  sheets and moves work as for any identity. The user can also end the
+  wait at any time (section 4.5).
+- Stored: not begun, begun, over. Each show after the round is made on a
+  check of its own.
+
+### 4.5 Ending the wait (RD10)
+
+The user can stop waiting for the contacts still pending. It is the end
+of the change of transport keys "when the user says so" of `PROTOCOL.md`
+section 11.4, applied while contacts are pending.
+
+- Offered while the identity is Recovered and not in conflict, with at
+  least one contact pending. Never done by Monolith on its own, never at a
+  deadline, never preselected.
+- The confirmation lists every contact still pending, by name, with when
+  it was last tried and what happened then. It says, with no
+  cryptographic term, that:
+  - Monolith will tell these contacts of the recovery without first
+    checking with each of them that the sheet used was the newest one;
+  - each of them will have to accept the change on its own device before
+    the two can talk again, and Monolith can no longer do that for them;
+    giving them the new card by hand also works;
+  - if the sheet used had already been used, for example on the lost
+    device, these contacts may see the identity as in conflict and stop
+    talking to it, and this recovery can then no longer be undone;
+  - Monolith deletes what it kept to reach them the old way.
+
+  It has the same form as the confirmation of section 4.3: a box not
+  checked, a button disabled until it is, the focus on "Keep waiting"; in
+  the CLI only `yes` goes on.
+- Effects, in one write (T9): the pending marks are cleared, `shown` is
+  set, the change of transport keys is ended by force (the old transport
+  keys are erased; the commitment of the retired keys stays, as section
+  11.4 requires of any change), the backup party and the record of the
+  recovery are erased, and the identity is Active, with a summary for the
+  user.
+- Afterwards the contacts that were pending are reached as section 11.4
+  says of contacts that did not promote before the old keys were dropped:
+  the device dials them with the new keys, and each of their users is
+  asked to confirm them (rule 5); they can also fetch the new state with
+  their card of the old keys (section 18.2), which their users confirm
+  the same way; or the user gives them the new card by hand. Nothing is
+  kept about them beyond their records.
+
+### 4.6 The undone recovery (T6a)
+
+A drop happens only if the sheet used had already been used, or someone
+else moved the identity first, and nothing was shown yet. What the user
+is told, and how:
+
+- A notice that stays, across restarts, until the user dismisses it with
+  an explicit action; the state shown is "Recovery undone" until the user
+  finishes a recovery again.
+- What happened: a contact holds a later move of this identity, made
+  elsewhere, so the sheet used had already been used; nothing was sent to
+  anyone, and the recovery on this device was undone.
+- Which sheets no longer work: the number and the date of each sheet
+  made on this device since the restore, "if you still have them, you
+  can destroy them". Monolith cannot know of copies or of sheets printed
+  elsewhere, and says so.
+- Which backups hold the undone recovery: the date of each backup saved
+  from this device since the restore, "do not restore them; delete them
+  and their copies if you can". Monolith knows neither where they are now
+  nor of copies made since, and says so; the check of the recovery
+  material (section 10) tells whether any backup file holds the undone
+  recovery, so the user need not have kept track of them.
+- How to go on: finish again with sheet number N or a later one, the
+  sheet of the move the contact showed. If the user has no such sheet,
+  someone else made that move, perhaps with a copy of the sheet: the
+  identity cannot be recovered, and the user is advised to make a new
+  identity and tell its contacts. Once finished, save a new backup.
+- The words never assume that the user kept every earlier sheet or
+  backup.
+
+The words about sheets while a recovery can still be undone (`shown` not
+set and contacts pending) change:
+
+- After T4 the user is told to destroy the sheet just used, by its
+  number: it will never work again, whatever happens.
+- They no longer say "your old sheet". They say to keep any other
+  recovery sheet of this identity the user may hold until the earlier
+  contacts are told, because if the recovery is undone the sheet of a
+  later move may be needed.
+- The new sheet is written down and checked as usual; the user is told
+  that if the recovery is undone, Monolith says so and this sheet stops
+  working.
+- Once the recovery can no longer be undone (`shown` set, or T8), one
+  notice says that any older sheet of this identity can now be destroyed.
 
 ## 5. Offline and back online
 
@@ -211,18 +355,21 @@ Offline, at the restore or for good:
   the sheet as an anchor.
 - Everything that needs no network works as for any identity: the
   identity, its contacts and their history, the sheet, the backup, the
-  check of the recovery material, the card for new contacts.
+  check of the recovery material, the card for new contacts (after the
+  confirmation of section 4.3).
 - Nothing expires. An identity can stay Recovered with every contact
-  pending for as long as the user stays offline.
+  pending for as long as the user stays offline; the first round has not
+  begun, and the state shown is "Recovered on this device".
 
 Back online:
 
 - The Onion Service is published as today, answering with the new
   transport keys.
-- The first round checks every pending contact once. Then each pending
-  contact is checked again on the schedule of queued messages, and shown
-  the rotation at its first check that allows it (T5), until it is shown
-  or the user deletes it; the user can ask for a check at once.
+- The first round begins (section 4.4). Then each pending contact is
+  checked again on the schedule of queued messages, and shown the
+  rotation at its first check that allows it (T5), until it is shown, the
+  user deletes it, or the user ends the wait; the user can ask for a
+  check at once.
 - Contacts added after the rotation work at once; nothing about them
   waits for the round.
 - Each check ends in T5 (the common case), T6a or T6b. T6a and T6b
@@ -233,9 +380,9 @@ Back online:
 | Case | What happens | What the user is told |
 | --- | --- | --- |
 | The identity never had contacts | T4 with nobody pending: Active at once, offline included. | the recovery is finished |
-| No contact can be reached | T4; every contact pending. The identity is usable at once with new contacts; the pending ones are checked when reached. | the recovery is finished; N contacts are not yet told; nothing else waits for them |
-| Every earlier contact is gone for good | as above; they stay pending for good. Each costs one dial on the schedule until the user deletes it; the identity stays Recovered, which costs nothing else. | the same, with when each was last tried |
-| New contacts after the recovery | they get the new state and the new transport keys at once. From the first, a later event found by a check is T6b, not T6a. | once, at the first new contact while contacts are pending: what that means (RD2) |
+| No contact can be reached | T4; every contact pending. The identity is usable at once with new contacts, after one confirmation; the pending ones are checked when reached. | the recovery is finished; N contacts are not yet told; nothing else waits for them |
+| Every earlier contact is gone for good | as above; each costs one dial on the schedule. The user can delete them, or end the wait (section 4.5); either erases what was kept for them. | the same, with when each was last tried, and both ways out |
+| New contacts after the recovery | they get the new state and the new transport keys at once, after the confirmation of section 4.3 for the first operation that shows it. From then on, a later event found by a check is T6b, not T6a. | the confirmation, once |
 | The user stays offline for good | Recovered, with everything local working; the checks wait. | the recovery is finished on this device; the contacts will be told when it is online |
 
 Limits that cannot be removed while the guarantees of ADR 0019 and of
@@ -255,8 +402,9 @@ section 19.3 are kept:
   the later one never see from this device, and mark as a conflict if
   they see both through another device.
 - **L4. Continuity with each contact the identity held needs that
-  contact reached once.** Until then it cannot reach the identity and is
-  told nothing.
+  contact reached once,** by a check, by the new keys after the end of
+  the wait, or by a card by hand. Until then it cannot reach the
+  identity and is told nothing.
 - **L5. The thief of the old device or of the backup keeps the backup's
   transport keys and the Onion Service key.** A pending contact that
   dials the identity reaches only the thief, if the thief runs the
@@ -265,15 +413,21 @@ section 19.3 are kept:
 - **L6. A contact whose active transport keys for the identity are no
   longer the backup's** (the keys changed after the backup) refuses the
   backup's credential without pages: it cannot be checked and stays
-  pending. A card handed to its user out of band is the way.
+  pending until the user gives it a card by hand, deletes it, or ends the
+  wait.
 - **L7. A contact added after the rotation that already held the
   identity from elsewhere** (added on the lost device after the backup,
-  or reached by a thief) is not told apart from a new contact. If it
-  holds a later event, it marks a conflict when it is shown the
-  rotation. That needs a used sheet or a rotation by someone else (L2).
+  reached by a thief, or deleted by the user while pending and added
+  again) is not told apart from a new contact. If it holds a later event,
+  it marks a conflict when it is shown the rotation. That needs a used
+  sheet or a rotation by someone else (L2).
 - **L8. A race inside one session.** A later event that reaches a
   contact during the session of its check, from another device, is not
   seen by the check.
+- **L9. The contacts the user stopped waiting for** are shown the new
+  state without a check, as today every contact not reached before the
+  rotation is: if the sheet had been used, those that hold the later
+  event mark a conflict.
 
 ## 7. Functional cases
 
@@ -294,14 +448,23 @@ the head of the backup.
 | 9 | any | of another identity, or mistyped | any | refused by the check bytes | the same |
 | 10 | at the head | none (the kit was declined) | any | cannot rotate | the same; the identity stays Restoring and usable as today |
 | 11 | at the head; device stolen, sheet safe | newest | some | finished once one answered; the thief cut off contact by contact | finished on the device; new contacts never see the old keys; each contact held cut off from the thief at its show (L5 until then) |
-| 12 | at the head; thief rotated first with a copy of the newest sheet | newest (now used) | some holding the thief's k+1 | `Used` once one answered: lost | finished on the device; dropped at the first check that meets the thief's move (T6a); the sheet is then `Used`: lost, as today |
+| 12 | at the head; thief rotated first with a copy of the newest sheet | newest (now used) | some holding the thief's k+1 | `Used` once one answered: lost | finished on the device; dropped at the first check that meets the thief's move (T6a); the sheet is then `Used`: lost, as today, and the notice says so |
 | 13 | at the head | newest | a contact whose active keys for the identity changed after the backup | that contact refuses the backup's credential | the same, and it stays pending (L6) |
 | 14 | at the head | newest | contacts added after the restore only | they unlock the recovery (O1) | they never count; the recovery needs none; they are pending if held at the rotation, and shown after the first round |
 | 15 | the same backup restored on two devices | newest on both | some | both rotate where they reach first | both finish on the device; the second to check a contact the first one showed finds its rotation: T6a (it is then Restoring at a head whose sheet the first device printed) or T6b |
 | 16 | behind | used (k) | a contact added on the lost device after the backup, holding k+1, added again while Restoring | it gives pages (study, experiment 3) | the same: its pages count, and the used sheet is `Used` |
-| 17 | behind | used (k) | the same contact added again after the rotation | (no such state) | it is shown the rotation at once and marks a conflict (L7) |
-| 18 | at the head | newest | a pending contact deleted, then added again by its card | (no such state) | still pending: checked before it is shown |
+| 17 | behind | used (k) | the same contact added again after the rotation | (no such state) | the confirmation of section 4.3 first; then it is shown the rotation and marks a conflict (L7) |
+| 18 | at the head | newest | a pending contact deleted, then added again by its card | (no such state) | nothing was kept of it: a contact added after the rotation, with the confirmation of section 4.3 if nothing was shown yet (L7) |
 | 19 | a backup saved while Recovered, restored | the sheet made at the recovery | some still pending in it | (no such state) | T1b: Restoring at that head; finishing is a new rotation; the pending ones are checked with the older backup party; a later event is T6b, never a drop |
+| 20 | at the head | newest | some pending; the user shows the card first | (no such state) | the confirmation; declined: nothing written or shown; confirmed: `shown` set, the card shown, no later question |
+| 21 | at the head | newest | some pending; the user adds a new contact, then another | (no such state) | one confirmation, at the first; the second is added without a question |
+| 22 | at the head | newest | some pending, none ever reachable | refused until one answers | the round ends after one counted attempt each; the identity works throughout; the user deletes them or ends the wait |
+| 23 | at the head | newest | some pending; this device's Tor not ready | (no such state) | no attempt counts; the round waits for the network; the state shown is "Recovered on this device" |
+| 24 | at the head | newest | some pending; the user ends the wait | (no such state) | the list and the confirmation; T9; they are dialed with the new keys, which their users confirm, or they fetch them with their card |
+| 25 | at the head | newest | some pending; the user deletes the last one | (no such state) | T8 in the write of the deletion: the backup party and the record of the recovery erased |
+| 26 | at the head | newest | a pending contact given the new card by hand, which dials the new keys | (no such state) | no longer pending (T5b) |
+| 27 | behind | used (k) | as 6, dropped | (no such state) | the notice of section 4.6, after a restart too, until dismissed; the sheets and backups since the restore listed; the check of a backup saved since says that it holds the undone recovery |
+| 28 | at the head | newest | some pending; a restart during the round | (no such state) | the round begins again; nothing is shown before it is over |
 
 ## 8. Transport keys after the recovery
 
@@ -324,15 +487,20 @@ what ends their use.
 - While contacts are pending, the device answers no fetch under the old
   transport keys (ADR 0021, text F). Since the switch, requests under the
   new keys are distinct and are answered as any.
-- The old keys and the backup's credential stay in the vault while any
-  identity is pending (T8).
+- The old keys stay in the vault while any contact is pending, and then
+  until every accepted contact confirmed a session with the new keys, as
+  for any change. Ending the wait (section 4.5) ends the change at once
+  and erases them; the contacts that had not promoted are then reached as
+  section 11.4 says, through the new keys, which their users confirm.
 
-## 9. The Onion Service address (decision 12)
+## 9. The Onion Service address (decision 12, RD4)
 
-The analysis the owner asked for. Nothing in this area changes without
-the owner's decision; phase B keeps the address.
+The owner decided to keep the address in Stage 4.1 and to study its
+change separately, with particular attention to the recovery after the
+theft of a device (`DESIGN_QUESTIONS.md` section 17.11). Phase B keeps
+the address. The analysis below is what that study starts from.
 
-**Keeping the address** (today, and the proposal for Stage 4.1):
+**Keeping the address** (today, and Stage 4.1):
 
 - Continuity: every contact keeps dialing the same address; nothing to
   confirm.
@@ -345,8 +513,8 @@ the owner's decision; phase B keeps the address.
   rotation, the thief answers as the identity (L5). After the show and
   the promotion, the thief can only make dials fail: a loss of
   availability, not of authenticity.
-- User interface: nothing new. A notice can say that a thief can make
-  the identity hard to reach.
+- User interface: nothing new. A notice says that a thief can make the
+  identity hard to reach.
 - The old device: if it comes back, it publishes the address and dials
   with the old state. Contacts that followed the rotation refuse its
   credential (an older key state): they send it pages, which it does not
@@ -355,7 +523,7 @@ the owner's decision; phase B keeps the address.
   history and they mark the identity in conflict (L3). Otherwise it
   disturbs only reachability. The user is told to delete its profile.
 
-**Changing the address at the recovery:**
+**Changing the address at the recovery** (the future study):
 
 - Continuity: a credential with another endpoint takes effect for
   dialing only once each contact's user confirms it (`PROTOCOL.md`
@@ -372,50 +540,54 @@ the owner's decision; phase B keeps the address.
 - Cost: the core has no operation that changes the endpoint; a new Onion
   Service key, its publication, a credential with the new endpoint, the
   confirmation flow at contacts, the vault, both front ends, and the
-  protocol's text on an endpoint change after a recovery. It is a stage
-  of its own.
+  protocol's text on an endpoint change after a recovery.
 
-Proposal: keep the address in Stage 4.1, say L5 to the user, and study
-the change with the owner's decision (RD4).
+## 10. Readiness for a recovery (decision 5, RD6, RD7)
 
-## 10. Readiness for a recovery (decision 5)
+**The last backup saved from this device**, per identity. What it
+describes is whether that backup agrees with the state this device knows
+now; it says nothing of the file itself. From marks the vault keeps of
+the last backup saved here (section 11):
 
-**State of the backup**, per identity, from marks the vault keeps of
-the last backup saved on this device (section 11):
+- "It matches this identity as this device knows it now": no move to new
+  keys, no change of connection keys, no contact added or removed, and
+  the same stage of a recovery, since it was saved;
+- "This identity changed after it": what changed, in words ("you moved
+  to new keys after it", "3 contacts were added after it", "your
+  connection keys changed after it", "it was saved before your earlier
+  contacts were told");
+- "It holds a recovery that was undone": after T6a, for every backup
+  saved since the restore;
+- "Monolith has no record of a backup saved from this device": since the
+  profile was made, restored, or opened by Stage 4.1 for the first time.
 
-- up to date: no move to new keys, no change of connection keys and no
-  contact added or removed since;
-- behind: what happened since, in words ("you moved to new keys after
-  it", "3 contacts were added after it", "your connection keys changed
-  after it");
-- none: no backup was saved from this profile since it was made or
-  restored.
-
-The device knows only the backups it saved. Whether the file still
-exists, where it is, and whether it can still be read cannot be known
-here; the words say so.
+The date of that backup is shown with it. One sentence is always shown
+beside it: Monolith cannot know whether the file still exists, whether
+it can still be opened, or whether the identity changed on another
+device; the check of the recovery material is how to look at a file. No
+word says that a backup is safe, up to date or sufficient.
 
 **State of the sheet**, per identity: confirmed (its number), waiting for
 confirmation, declined (the identity cannot move to new keys or be
 recovered), none (a session that saves nothing).
 
-**Backup after every change of keys**: after a move to new keys, the end
-of a recovery and the end of a change of connection keys, the identity
-asks for a new backup. "Later" keeps a notice on the identity, in the
-desktop's list of what needs the user and in the CLI's `status`, until a
-backup is saved. No backup is written anywhere automatically, and no
-cloud or outside service is offered.
+**Backup after every change of keys** (RD6): after a move to new keys,
+the end of a recovery and the end of a change of connection keys, the
+identity asks for a new backup. "Later" keeps a notice on the identity,
+in the desktop's list of what needs the user and in the CLI's `status`,
+until a backup is saved. No backup is written anywhere automatically, and
+no cloud or outside service is offered.
 
-**Check of the recovery material** ("Check my backup and sheet"): the
-user picks a backup file, types its passphrase and, if they wish, the
-code of a sheet. The device, without network, opens the backup in memory
-and compares:
+**Check of the recovery material** (RD7, "Check my backup and sheet"):
+the user picks a backup file, types its passphrase and, if they wish,
+the code of a sheet. The device, without network, opens the backup in
+memory and compares:
 
 | What is checked | Result said |
 | --- | --- |
 | the passphrase opens the file | yes / no |
 | each identity of the profile is in the backup | present / missing |
-| the backup's head against the device's | the same / behind by N moves / a different history (a second history: told as such) / ahead (a backup from a device that moved further) |
+| the backup's head against the device's | the same / behind by N moves / a different history (a second history: told as such) / a recovery undone on this device (after T6a) / ahead (a backup from a device that moved further) |
 | contacts | how many of today's contacts the backup lacks |
 | connection keys | the same / changed after the backup |
 | the sheet typed | its check bytes; the identity it belongs to; whether it is the sheet of the device's current head (number N), an earlier used one (number M), or none the device knows |
@@ -426,12 +598,14 @@ this device last saw the identity (on a lost device, or by a thief);
 whether the paper sheet and the file will still be readable and kept
 apart; whether someone copied them; whether the contacts are reachable.
 
-It signs nothing, writes nothing, uses no sheet, publishes nothing and
-needs no network. The secrets it reads are zeroized when it ends. It
-takes the time of the backup's key derivation, which the words say
-first.
+It signs nothing, writes nothing (no result is recorded), uses no sheet,
+publishes nothing and needs no network. The secrets it reads are
+zeroized when it ends. It takes the time of the backup's key derivation,
+which the words say first.
 
-## 11. The vault (decision 6)
+## 11. The vault (decision 6, RD5, RD8)
+
+### 11.1 Payload version 4
 
 The payload of the vault (version 3, `STORAGE.md` section 3.4) has typed
 records and refuses any version or record it does not know; it has no
@@ -440,27 +614,118 @@ restart that forgot a pending contact would show it the new state, and
 it must travel in backups (T1b). Holding it in memory, or in a file
 beside the vault, would break one or the other.
 
-Proposal: payload version 4. It adds, per identity:
+Payload version 4, which the owner approved (RD5), adds:
 
-- while Restoring: the head each contact showed, and whether it was a
-  contact of the backup;
-- while Recovered: the pending identities (32 bytes each, deleted ones
-  included), the backup party (its credential, 5079 bytes, its transport
-  secret and its log count), the head the device rotated from, `shown`,
-  and whether the first round is over; the old-keys party is the change
-  of transport keys, which version 3 already holds;
-- always: the readiness marks: the log count, the change of transport
-  keys and a digest of the contacts' identities at the last backup
-  saved, and whether a backup was asked and postponed.
+- per contact record: the head it showed while the identity is Restoring
+  (a presence byte and a count, and whether it was by admission or by
+  pages); the pending mark while the identity is Recovered (one byte);
+- per identity while Recovered: the backup's credential (5079 bytes),
+  the count of the head the device rotated from, `shown`, the stage of
+  the first round, the number and date of each sheet made since the
+  restore (at most 16 kept, then a count) and the date of each backup
+  saved since the restore (at most 32 kept, then a count). The old
+  transport keys and the old-keys party are the change of transport
+  keys, which version 3 already holds;
+- per identity after a drop: the record of the drop (its date, and the
+  two lists above) until the user dismisses the notice;
+- per identity after a recovery: the summary of section 4.2 (three
+  counts) until the user dismisses it;
+- per identity always: the marks of the last backup saved from this
+  device (its date, the log count, the commitment of the transport keys,
+  the stage of a recovery, and two counts of contacts added and removed
+  since), and whether a backup was asked for and postponed.
 
-Consequences: the product reads versions 3 and 4 and writes 4, so a
-profile opens as before and is written as 4 at its first change; a
-backup made by Stage 4.1 cannot be opened by an earlier build, which no
-one has (nothing was released). The size grows by about 5.2 KB, plus 32
-bytes per pending identity, per identity while Recovered, and by tens of
-bytes otherwise. `STORAGE.md` section 3.4 and the payload's tests and
-fuzz seeds follow. No change to the file's envelope, its encryption or
-its key derivation.
+Size: at most about 5.6 KB per identity while Recovered, 1 to 10 bytes
+per contact, and under 100 bytes per identity otherwise; with the 8
+local identities at most about 45 KB in all.
+
+### 11.2 Deleting a pending contact, and what is kept (RD8)
+
+The owner asked for a precise semantics of deletion, with no data kept
+longer than needed. The answers:
+
+- **What stays in the vault when a pending contact is deleted.** Nothing
+  of it in the state of the recovery: its pending mark is a byte of its
+  record and goes with it, in the write of the deletion. The rest of the
+  record follows the deletion of today (`STORAGE.md` section 6): what the
+  user chooses about its queued messages, its history and its transfers,
+  and whether its identity stays on the block list. Blocking keeps its
+  identity on the block list as any block does, and nothing else of the
+  recovery.
+- **What would let it be recognized.** While pending: its record, as for
+  any contact, with the pending byte. After the deletion: nothing in the
+  state of the recovery. A contact of the same identity added later is a
+  contact added after the rotation (L7); adding it while nothing was shown
+  asks the confirmation of section 4.3.
+- **What earlier material is kept.** For all pending contacts together,
+  not for each: the backup's credential (public: what those contacts
+  already hold), the old transport keys (a secret, held as part of the
+  change of transport keys; it is the secret a thief of the backup holds
+  too, so keeping it gives that thief nothing), the count of the head the
+  device rotated from, and the dates of the sheets made and backups saved
+  since the restore. The events of the log are the identity's own and
+  stay, as for any identity.
+- **When it is erased for good.**
+  - The backup's credential and the record of the recovery: in the write
+    that leaves no contact pending (T8, after a show, a deletion or a
+    block), at the end of the wait (T9), and with the identity.
+  - The old transport keys: at the end of the wait; otherwise when the
+    change of transport keys ends as any change does, once every accepted
+    contact confirmed a session with the new keys, or when the user ends
+    it.
+  - A drop (T6a) erases everything made since the restore and keeps the
+    record of the drop until the user dismisses its notice.
+  - In conflict with itself (T6b), the backup's credential stays while a
+    contact is pending, since none of them may be shown anything; the
+    user ends it by deleting those contacts or the identity.
+  - The summary of a recovery: when the user dismisses it.
+
+  Erased means removed from the vault by the next write and zeroized in
+  memory. Copies in older backups, in other files and in freed disk
+  blocks are not reached, as for any deletion (`STORAGE.md` section 6).
+- **What it means for privacy.** While contacts are pending, whoever
+  opens the vault learns which contacts were not told yet and the dates
+  of the sheets made and backups saved since the restore; no file name
+  or place is kept. A deleted contact leaves nothing of the recovery. A
+  backup saved while contacts are pending holds the same, by design
+  (T1b).
+- **The quotas.** The state is the user's own: T4 is a rotation, which
+  may use the vault up to its end (`RESOURCE_LIMITS.md` section 14.4),
+  and it checks the room for everything it writes before it signs, so a
+  vault without room refuses the recovery with nothing signed, as it
+  refuses a move. The lists are bounded (16 sheets, 32 backups), the bytes
+  per contact are counted in each record's encoding, and a contact added
+  is refused at the limit of 28 MiB less 64 KiB as today. Nothing of this
+  state is ever cut to make room.
+- **After the end of the wait (RD10).** No contact is pending; the
+  backup's credential, the record of the recovery and the old transport
+  keys are erased in the same write; the commitment of the retired keys
+  stays, 32 bytes, as section 11.4 requires of any change; the summary
+  stays until dismissed. Nothing is kept about the contacts that were
+  pending beyond their records.
+- **What the user is told.** The recovery view lists the pending
+  contacts. Deleting one says, before the deletion, that it was not told
+  of the recovery, that Monolith then forgets that too, and that if it
+  is added again it is told as a new contact would be, without the check.
+  When the last one goes, one notice says that all earlier contacts were
+  told or removed, and that Monolith no longer keeps what it needed to
+  reach them the old way. The confirmation of the end of the wait says
+  the same of the contacts it lists. What a backup holds (the words of
+  the backup, `STAGE4_FRONTENDS.md` section 8) gains one sentence: a
+  backup saved while contacts wait holds the list of those contacts.
+
+### 11.3 Migration, and the compatibility of backups (RD5)
+
+| Situation | What happens |
+| --- | --- |
+| A profile of Stage 4 (payload 3) opened by Stage 4.1 | read as before; no state of a recovery; no marks of a backup ("Monolith has no record of a backup saved from this device"); written as payload 4 at its first change |
+| A profile of Stage 4 opened and not changed | stays payload 3 on disk; a backup saved from it is a copy of that file, payload 3 |
+| A backup made by Stage 4 restored by Stage 4.1 | restores as today (T1); the new profile is written as payload 4 |
+| A profile or backup of payload 4 opened by Stage 4 or earlier | refused as a payload version it does not know (`STORAGE.md` section 3.4); nothing on disk is changed |
+| Going back to Stage 4 | only with a backup saved before the first change made by Stage 4.1 |
+| The file's envelope, its encryption, its key derivation, the kit file, the message store and the transfer store | unchanged |
+
+Nothing was released, so no user holds a profile of an earlier build.
 
 ## 12. Changes by component (phase B)
 
@@ -472,52 +737,65 @@ its key derivation.
     and admission only on a session this device opened with the backup
     party, by a contact of the backup;
   - `rotates()` lets a restoring identity rotate with no head shown;
-  - `finish_restoring` signs the rotation, the old-keys party and the
-    successor, and switches, in one write; the pending identities and the
-    backup party are kept;
+  - `finish_restoring` checks the room, signs the rotation, the old-keys
+    party and the successor, and switches, in one write; the pending marks
+    and the backup party are kept;
   - `presented()`, `card_with()`, `current_update()`, `update_for()` and
     `dial_plan()` give a pending contact only the backup party, and the
     old-keys party at a show;
   - `shown` is written before any path sends anything signed since the
-    restore, own card export and the end of the identity included;
+    restore, own card export and the end of the identity included; the
+    operations of section 4.3 return a distinct refusal until the user
+    confirms;
   - `take_own_page()` also takes pages from a pending contact after the
     rotation, against the log up to the head rotated from, and ends in
     T5, T6a or T6b;
   - the drop of T6a: log, authority keys, kits and change back to the
-    restoring state, in one write.
-- `contacts.rs`: pending marks by identity, surviving deletion.
+    restoring state, with the record of the drop, in one write;
+  - the end of the wait (T9), on `finish_change` by force.
+- `contacts.rs`: the pending mark on the record; deletion and block end
+  it; T5b on a session of the new keys.
 - The fetch responder answers no request under the old transport keys
   while contacts are pending.
-- `runtime`: the first round at once after the rotation or once online,
-  and again after a restart if it was not over; then checks on the
-  schedule of queued messages; `restore_progress` says, contact by
-  contact, pending (when last tried), shown, or added after the
-  rotation; events for the pending set, the drop and the conflict; the
-  marks of `save_backup`; the backup request after changes of keys; the
-  check of the recovery material, read-only.
+- `runtime`: the first round (section 4.4), with attempts counted only
+  when Tor is ready, and again after a restart if it was not over; then
+  checks on the schedule of queued messages; `restore_progress` says,
+  contact by contact, pending (when last tried, what happened), shown,
+  or added after the rotation; events for the pending marks, the drop
+  and the conflict; the marks of `save_backup`; the backup request after
+  changes of keys; the check of the recovery material, read-only; the
+  confirmation and the end of the wait as commands.
 
 **Storage** (`monolith-storage`): payload version 4 (section 11).
 
-**UI model** (`monolith-ui-model`): the words of section 13; the
-recovery view with the button to finish on the device, the list of
-contacts with their state, the drop and the conflict; the readiness of
-each identity; the backup request with "Later"; the check dialog; the
-fuzz target `ui_model_sequence` with the new commands.
+**UI model** (`monolith-ui-model`): the six states of section 4.2; the
+words of section 13; the recovery view with the button to finish on the
+device, the list of contacts with their state, the end of the wait, the
+drop and the conflict; the confirmation of section 4.3 in front of every
+operation it covers; the readiness of each identity; the backup request
+with "Later"; the check dialog; the fuzz target `ui_model_sequence` with
+the new commands.
 
-**Desktop**: the same screens; the pictures of the fixtures for each new
-screen, three sizes, two themes.
+**Desktop**: the same screens and dialogs, with the confirmations not
+preselected; the pictures of the fixtures for each new screen, three
+sizes, two themes.
 
 **CLI**: `identity recover <n>` asks the contacts for `--wait` seconds
-when online and then finishes with what the device holds, with no
-contact needed; `--now` skips the wait. New: `profile check <backup
-file>` for the check of the recovery material, the passphrase and the
-code typed when asked. `status` and `identity show` say the state of the
-backup and of the sheet and the pending contacts. On Windows the CLI
-still reads no secret.
+when online and then finishes with what the device holds, with no contact
+needed; `--now` skips the wait; `--stop-waiting` ends the wait after its
+confirmation; `--dismiss` dismisses the notice of a drop or the summary.
+New: `profile check <backup file>` for the check of the recovery
+material, the passphrase and the code typed when asked. `identity card`,
+`contact add`, the acceptance of a request and `identity end` ask the
+confirmation of section 4.3 when it applies. `status` and `identity
+show` say the state of section 4.2, the last backup and the sheet, and
+the pending contacts. On Windows the CLI still reads no secret.
 
 **Documents**: once ADR 0021 is approved, `PROTOCOL.md`,
 `SECURITY_INVARIANTS.md` and `IDENTITY_LIFECYCLE.md` as it says;
-`STORAGE.md`; `THREAT_MODEL.md` (L2, L5, L7); the report of the stage.
+`STORAGE.md` (payload 4, deletion, backups); `RESOURCE_LIMITS.md`
+section 14.4; `THREAT_MODEL.md` (L2, L5, L7, L9); the report of the
+stage.
 
 ## 13. Words that change
 
@@ -529,27 +807,49 @@ still reads no secret.
   has that move must be reached.
 - `FINISH` gains what happens to the contacts: each is told once it is
   reached, and nothing waits for them.
-- New: the state of each contact the identity held; the drop ("The
-  sheet you used had been used before. Nothing was sent. Destroy the
-  sheets printed since the restore, and delete the backups saved since
-  then; finish again with sheet number N or a later one."); the
-  readiness texts; the backup request; the check's results and its
-  "cannot be checked here" list; L5 in one sentence.
+- `SHEET_RECOVERED` and `SHEET_DESTROY_OLD`, after a recovery that can
+  still be undone: destroy the sheet just used, named by its number; keep
+  any other sheet of this identity until the earlier contacts are told;
+  this new sheet stops working if the recovery is undone. Later, one
+  notice: older sheets can now be destroyed.
+- The words of the last backup (section 10), with the sentence that is
+  always shown, and of the backup request.
+- New, all without cryptographic terms: the six states of section 4.2;
+  the confirmation of section 4.3; the confirmation of the end of the
+  wait (section 4.5); the notice of a drop (section 4.6); the sentence of
+  the deletion of a pending contact and the notice once none is pending
+  (section 11.2); the check's results and its "cannot be checked here"
+  list; L5 in one sentence.
 
-## 14. Decisions for the owner
+The texts are drafted with the implementation, in `words.rs`, and are
+tested as the words of Stage 4 are (both front ends say the same
+sentences).
+
+## 14. Decisions
+
+The decisions of the version committed first, as the owner took them on
+2026-12-19 (`DESIGN_QUESTIONS.md` section 17.11):
+
+| | Decision | Taken |
+| --- | --- | --- |
+| RD1 | ADR 0021 | direction approved in principle; the normative text needs the owner's explicit approval, after this revision |
+| RD2 | New contacts while contacts are pending | the identity is usable with them at once; the first operation that makes the new state public asks an explicit confirmation, not preselected, without cryptographic terms, once (section 4.3) |
+| RD3 | Pages count, admission by a contact added after the restore does not | approved |
+| RD4 | The Onion Service address | kept in Stage 4.1; its change is a separate future study, with attention to recovery after a theft |
+| RD5 | Payload version 4 | approved: read 3, write 4, envelope, encryption and key derivation unchanged; migration and compatibility in section 11.3 |
+| RD6 | Which events ask for a backup | all three, with "Later" and a persistent notice; no automatic backup to an outside service |
+| RD7 | The check of the recovery material | no lasting effect; no result recorded |
+| RD8 | Pending contacts | the principle approved; the semantics of deletion in section 11.2, for the owner's approval |
+| RD9 | Suggesting to add an old contact's card again | approved, as words on the recovery screen |
+| RD10 | Ending the change of keys while contacts are pending | approved in principle; explicit confirmation listing the contacts, no automatic execution, no default, no deadline; the semantics in section 4.5, for the owner's approval |
+
+What is left to decide:
 
 | | Decision | Proposal |
 | --- | --- | --- |
-| RD1 | Approve ADR 0021: the texts A to G and the references of H (`PROTOCOL.md` 19.3, 4.7, 4.8, 8.8, 11.4 twice, 16.4, 18.2; S77; `IDENTITY_LIFECYCLE.md` 6.2, 6.3 and 8) | approve; nothing that depends on it is implemented before |
-| RD2 | A contact added after the rotation while contacts are pending gets the new state at once (decision 2). Tell the user, once, that a used sheet can then no longer be repaired? | at once, with one notice at the first such contact; no confirmation asked |
-| RD3 | Pages from a contact added after the restore count toward the head before the rotation (they are signed events that can only show more), while its admission does not: a reading of decision 3 | approve |
-| RD4 | The Onion Service address | kept in Stage 4.1; the change studied separately (section 9) |
-| RD5 | The vault payload version 4 (section 11) | approve |
-| RD6 | Which events ask for a new backup | a move to new keys, the end of a recovery, the end of a change of connection keys |
-| RD7 | The check of the recovery material records its result? | no: it writes nothing, so it has no lasting effect; the indicators come from the marks of section 11 |
-| RD8 | Pending contacts that never return | they stay pending, checked on the schedule of queued messages until deleted; a deleted one stays pending by identity, without dials |
-| RD9 | The suggestion to add the card of an old contact again when the backup is behind (the study's assistance by contacts): in scope? | yes, as words on the recovery screen only |
-| RD10 | Forcing the end of the change of transport keys while contacts are pending | allowed after a warning that names them |
+| RD11 | A pending contact the user deleted and then adds again | nothing is kept of it: it is a contact added after the rotation, and the confirmation of section 4.3 applies if nothing was shown yet. The alternative keeps a salted 32-byte digest of its identity until the rotation is shown, so that adding it again makes it pending and checked first: one more thing kept after a deletion, for a narrow case |
+| RD12 | The contacts that were pending, after the end of the wait | reached as section 11.4 says after a forced end: dialed with the new keys, which their users confirm, or by a fetch with their card. The alternative, never dialing them, needs a rule beside section 11.4 and leaves them to a card by hand |
+| RD13 | What the record of a drop keeps of the backups saved since the restore | their dates only; the check of the recovery material tells which files hold the undone recovery. The alternative also keeps their file names, which helps to find them and says more about the user's files |
 
 ## 15. Acceptance criteria
 
@@ -577,37 +877,74 @@ otherwise.
    only on the session of a check, after the first round; `shown` is
    durable before the first byte of anything signed since the restore
    leaves (fault injection on the write).
-6. Cases 18 and 19: a deleted pending contact added again is still
-   pending; a backup saved while Recovered restores as T1b and never
-   drops.
-7. Restarts: a crash at each write of section 4 leaves a state from
-   which the next start continues without showing anything it should
-   not, and a restart in the first round starts it again (the existing
-   crash-at-every-write harness).
-8. After T4 the identity answers only with the new transport keys; a new
-   contact gets a card of them; a pending contact is checked with the
-   backup party, shown with the old-keys party after pages, and promotes
-   the new keys at its next session; fetches under the old keys are not
-   answered while contacts are pending, and under the new ones are.
-9. T6a after a second move, and after the switch: everything signed since
-   the restore is dropped and the identity answers with the backup's keys
-   again.
-10. Cases 4, 5, 7, 9, 10, 12, 13 and 15 behave as section 7 says; the
+6. The confirmation of section 4.3 (cases 20 and 21): asked before every
+   operation it covers and only while contacts are pending and nothing
+   was shown; declined, the vault is byte for byte the same and nothing
+   is sent; confirmed, `shown` is durable before anything is shown and
+   no operation asks again; not preselected (the UI model's state starts
+   unchecked with the focus on "Not now"; the CLI goes on only on `yes`,
+   and stops on an empty line or the end of the input).
+7. The first round (cases 22, 23 and 28): it ends after one counted
+   attempt per contact, refusals and silences included; attempts while
+   this device's Tor is not ready do not count; deleted contacts leave
+   it; a restart begins it again; messages to a contact added after the
+   rotation are sent while it runs.
+8. Deletion (cases 18 and 25): after a pending contact is deleted the
+   payload holds neither its identity nor its mark (searched in the
+   encoded payload); when the last one goes, the backup's credential and
+   the record of the recovery are gone from the payload in the same
+   write; a contact of the same identity added again is a contact added
+   after the rotation.
+9. The end of the wait (case 24): offered only while contacts are
+   pending; its confirmation lists them; one write leaves no mark, sets
+   `shown`, erases the old transport keys and the backup's credential
+   (searched in the payload); afterwards, on the simulated network, a
+   contact that was pending gets the new keys as a pending successor
+   that its user confirms, or by a fetch with its card; no code path
+   starts it but the user's command.
+10. The six states of section 4.2: each is reached from the stored state
+    alone, exactly one holds, and each has its words; none is shown
+    before the write it depends on.
+11. The drop (case 27): the notice survives a restart and stays until
+    dismissed; it lists the sheets made and the backups saved since the
+    restore; while a recovery can be undone, no word tells the user to
+    destroy a sheet other than the one used; the check of a backup saved
+    since the restore says that it holds the undone recovery.
+12. Cases 19 and 26: a backup saved while Recovered restores as T1b and
+    never drops; a pending contact on a session of the new keys is no
+    longer pending.
+13. Restarts: a crash at each write of section 4 leaves a state from
+    which the next start continues without showing anything it should
+    not (the existing crash-at-every-write harness).
+14. After T4 the identity answers only with the new transport keys; a new
+    contact gets a card of them; a pending contact is checked with the
+    backup party, shown with the old-keys party after pages, and promotes
+    the new keys at its next session; fetches under the old keys are not
+    answered while contacts are pending, and under the new ones are.
+15. T6a after a second move, and after the switch: everything signed
+    since the restore is dropped and the identity answers with the
+    backup's keys again.
+16. Cases 4, 5, 7, 9, 10, 12, 13 and 15 behave as section 7 says; the
     existing tests of the recovery stay green.
-11. Readiness: the marks follow every backup saved, move, recovery,
-    change of connection keys and contact added or removed; the backup
-    request appears after each change of keys and stays when postponed;
-    the check of the recovery material writes nothing (the vault and the
-    kits file are byte for byte the same) and opens no connection, and
-    says what it checked and what it cannot.
-12. The vault: version 3 read; version 4 read and written; fuzz seeds for
-    both.
-13. No change to the vectors, the wire formats or the primitives (the
+17. Readiness: the marks follow every backup saved, move, recovery,
+    change of connection keys and contact added or removed; the words of
+    the last backup always carry the sentence of section 10 and never say
+    that a backup is safe or up to date; the backup request appears after
+    each change of keys and stays when postponed; the check of the
+    recovery material writes nothing (the vault and the kits file are
+    byte for byte the same), opens no connection, and says what it
+    checked and what it cannot.
+18. The vault: payload 3 read and written as 4 at the first change, and
+    left as 3 when nothing changes; payload 4 read and written; a full
+    vault refuses the recovery with nothing signed; fuzz seeds for both
+    versions.
+19. No change to the vectors, the wire formats or the primitives (the
     vectors' SHA-256 checked); no `snow`; no `unsafe`; Rust 1.87.
-14. Targeted mutation of the new checks (who shows a head, the pending
-    contact's view, the first round, `shown`, the drop, the fetch rule):
-    every mutant caught.
-15. The full local checks of Stage 4 (fmt, clippy, tests with and
+20. Targeted mutation of the new checks (who shows a head, the pending
+    contact's view, the first round, `shown`, the confirmation, the drop,
+    the deletion, the end of the wait, the fetch rule): every mutant
+    caught.
+21. The full local checks of Stage 4 (fmt, clippy, tests with and
     without the fixtures, MSRV, doc, fuzz seeds, deny, audit) and, once
     the owner authorizes the push, the remote CI; the report of the
     stage, with the review archive, as for Stage 4.
@@ -618,9 +955,11 @@ The sheet, its QR code, its typed code and the page that prints it do
 not change, nor do the card and the invitation. No check of the
 checklist of Stage 4 (`CHECKLIST_IT.md`, rows 1 to 24) has to be
 repeated for Stage 4.1. A sheet made by a recovery that is then dropped
-(T6a) is void; that is said on screen, not on the sheet. If the owner
-wants the printed page to say more about the backup, rows 1 to 4 and 13
-to 16 of the checklist would be repeated.
+(T6a) no longer works; that is said on screen, not on the sheet. The
+printed page says to destroy the sheet "when you move to new keys"; the
+words on screen of section 4.6 are what keep the user from destroying a
+sheet a drop may still need. If the owner wants the printed page to say
+more, rows 1 to 4 and 13 to 16 of the checklist would be repeated.
 
 ## 17. Order of phase B
 
@@ -631,14 +970,48 @@ Small commits, each building and tested, after the owner's approval:
    the specification. On its own it gives the behaviour Stage 4
    described: an identity that no contact can show a head to cannot
    finish its recovery, until step 3.
-2. The vault payload version 4, without behaviour.
+2. The vault payload version 4, without behaviour, with the migration of
+   section 11.3.
 3. The recovery on the device, the change switched at once, the pending
-   identities, the first round and the shows (T4, T5, T7, T8).
-4. The drop and the conflict (T6a, T6b), and T1b.
+   marks, deletion, the first round and the shows (T4, T5, T5b, T7, T8,
+   D).
+4. The drop and the conflict (T6a, T6b), the record of the drop, and
+   T1b.
 5. The fetch rule and the paths of section H of ADR 0021.
-6. The runtime: the schedule of checks, the progress, the events.
-7. Readiness: the marks, the backup request, the check of the recovery
+6. The confirmation of section 4.3, in the core and the runtime.
+7. The end of the wait (T9).
+8. The runtime: the first round's counting, the schedule of checks, the
+   progress, the events.
+9. Readiness: the marks, the backup request, the check of the recovery
    material.
-8. The UI model and its words; the desktop; the CLI.
-9. The documents as ADR 0021 says, and the report.
-10. Verification: the criteria, targeted mutation, the local checks.
+10. The UI model: the six states, the words, the confirmations, the
+    notices; the fuzz target.
+11. The desktop and its pictures.
+12. The CLI.
+13. The documents as ADR 0021 says, and the report.
+14. Verification: the criteria, targeted mutation, the local checks.
+
+## 18. Size of phase B
+
+An estimate, from the design and from Stage 4, whose implementation was
+21 commits and about 9900 lines of Rust with their tests, and 2800 lines
+of documents.
+
+| Part | Commits | Lines of Rust, tests included |
+| --- | --- | --- |
+| Core: counting, recovery on the device, pending marks, first round, shows, drop, conflict, fetch rule, confirmation, end of the wait | 7 to 9 | 3500 to 5000 |
+| Storage: payload 4 and migration | 1 to 2 | 600 to 900 |
+| Runtime: rounds, schedule, progress, readiness, check of the material | 2 | 800 to 1200 |
+| UI model and words | 2 | 1000 to 1500 |
+| Desktop and pictures | 1 to 2 | 800 to 1200 |
+| CLI | 1 | 400 to 700 |
+| Documents after the approval, and the report | 2 | 1500 to 2500 lines of documents |
+| In all | 16 to 20 | 7100 to 10500 |
+
+The parts that carry most of the risk, and most of the tests: the drop,
+which undoes durable state in one write; `shown`, which every path that
+sends must respect; the confirmation in front of every operation that
+shows; and the restarts inside the first round. Verification adds the
+crash-at-every-write runs over the new writes, targeted mutation of the
+new checks, and the full local checks, whose long runs share this
+machine with other work. In size the phase is close to Stage 4.
