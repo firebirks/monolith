@@ -20,6 +20,21 @@ changed: `PROTOCOL.md`, the sections of `IDENTITY_LIFECYCLE.md` and the
 vectors are as Stage 3 left them; only the status line at the head of
 `IDENTITY_LIFECYCLE.md` now says that its user's side is implemented.
 
+Since this report was written (2026-12-19, at e723e49): the owner
+authorized the push of the 21 commits of Stage 4, which went to
+`origin/implementation/protocol-v1` without force (9520cef..e723e49).
+The remote CI ran on e723e49 as run 50469042343: 15 of 15 jobs passed at
+the first attempt, and no job was run again (section 23.1). The same day
+the owner authorized Stage 4.1, the recovery of an identity without its
+contacts, which starts with this correction. Section 23 keeps apart what
+was verified, the limits, and what was found after the implementation
+was closed. Two statements of this report about a restored identity were
+wrong; each is corrected where it stands, and what it said is kept.
+Where the rest of this report says that nothing was pushed or that the
+remote CI has not run, it describes the close, and this paragraph and
+section 23.1 say what followed. The independent review of PQ-2 has still
+not been done.
+
 ## 1. Summary
 
 - A new identity shows its recovery sheet after one screen that says
@@ -43,7 +58,11 @@ vectors are as Stage 3 left them; only the status line at the head of
 - A profile is backed up as a new file and restored from one at the
   first start; a restored identity finishes its recovery once a contact
   showed it its history, with the sheet the user confirms is the newest,
-  and stops for good at a second history (section 8).
+  and stops for good at a second history (section 8). Corrected after
+  the close (section 23.3): the core does not check that the contact
+  showed the history. Any contact with a confirmed session counts,
+  including one added after the restore and one that opened the session
+  itself, neither of which shows the history.
 - The command line does the same through the same core, with the same
   rules and the same sentences (`monolith_ui_model::words`): profile,
   identities, recovery sheet, move, end, recovery, contacts, verification.
@@ -66,7 +85,8 @@ vectors are as Stage 3 left them; only the status line at the head of
   `baseline-classical` (c9071fc), which was not changed.
 - Nothing was pushed, merged, tagged or released. The remote CI has not
   run on any commit of this stage: every result below is local, on
-  Windows x86_64, on a machine shared with other work.
+  Windows x86_64, on a machine shared with other work. (At the close.
+  The push and the remote CI followed: section 23.1.)
 - Commits, oldest first:
 
   - 24428e5 Record the push and CI of Stage 3 and the start of Stage 4
@@ -349,6 +369,11 @@ identity but could still be used to pass for the user with an old backup
   I have". Finishing needs at least one contact that showed its history:
   both front ends refuse it before that, as the UI model does
   (`a_recovery_needs_a_contact_reached_and_shows_the_new_sheet_once_finished`).
+  Corrected after the close (section 23.3): what the front ends and the
+  model wait for is a contact the core counts as reached, and the core
+  counts every contact with a confirmed session, whether or not it
+  showed the history. The list "Alice showed key changes up to 2" can
+  therefore name a contact that showed nothing.
   The core's refusals are said in words: a sheet of another identity or
   mistyped, a sheet already used, a sheet of another key state, a sheet
   newer than what the contacts showed (ask again), no contact yet, a
@@ -675,9 +700,18 @@ afterwards, as the page of the sheet asks.
   owner's decision.
 - **Open: the CLI on Windows** reads no secret (D11); the desktop is the
   front end there.
-- **A restored identity without any contact** can never finish its
-  recovery, since finishing needs a contact that showed its history; it
-  stays usable as the core allows, and a new identity is the way out.
+- **A restored identity without any contact.** As written at the
+  close: "can never finish its recovery, since finishing needs a contact
+  that showed its history; it stays usable as the core allows, and a new
+  identity is the way out." That was wrong (section 23.3, O1): a contact
+  added after the restore unlocks the recovery after one confirmed
+  session, though it knows nothing of the identity's history. Only an
+  identity that has no contact and adds none cannot finish.
+- **A contact counted as reached without showing anything** (found
+  after the close, section 23.3, O2): a contact of the backup that opens
+  the session itself counts as reached with the head of the backup,
+  whatever it holds, and the screen then names a used sheet as the one
+  to use.
 - **Commits that fail a check.** From 47f2422 to 29faded, one test of
   the core fails every time
   (`a_transfer_goes_on_over_a_session_of_the_new_key_of_its_contact`);
@@ -781,7 +815,8 @@ secrets; it was not run on Linux.
 
 Not run here: the fuzz targets beyond their seeds, the private Tor
 network test, the clean-machine tests and the Linux packages; they
-belong to Stage 5 and to the remote CI.
+belong to Stage 5 and to the remote CI. The remote CI ran after the
+close (section 23.1).
 
 ## 21. Review archive
 
@@ -799,6 +834,9 @@ data of anyone is in it.
 ## 22. Prerequisites of Stage 5
 
 - The push of Stage 4 and its remote CI, when the owner authorizes them.
+  Done after the close: run 50469042343, 15 of 15 (section 23.1).
+- Stage 4.1, the recovery without contacts, which the owner placed
+  before Stage 5.
 - The physical checks of section 17, and the sizes of section 12.3
   confirmed or changed.
 - The private Tor network test with the front ends: a rotation, an end,
@@ -807,3 +845,81 @@ data of anyone is in it.
 - The owner's decision on messaging in the CLI (section 18).
 - The independent review of PQ-2, still required before Monolith is
   called fit for sensitive communication.
+
+## 23. After the close of the implementation
+
+This section was added on 2026-12-19, after the push, by the first
+commit of Stage 4.1. Sections 1 to 22 describe the stage at its close;
+where this section corrects them, the correction is also marked where
+the statement stands.
+
+### 23.1 Verified results
+
+The local checks of section 20 stand as reported. The remote CI ran on
+e723e49, the commit of this report, after the owner authorized the push:
+run 50469042343, at the first attempt, 15 of 15 jobs passed, none run
+again. From the logs of every job:
+
+| Job | Result |
+| --- | --- |
+| `test` (Ubuntu, Rust 1.95.0 of `rust-toolchain.toml`) | 91 binaries: 1594 passed, 0 failed, 3 ignored |
+| `stable` (Ubuntu, Rust 1.100.1) | 1594 passed, 0 failed, 3 ignored |
+| `msrv` (Ubuntu, Rust 1.87: check of every target, then the tests) | 1594 passed, 0 failed, 3 ignored |
+| `test-windows` (Windows Server 2025, Rust 1.95.0, with the fixtures of `monolith-ui`) | 1730 passed, 0 failed, 3 ignored, as in section 20 |
+| `test-release` (`monolith-identity`, `monolith-protocol`, `monolith-session`) | 575 passed |
+| `msrv-windows` | check of every target with Rust 1.87, no warning |
+| `clippy`, `doc`, `fmt` | no warning |
+| `fuzz-build` | 26 targets built, 212 seeds replayed (`ui_model_sequence` 4, `ui_present` 8); the four builds of `tests/fuzzing-refused.sh` refused |
+| `deny` | advisories, bans, licences and sources ok |
+| `audit` | 1662 advisories; 460 crates of `Cargo.lock` and 90 of `fuzz/Cargo.lock`, nothing reported |
+| `p9s-windows-toolkit`, shards 1 to 3 | each 468 tests declared, 467 passed, 0 failed, 1 not run (K37, which needs VirtualBox and is allowed not to run); faults 97, 96 and 96 caught, 289 of 289; the intermittent M03 did not occur |
+
+The Linux jobs run 136 tests fewer than `test-windows`: the view tests
+that need the fixtures of `monolith-ui`, which only the Windows job
+enables, and the tests for Windows only, less the tests for Unix only.
+No job compiled `snow`: the logs have no line that downloads, checks or
+compiles it, and the structural test
+`the_classical_noise_library_is_in_no_build_of_the_product_or_the_fuzz_targets`
+passed in `test`, `stable`, `msrv` and `test-windows`. The warning of a
+yanked `pin-project-lite` 0.2.17 in the `audit` job comes from the lock
+file of `cargo-audit` while it is installed; the workspace's lock holds
+0.2.19.
+
+### 23.2 Limits
+
+Section 18 stands, with its bullet on a restored identity without
+contacts corrected and one bullet added. The reading of the QR codes
+with phones, on screen and on paper, is still PENDING USER VALIDATION
+(section 17).
+
+### 23.3 Observations after the close
+
+Throwaway tests, run on 2026-12-19 in copies of the repository at
+e723e49 and never committed, on the simulated Tor network of the tests of
+the core (the helpers of `tests/lifecycle_front_end.rs`). None changed
+any code; Stage 4.1 acts on both observations.
+
+- **O1. A contact added after the restore unlocks the recovery.** A
+  backup made before any contact was added: restored, its identity is
+  refused the end of the recovery (`NotNow`), as section 18 said. The
+  restored identity then adds a new contact, which accepts it; after one
+  confirmed session the contact counts as reached, with the count of the
+  backup's own log, and the recovery ends with the sheet of the backup.
+  The contact knew nothing of the identity before the restore. With a
+  move to new keys made on the lost device after the backup, the same
+  path refuses the newest sheet (`NotCurrent`) and accepts the used one:
+  the restored device signs a second history of the identity.
+- **O2. A session the contact opened counts as reached.** A contact of
+  the backup that holds a move made after the backup opens a session to
+  the restored device, which answers with the backup's transport keys,
+  the same keys that move kept. The core counts the contact as reached
+  with the backup's count, though the contact was never shown the
+  backup's credential and showed nothing of what it holds. While that
+  session stands, asking the contacts does not dial the contact again, so
+  the count stays. The newest sheet is then refused (`NotCurrent`), the
+  used one is accepted, and the contact marks the identity in conflict.
+  Condition 2 of `PROTOCOL.md` section 19.3 asks for the furthest head
+  the contacts gave; the core takes a head no contact gave. The cause is
+  in the core since Stage 3 (2eb3474): every confirmed session of a
+  restoring identity counts, whichever side opened it and whenever the
+  record was made.

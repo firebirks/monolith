@@ -486,6 +486,10 @@ private Tor network, one is a measurement); with Rust 1.87 and without
 the fixtures, 1605 passed, 0 failed, 3 ignored. On f633b8d, which
 changed only the fixtures, a view test, the fuzz target of the UI model
 and `deny.toml` after it, the tests of `monolith-ui`: 150 passed, 0
-failed. No remote CI has run on Stage 4. The first full run found one
-test of the core failing at every commit from 47f2422 on, fixed in the
-test by b26d17e (section 9.1).
+failed. No remote CI had run on Stage 4 when this was written. It ran
+on e723e49, after the owner authorized the push, as run 50469042343: 15
+of 15 jobs passed at the first attempt; Ubuntu 1594 passed, 0 failed, 3
+ignored, on Rust 1.95.0, 1.100.1 and 1.87; Windows with the fixtures 1730
+passed, 0 failed, 3 ignored; release 575 (`STAGE4_FRONTENDS.md` section
+23.1). The first full run found one test of the core failing at every
+commit from 47f2422 on, fixed in the test by b26d17e (section 9.1).
