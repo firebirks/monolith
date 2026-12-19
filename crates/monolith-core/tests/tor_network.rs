@@ -278,6 +278,9 @@ fn runtime(side: &str) -> Runtime<SystemTorBackend> {
         Budgets::new(),
         RuntimeOptions {
             startup_spread: Duration::ZERO,
+            // A change of transport keys is taken a step at a time, as the
+            // test says: the runtime takes no step of its own.
+            key_changes_by_hand: true,
             ..RuntimeOptions::default()
         },
     )
