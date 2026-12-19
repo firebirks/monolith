@@ -2568,6 +2568,14 @@ fn a_sheet_waiting_is_said_on_its_identity_and_in_the_settings_in_words() {
         "{:#?}",
         window.shown()
     );
+    // Once checked and the identity read again, nothing says it waits.
+    let window = Window::new("sheet-checked", WIDE);
+    assert!(
+        window.shows_part("Checked. Monolith no longer keeps this sheet"),
+        "{:#?}",
+        window.shown()
+    );
+    assert!(!window.shows("Recovery sheet not checked"));
     let window = Window::new("settings-recovery", WIDE);
     assert!(
         window.shows_part(words::recovery(

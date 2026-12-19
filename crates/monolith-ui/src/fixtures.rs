@@ -581,6 +581,21 @@ impl Builder {
         }
     }
 
+    /// Answers as [`Self::settle`] does, but with `first` where it has an
+    /// answer.
+    fn settle_with(&mut self, first: impl Fn(&Command) -> Option<Outcome>) {
+        for _ in 0..4 {
+            for (id, command) in self.model.take_commands() {
+                if let Some(outcome) = first(&command).or_else(|| self.respond(&command)) {
+                    self.model.apply(Update::Done {
+                        command: id,
+                        outcome,
+                    });
+                }
+            }
+        }
+    }
+
     /// Answers what the model asked as the bridge of this state would.
     fn settle(&mut self) {
         for _ in 0..4 {
@@ -1380,14 +1395,13 @@ fn lifecycle(name: &str) -> Option<App> {
             let mut builder = sheet_at(SheetPurpose::Created, SheetStage::Check);
             typed(&mut builder, SYNTHETIC_CODE, "");
             builder.model.confirm();
-            answered(&mut builder, &Outcome::Done);
-            // The identity read again once the check is durable: its notice
-            // is gone.
+            // The check is durable before the identity is read again, which
+            // then shows no notice.
             builder.recovery = Recovery::Confirmed;
-            builder
-                .model
-                .apply(Update::Event(RuntimeEvent::IdentityChanged(personal)));
-            builder.settle();
+            builder.settle_with(|command| match command {
+                Command::ConfirmSheet { .. } => Some(Outcome::Done),
+                _ => None,
+            });
             builder.app()
         }
         "sheet-decline" => sheet_at(SheetPurpose::Created, SheetStage::Decline).app(),
