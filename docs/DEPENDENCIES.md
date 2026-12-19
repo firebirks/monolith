@@ -109,7 +109,10 @@ still uses `snow` to write the classical Noise vectors the engine is
 checked against (`crates/monolith-session/src/v1/snow_vectors.rs`).
 Phase 6 added the desktop client; its crates are listed under "Desktop
 client" below, and none of them is a dependency of the library crates of
-the core or of the `monolith` binary.
+the core. Since Stage 4 the `monolith` binary depends on
+`monolith-ui-model`, for the sentences both front ends say, and so on
+`unicode-segmentation`, its one dependency outside the workspace besides
+`zeroize`; nothing of the window stack.
 
 ### Direct
 
@@ -129,7 +132,7 @@ the core or of the `monolith` binary.
 | `hmac` | 0.13.0 | MIT OR Apache-2.0 | 1.85 | HMAC-SHA256 of SAFECOOKIE control authentication; the tag of a Protocol v1 fetch request | none; no default features |
 | `argon2` | 0.6.0, pinned exactly | MIT OR Apache-2.0 | 1.85 | Argon2id, the key-encryption key of the vault from the passphrase | `alloc`, `zeroize`; no default features |
 | `hkdf` | 0.13.0, pinned exactly | MIT OR Apache-2.0 | 1.85 | HKDF-SHA256, the payload key of the vault from the vault key; the rotation keys of a Protocol v1 recovery kit from its secret; the HKDF of Noise in the Protocol v1 handshake engine | none; no default features |
-| `rustix` | 1.1.6 since Phase 9 (1.1.5 in the verified build of Phase 8) | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 1.65 | the vault directory: `openat` without following links, `fstat`, the user id, `flock`, `fsync` of the directory | `std`, `fs`, `process`; no default features |
+| `rustix` | 1.1.6 since Phase 9 (1.1.5 in the verified build of Phase 8) | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 1.65 | the vault directory: `openat` without following links, `fstat`, the user id, `flock`, `fsync` of the directory; since Stage 4 of Protocol v1, the echo of the terminal turned off while the CLI reads a passphrase or a recovery code, on Unix | `std`, `fs`, `process`; no default features. The `monolith` binary adds `termios` on Unix. |
 | `unicode-normalization` | 0.1.25, pinned exactly | MIT OR Apache-2.0 | 1.36 | NFC of the vault passphrase | none; no default features |
 
 `ed25519-dalek`
@@ -503,6 +506,19 @@ Build-time only: `proc-macro2`, `quote`, `syn`, `unicode-ident` (for
 | Crate | Version | Licence | MSRV | Used for |
 | --- | --- | --- | --- | --- |
 | `proptest` | 1.11.0 | MIT OR Apache-2.0 | 1.85 | property tests |
+| `rqrr` | 0.11.0, pinned exactly | (MIT OR Apache-2.0) AND ISC | 1.85.1 | since Stage 4 of Protocol v1, reading back the QR codes the desktop draws and prints, in the tests of `monolith-ui` and `monolith-desktop`: a decoder written apart from the encoder, `qrcodegen` (`STAGE4_FRONTENDS.md` section 12) |
+
+`rqrr` brings `g2p`, `g2gen` and `g2poly` 1.2.2 (MIT OR Apache-2.0,
+arithmetic in finite fields for its error correction), `lru` 0.18.5 (MIT)
+and through it a second `foldhash`, 0.2.0 (Zlib), beside the 0.1.5 of the
+window stack; `lru` uses the `hashbrown` 0.17.1 already in the lock file,
+with its default hasher, which needs `foldhash`. All of them are in test
+builds only, and none is linked into a release binary: `cargo tree -e
+normal,build -i foldhash@0.2.0` finds no path. `cargo deny` still counts
+the second `foldhash`, since in its graph the feature that `lru` turns on
+in `hashbrown` 0.17.1 also holds on the build path of the window stack;
+`deny.toml` accepts it by its exact version in `skip` (section 4). No
+feature of `rqrr` is enabled.
 
 `monolith-protocol` also lists `ed25519-dalek` as a development
 dependency. One test needs point arithmetic to build a key with a torsion
@@ -825,8 +841,8 @@ Run on the dependency set above; the date is in each row.
 
 | Check | Result |
 | --- | --- |
-| `cargo audit` | no vulnerability applies; RUSTSEC-2026-0194, RUSTSEC-2026-0195, RUSTSEC-2026-0192, RUSTSEC-2026-0370, RUSTSEC-2026-0371 and RUSTSEC-2026-0372 are ignored with their reasons (section 3, "Exceptions in deny.toml"); 445 crates in `Cargo.lock` (2026-10-14, Phase 6; the last three since 2026-10-19; again on 2026-11-11 with `rustix` 1.1.6, nothing reported); at the end of Stage 3 of Protocol v1, 454 crates in `Cargo.lock` and 90 in `fuzz/Cargo.lock`, nothing reported (2026-12-18, cargo-audit 0.22.1) |
-| `cargo deny check` (advisories, bans, licences, sources) | passes with the repository policy, no warning (2026-10-14; again on 2026-10-19 with the three exceptions of that day; again on 2026-11-11 with `rustix` 1.1.6, which 1.1.5 failed; again at the end of Stage 3, without `snow`, 2026-12-18) |
+| `cargo audit` | no vulnerability applies; RUSTSEC-2026-0194, RUSTSEC-2026-0195, RUSTSEC-2026-0192, RUSTSEC-2026-0370, RUSTSEC-2026-0371 and RUSTSEC-2026-0372 are ignored with their reasons (section 3, "Exceptions in deny.toml"); 445 crates in `Cargo.lock` (2026-10-14, Phase 6; the last three since 2026-10-19; again on 2026-11-11 with `rustix` 1.1.6, nothing reported); at the end of Stage 3 of Protocol v1, 454 crates in `Cargo.lock` and 90 in `fuzz/Cargo.lock`, nothing reported (2026-12-18, cargo-audit 0.22.1); at the end of Stage 4, 460 and 90, nothing reported (2026-12-19, cargo-audit 0.22.1) |
+| `cargo deny check` (advisories, bans, licences, sources) | passes with the repository policy, no warning (2026-10-14; again on 2026-10-19 with the three exceptions of that day; again on 2026-11-11 with `rustix` 1.1.6, which 1.1.5 failed; again at the end of Stage 3, without `snow`, 2026-12-18; again at the end of Stage 4, with `snow` banned and the second `foldhash` of the tests accepted, cargo-deny 0.20.2, 2026-12-19) |
 | `cargo tree -d` | in the core, one pair: `rand_core` 0.9.5 and 0.10.1; in the desktop, the second versions of its window stack; see below (2026-10-14) |
 | Build and tests with Rust 1.85.1 | pass; after the Phase 6 changes to `Cargo.lock` the workspace was built with 1.85.1 on Windows (2026-10-14); after P9-B0 built and tested with 1.85.1 on Linux (2026-11-11) |
 | Highest declared MSRV in the tree | 1.87 (`ctutils`, `ml-kem`, `ml-dsa`, `module-lattice`; `snow` until Stage 3), then 1.85 (the dalek crates, the other RustCrypto crates, `zeroize`, `proptest`; for the desktop `egui`, `eframe`, `zbus`, `zbus_xml`, `webbrowser`, `image`, `unicode-segmentation` and others) (2026-12-17) |
@@ -862,7 +878,8 @@ in the tree only through development dependencies is not counted as a
 duplicate. A second version of any crate in a product build still fails
 the check.
 
-The desktop client adds second versions, all from its window stack.
+The desktop client adds second versions, all from its window stack but
+one of its tests (`foldhash` 0.2.0, the last row).
 Crates of that stack depend on different major versions of the same
 crate, and Monolith cannot unify them without patching those crates.
 `deny.toml` accepts each extra version by its exact version number in
@@ -889,6 +906,7 @@ never the one the core uses.
 | `windows-sys` | 0.52.0, 0.59.0, 0.60.2 | 0.61.2 | `glutin` and `winit`; `eframe` and `rustix` 0.38; `arboard` |
 | `windows-targets` and the eight `windows_*` crates | 0.52.6 | 0.53.x | `windows-sys` 0.52 and 0.59; 0.53 is under `arboard`'s `windows-sys` 0.60 |
 | `windows-link` | 0.1.3 | 0.2.1 | the `windows` 0.61 crates of `accesskit_windows` |
+| `foldhash` | 0.2.0 | 0.1.5 | not of the window stack: `hashbrown` 0.17.1 under `lru` under `rqrr`, a development dependency since Stage 4 of Protocol v1; in no build but the tests (section 3) |
 
 The check covers every target, so second versions that exist only on
 platforms Monolith does not build for are accepted the same way:

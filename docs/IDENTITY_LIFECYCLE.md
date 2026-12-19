@@ -7,7 +7,10 @@ exchange of section 6.2 (ADR 0018). It gives the user's and the device's
 side of `PROTOCOL.md` sections 4.8, 16 and 19, which are normative for
 the bytes. The device's side is implemented in `monolith-core` since
 Stage 3 (2026-12-18, `STAGE3_INTEGRATION.md`); the screens and the
-wording of the user's side are Stage 4 and not implemented yet. "T:" names a test of
+wording of the user's side since Stage 4 (2026-12-19,
+`STAGE4_FRONTENDS.md`), where the sentences of section 5.3 are said in
+the words of `monolith_ui_model::words` and a sheet is typed back, never
+scanned. "T:" names a test of
 `research/pq-lab/tests/hybrid.rs` that shows the property in the lab
 model.
 

@@ -148,6 +148,16 @@ rotation, an abandonment and the logs a dial or a fetch takes
 `mutation/faults.py`). `STAGE3_INTEGRATION.md` maps the reviews' groups
 of tests to them.
 
+What Stage 4 added (2026-12-19, local, before any remote CI): the
+lifecycle in the front ends, T-UI-17 to T-UI-19: what the core gives a
+front end (`monolith-core` `tests/lifecycle_front_end.rs`), the UI model
+of the lifecycle (`monolith-ui-model` `tests/lifecycle.rs`), the screens
+rendered (`monolith-ui` `tests/views.rs`), every QR code read back by
+another decoder (`tests/qr.rs` of `monolith-ui` and `monolith-desktop`),
+the user commands of the CLI, and a structural test that keeps `snow`
+out of both lock files. Reading the codes with phones is by hand and
+pending (`STAGE4_FRONTENDS.md` section 17).
+
 The rest is not written yet.
 
 ## 1. Principles
@@ -669,6 +679,9 @@ to images by `monolith-ui-snapshot`.
 | T-UI-14 | Closing: a session that saves nothing, or messages not delivered (not those of an ended conversation), make a close by the system ask first; the close is cancelled and the window stays shown, also when asked again, until Close Monolith; Cancel, Escape and Enter keep it; the words count the messages; with nothing to lose the window is hidden at once | `window::tests`, `app::tests`, `dialogs::tests`, `monolith-ui/tests/views.rs`, `monolith-ui-model/tests/model.rs` |
 | T-UI-15 | Delivery: a waiting delivery says once that both sides must be open, and when the next attempt is due, counted from when the attempt failed, said again when the words change and not at all while Tor is down; typing while a message is being queued stays in the draft once it is queued, and a refused send keeps all of it | `monolith-ui-model/tests/model.rs`, `conversation::tests`, `monolith-ui/tests/views.rs`, `idle.rs` |
 | T-UI-16 | Over Tor: two clients, one process each, driven through their window code (screens, UI model, bridge, runtime, file thread) over Tor A and Tor B of the private network, with the Tor configuration the desktop makes of its settings, so that a dial waits until Tor lists the SOCKS endpoint (`GETINFO net/listeners/socks` against a real Tor). A Tor check that says Tor works, an identity each, an invitation saved to a file and dropped on "Add contact", a request accepted, a message each way shown Delivered to its sender and Received by the other, a clean close; every connection to loopback or a Unix socket. Without Tor endpoints the same script runs both clients on the in-memory Tor | `monolith-desktop/examples/tor_smoke.rs`, step 21 of `tests/tor-network/two-node.sh` |
+| T-UI-17 | The lifecycle (Stage 4, `STAGE4_FRONTENDS.md` section 13): the recovery sheet read from the core only once asked, told apart from the card, forgotten once checked, its code wiped on a step back and printed by no `Debug`; declining, ending and finishing a recovery asked for only with their box ticked and their code typed; a recovery only once a contact showed its history, stopped at a second history; what an identity asks said only where something is saved; nothing sent to a contact in conflict, ended or not followed, said in words, with no way to ignore a conflict; a contact's move to new keys noticed once; backup and restore; every lifecycle screen keeps its actions in the smallest window | `monolith-core/tests/lifecycle_front_end.rs`, `monolith-ui-model/tests/lifecycle.rs`, `monolith-ui-model/tests/properties.rs`, `monolith-ui/tests/views.rs` |
+| T-UI-18 | QR codes read back by a decoder written apart from the encoder: the card with and without a capability and the recovery sheet, from the window at scales 1 and 2 in both themes, at 3, 4 and 8 pixels a module, and from the SVG of the page to print at its size in millimetres | `monolith-ui/tests/qr.rs`, `monolith-desktop/tests/qr.rs`; on phones, by hand (`STAGE4_FRONTENDS.md` section 17) |
+| T-UI-19 | The command line (Stage 4): secrets only from a terminal with its echo off, never an argument; the sheet shown, typed back, left for later or declined twice; move, end, delete; backup and restore with the recovery; a contact added from a pasted card and verified only on "same"; others' text escaped | `monolith-cli` `secret::tests`, `user::tests` |
 
 ## 3d. File transfer (T-FT)
 

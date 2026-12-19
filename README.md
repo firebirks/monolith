@@ -52,8 +52,12 @@ of primitives holds (ADRs 0016 to 0019). `docs/PROTOCOL.md`,
 On the branch `implementation/protocol-v1` the code implements it since
 Stage 3 of `docs/IMPLEMENTATION_PLAN.md`, and nothing of the classical
 baseline, the unreleased earlier design, which stays readable at commit
-c9071fc (tag `baseline-classical`). The screens of Protocol v1 (Stage 4)
-and its test on a private Tor network (Stage 5) are not done.
+c9071fc (tag `baseline-classical`). Since Stage 4 the desktop client and
+the command line show the lifecycle of an identity: its recovery sheet,
+moving to new keys, ending it, backups and recovery, and the states of
+contacts (`docs/STAGE4_FRONTENDS.md`). The test of Protocol v1 on a
+private Tor network (Stage 5) is not done, and reading its QR codes with
+phones has not been checked.
 
 ## What it is
 
@@ -94,6 +98,7 @@ The full list of limits is in `docs/THREAT_MODEL.md`, section 6.
 | `docs/PROTOCOL.md` | Wire protocol |
 | `docs/CRYPTOGRAPHY.md` | Primitives, handshake, how keys are bound to identities |
 | `docs/IDENTITY_LIFECYCLE.md` | Rotation, the recovery kit, recovery and backups |
+| `docs/STAGE4_FRONTENDS.md` | The lifecycle in the desktop client and the command line |
 | `docs/IMPLEMENTATION_PLAN.md` | The stages from the classical baseline to Monolith Protocol v1 |
 | `docs/TOR_INTEGRATION.md` | How Monolith uses Tor |
 | `docs/TOR_CONTROL_SURFACE.md` | Every Tor control command used |
@@ -147,6 +152,7 @@ Checks run in CI:
                                session manager and the runtime
     crates/monolith-runtime    what a front end may use of the runtime
     crates/monolith-cli        the monolith binary: Tor status, doctor,
+                               the profile, identities and contacts,
                                development chat and development nodes
     crates/monolith-ui-model   the state of the desktop client (no egui)
     crates/monolith-ui-kit     its design system: theme, fonts, icons,

@@ -1069,13 +1069,24 @@ Since Phase 6 (`DESKTOP.md`, `adr/0011-ui-security-boundary.md`).
 - Mechanism: every error of the runtime is mapped to a fixed sentence
   (`Failure`); `Debug` of commands, outcomes and views prints no
   passphrase, card, name or text. The passphrase lives in a buffer that is
-  wiped, in a field that keeps no undo history. The client writes no log;
+  wiped, in a field that keeps no undo history. Since Stage 4 the same
+  holds for the code of a recovery sheet, typed or shown: it is read from
+  the core only when the user asks to see it, shown in text that cannot
+  be selected or copied, dropped with its QR modules wiped once checked
+  or closed, and printed by no `Debug`; the CLI reads it, and the
+  passphrase, only from a terminal with its echo off, never from an
+  argument or the environment (`STAGE4_FRONTENDS.md` sections 7 and 10). The client writes no log;
   its settings file holds the window size, the theme, reduced motion and
   the Tor endpoints, one validated line each.
 - Tests: `tests/model.rs` (`no_secret_or_text_is_printed_by_debug`,
   `a_failure_is_told_in_its_sentence_never_in_its_debug_form`), the text
-  field tests of `monolith-ui-kit`, `config::tests`, mutation faults UI14,
-  UI15, UI22 and UI31.
+  field tests of `monolith-ui-kit`, `config::tests`; since Stage 4,
+  `tests/lifecycle.rs` (`neither_the_code_nor_the_sheet_is_printed_by_debug`,
+  `a_mistyped_code_stays_to_be_corrected_and_a_step_back_wipes_it`),
+  `monolith-cli` `secret::tests`
+  (`no_secret_is_read_from_what_is_not_a_terminal`) and `user::tests`
+  (`a_secret_is_never_an_argument`); mutation faults UI14, UI15, UI22 and
+  UI31.
 
 ## File transfer
 
@@ -2098,6 +2109,13 @@ the product. Each entry names the product tests.
   `monolith-core` `tests/lifecycle.rs`
   (`a_second_history_marks_the_contact_in_conflict_for_good_and_ends_its_sessions`),
   `dialplan::tests::a_record_that_opens_no_session_plans_nothing`;
+  since Stage 4, what a front end can do of such a record:
+  `tests/lifecycle_front_end.rs`
+  (`a_contact_in_conflict_shows_the_two_events_and_can_only_be_removed`),
+  `monolith-ui-model` `tests/lifecycle.rs`
+  (`nothing_is_sent_where_the_core_keeps_a_contact_or_an_identity_closed`),
+  `monolith-ui` `tests/views.rs`
+  (`a_contact_in_conflict_is_said_in_words_and_offers_no_way_to_ignore_it`);
   mutation faults V3 and V25.
 
 ### S77. A device never signs a key event at a sequence number it has seen signed
@@ -2260,6 +2278,13 @@ the product. Each entry names the product tests.
   (`kits_are_written_read_and_removed`,
   `a_kit_file_opens_under_its_key_only_and_unchanged`,
   `an_identity_has_the_kit_of_its_head_and_the_kit_of_its_rotation_and_no_more`);
+  since Stage 4, the front ends: `monolith-core`
+  `tests/lifecycle_front_end.rs`
+  (`a_new_identity_shows_its_sheet_until_the_user_types_it_back`,
+  `a_declined_sheet_is_erased_and_never_shown_again`,
+  `a_backup_restores_a_restoring_profile_that_recovers_with_the_last_sheet`),
+  `monolith-ui-model` `tests/lifecycle.rs`
+  (`the_sheet_is_read_once_asked_and_forgotten_once_checked`);
   mutation faults V15 and V26.
 
 ### S81. Every event a contact takes is verified from the inception of its own copy of the log, and no state is taken on trust

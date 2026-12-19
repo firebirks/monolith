@@ -15,7 +15,11 @@ alone, and the classical session and `snow` are gone
 (`STAGE3_INTEGRATION.md`). The owner authorized its push the same day: the
 remote CI (run 50349556066) passed on 9520cef, at the second attempt, the
 first having failed only on the intermittent test M03 of the Phase 9
-toolkit. The owner authorized Stage 4 on 2026-12-18. The independent
+toolkit. The owner authorized Stage 4 on 2026-12-18. Its local work
+ended on 2026-12-19 (`STAGE4_FRONTENDS.md`), not pushed; its acceptance
+waits for the reading of the QR codes with phones, from a screen and
+from paper, which is the user's to do, at sizes the specification does
+not give and that report proposes (section 12.3). The independent
 review of PQ-2 stays required before Monolith is called fit for sensitive
 communication (section 5). Stages 5 and 6 are not authorized. Each stage
 starts only on the owner's brief, as every phase of the product has

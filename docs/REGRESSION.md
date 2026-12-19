@@ -11,8 +11,10 @@ a user runs has changed yet, so most of the product's behaviour cannot
 have regressed. What can already be compared is the size of the new
 structures, the dependencies, the toolchain and the tests. Stage 3 wired
 the layer in and removed the classical session; section 8 gives every
-test of the baseline a row. Time, memory, binary size and traffic on a
-network are still to be measured (section 3).
+test of the baseline a row. Stage 4 gave the front ends the lifecycle of
+identities and contacts; section 9 gives every test of the end of
+Stage 3 a row. Time, memory, binary size and traffic on a network are
+still to be measured (section 3).
 
 Classes:
 
@@ -20,6 +22,7 @@ Classes:
   (ADRs 0015 to 0019);
 - *avoidable regression*: a cost that the design does not need;
 - *improvement*;
+- *neutral*: a change that reaches no release build;
 - *unchanged*;
 - *not yet measured*: no measurement exists for the product;
 - *inconclusive*: a measurement exists but cannot carry a conclusion,
@@ -396,3 +399,93 @@ written. It ran on 9520cef, after the owner authorized the push, as run
 50349556066: 15 of 15 jobs passed at the second attempt, the first having
 failed only on the intermittent test M03 of the Phase 9 toolkit
 (`STAGE3_INTEGRATION.md`, the paragraph after the introduction).
+
+## 9. Stage 4
+
+Stage 4 (2026-12-18 to 2026-12-19, `STAGE4_FRONTENDS.md`) gave the
+front ends the lifecycle of identities and contacts. It changed no test
+of the protocol, the session, the identity or the Tor adapter.
+
+### 9.1 Every test of the end of Stage 3
+
+`docs/regression/stage4-tests.tsv` has one row for every test function
+of the workspace at 9520cef, the end of Stage 3, and one for every test
+function added since. A test function is a function under `#[test]` or
+`#[tokio::test]`, property tests included, found in the sources of both
+commits file by file; its text is compared blanks aside. The columns are
+the package, the file, the name, the class and the note. No documentation
+example changed. The count of the tests `cargo test -- --list` lists is
+in section 9.3.
+
+- UNCHANGED: the same name in the same file, the same text.
+- ADAPTED: the same name in the same file with its text changed, or
+  renamed with what it checks, as the note says.
+- REMOVED: nothing checks it any more.
+- ADDED: new in Stage 4.
+
+| Package | At 9520cef | Unchanged | Adapted | Removed | Added |
+| --- | --- | --- | --- | --- | --- |
+| `monolith-cli` | 2 | 2 | 0 | 0 | 15 |
+| `monolith-core` | 481 | 481 | 0 | 0 | 8 |
+| `monolith-desktop` | 73 | 72 | 1 | 0 | 7 |
+| `monolith-identity` | 118 | 118 | 0 | 0 | 0 |
+| `monolith-protocol` | 276 | 276 | 0 | 0 | 0 |
+| `monolith-runtime` | 4 | 4 | 0 | 0 | 1 |
+| `monolith-session` | 168 | 168 | 0 | 0 | 0 |
+| `monolith-storage` | 103 | 103 | 0 | 0 | 1 |
+| `monolith-tor` | 68 | 68 | 0 | 0 | 0 |
+| `monolith-ui` | 135 | 134 | 1 | 0 | 15 |
+| `monolith-ui-kit` | 148 | 148 | 0 | 0 | 0 |
+| `monolith-ui-model` | 89 | 88 | 1 | 0 | 19 |
+| all | 1665 | 1662 | 3 | 0 | 66 |
+
+The three adapted tests: two build identities or contacts that now have
+the fields of the lifecycle and assert what they did
+(`window::tests::the_title_counts_what_waits_over_all_identities`,
+`present::tests::names_fall_back_to_the_fingerprint`); one was renamed,
+since the welcome screen and the settings no longer say that the profile
+is the only copy once backups exist
+(`the_profile_is_said_to_be_the_only_copy_at_creation_and_in_the_settings`,
+now `the_profile_is_said_to_be_kept_here_and_in_backups_at_creation_and_in_the_settings`).
+No test was removed or weakened.
+
+Helpers changed under unchanged test functions, which the table does not
+show: the runtime options of `monolith-core` `tests/runtime.rs`,
+`tests/transfers.rs` and `tests/tor_network.rs` set
+`key_changes_by_hand`. Since 47f2422 the runtime takes the steps of a
+change of transport keys on its own once they are due (P4-10); these
+tests take the steps by hand to look at a change between them, as every
+change was taken before. The first full run of the tests of Stage 4
+found `a_transfer_goes_on_over_a_session_of_the_new_key_of_its_contact`
+failing every time at 47f2422 and after, and passing at bd2f6af: its
+peer had finished the change on its own before the test switched it.
+b26d17e sets the option there and in the test over the private Tor
+network, which takes the same steps. The helpers of
+`monolith-ui-model` `tests/properties.rs` answer and check the commands
+of the lifecycle (`STAGE4_FRONTENDS.md` section 13).
+
+### 9.2 Metrics
+
+| Metric | End of Stage 3 (9520cef) | End of Stage 4 | Class |
+| --- | --- | --- | --- |
+| Test functions | 1665 | 1731 | improvement in count |
+| Packages in `Cargo.lock` | 454 | 460: `rqrr`, `g2p`, `g2gen`, `g2poly`, `lru`, `foldhash` 0.2.0, for tests only | neutral: none in a release build |
+| Packages in `fuzz/Cargo.lock` | 90 | 90 | unchanged |
+| Compiled dependencies of the workspace (normal, all targets) | 374 | 374 | unchanged |
+| Compiled dependencies of `monolith-cli` (normal, all targets) | 64 | 65: `unicode-segmentation`, through `monolith-ui-model` | expected: the words shared with the desktop |
+| `snow` | absent | absent, banned by `cargo deny` and a structural test | improvement |
+| Vault | format 2 | format 2; a backup is a copy of it | unchanged |
+| CPU time, memory, binary size, latency | not yet measured | not yet measured | not yet measured (section 3) |
+
+### 9.3 Test results
+
+Local, Windows x86_64, two test threads (`STAGE4_FRONTENDS.md` section
+20). On e28634d, `cargo test --workspace --features
+monolith-ui/fixtures`: 1730 passed, 0 failed, 3 ignored (two need the
+private Tor network, one is a measurement); with Rust 1.87 and without
+the fixtures, 1605 passed, 0 failed, 3 ignored. On f633b8d, which
+changed only the fixtures, a view test, the fuzz target of the UI model
+and `deny.toml` after it, the tests of `monolith-ui`: 150 passed, 0
+failed. No remote CI has run on Stage 4. The first full run found one
+test of the core failing at every commit from 47f2422 on, fixed in the
+test by b26d17e (section 9.1).

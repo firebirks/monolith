@@ -321,10 +321,28 @@ window switchers, screen recorders and other programs on the same desktop.
 - Messages: Enter sends, Shift+Enter starts a new line; the composer knows
   the limit of `PROTOCOL.md` section 9; a conversation is read in pages of
   100, newest first, up to 2000 at a time (P6-9).
+- The lifecycle of an identity (since Stage 4 of Protocol v1,
+  `STAGE4_FRONTENDS.md` sections 5 to 9): a new identity shows its
+  recovery sheet after one screen that says what it is, and checks it
+  when the user types its code back; Later leaves a notice on the
+  identity until then; declining is a step of its own behind a ticked
+  box. Settings > Identities > Recovery says where the sheet stands and
+  leads to the sheet, to Move to new keys and to End this identity, each
+  with the newest sheet typed back. A profile is backed up from Settings
+  > Data and restored from a backup at the first start; a restored
+  identity carries a notice until its recovery is finished. The words
+  are those of `monolith_ui_model::words`, which the CLI says too.
+- The standing of a contact: in conflict, ended, or not followed for
+  lack of room, each said in words in its conversation, in the list and
+  in its details, and nothing can be sent to it; a conflict shows its
+  two events and has no way to be ignored. A contact that moved to new
+  keys is an info notice to dismiss.
 - Destructive actions (block, decline, remove a contact, delete messages
-  on this device, revoke, delete an identity) and unblocking each have a
-  confirmation that names what happens, with Cancel focused so that Enter
-  changes nothing, and are shown done only when the runtime says so.
+  on this device, revoke, delete an identity, decline a recovery sheet,
+  end an identity) and unblocking each have a confirmation that names
+  what happens, with Cancel focused, or nothing done without a code
+  typed, so that Enter changes nothing, and are shown done only when the
+  runtime says so.
 - Closing: the window's close button, Alt+F4 and a close by the system take
   one path (`window::close_or_ask`; the client has no Quit shortcut of its
   own). When closing costs nothing the window is hidden at once and the
@@ -444,12 +462,16 @@ saved when the user asks, at the path the user typed in "Save file" (the
 runtime suggests the Downloads folder and the name the contact gave, made
 safe), as a new file that never replaces one, written under a temporary
 name and given its name once synced (`docs/adr/0014-transfer-staging.md`);
-fonts read from fixed system paths. Nothing else: no log, no cache, no
+since Stage 4, a backup of the profile and the page to print of a
+recovery sheet, saved the same way at the path the user typed
+(`STAGE4_FRONTENDS.md` sections 7.3 and 8); fonts read from fixed system
+paths. Nothing else: no log, no cache, no
 crash report, no eframe persistence. A received file is never opened, run
 or previewed.
 
 A card file is read only when the user names it or drops it on the window,
-only if it is a regular file, and at most 64 KiB of it. The name is looked
+only if it is a regular file, and at most 64 KiB of it; a backup to
+restore is read the same way, at most 32 MiB of it. The name is looked
 at (`lstat`) before anything is opened, and anything but a regular file is
 refused unopened, a symbolic link included: opening a device can do
 something of its own, such as rewinding a tape, and a pipe or a device can
@@ -501,8 +523,10 @@ file system in user space, a disk image or iSCSI volume on another
 computer) passes; and a file that a sync client keeps on the disk is
 read as any other, while a data directory in a synced folder is uploaded
 by that client, encrypted, its sizes and times showing when Monolith
-writes. The command line client checks none of its paths on Windows: it
-is a tool for development. On Unix a file on a network file system
+writes. The development drivers of the command line check none of their
+paths on Windows; its user commands of Stage 4 read and save a backup
+through the same code as the desktop, and read no secret on Windows
+(`STAGE4_FRONTENDS.md` section 10). On Unix a file on a network file system
 mounted on the computer is read as any other file.
 
 ## 11. No network in the client
@@ -565,7 +589,14 @@ start of the newest message.
   that stays is shown as "Former contact" and the first group of the
   fingerprint (P6-14). The list of blocked people shows fingerprints
   only, for the same reason.
-- QR codes are shown, never scanned (P6-11).
+- QR codes are shown, never scanned (P6-11); a recovery sheet is checked
+  by typing its code. Whether phones read the codes on a given screen or
+  paper is not yet checked (`STAGE4_FRONTENDS.md` section 17).
+- A recovery sheet on screen or on a printed page may be kept by what
+  Monolith does not control: a screenshot, the print queue, the printer,
+  the trash (`STAGE4_FRONTENDS.md` section 18).
+- A contact's move to new keys is noticed only when it happens while
+  Monolith runs; its details always say how many times it moved.
 - A contact added by a card that is not an invitation is said to wait until
   it adds the user's card. The client cannot know whether that side takes
   requests from anyone, in which case the request is also listed there

@@ -949,10 +949,23 @@ included only if the user copies it too. So are the transfer store and the
 blobs: a vault copied alone holds no transfer, and where a backup of the
 vault meets blobs no record names, they are removed (section 5.1).
 
+Since Stage 4 of Protocol v1 Monolith makes the backup itself, from the
+desktop's settings and the CLI's `profile backup`: the core copies the
+durable vault file under the disk lock, so that no write is half in it,
+and saves the copy as a new file with the rules of a received file
+(`export`): never over a file, synced before it is named. A backup is
+restored only where no profile is, as a new profile made in one
+creation, whose identities all restore (`IDENTITY_LIFECYCLE.md` section
+6.3); a classical vault is refused unchanged (PQ-17). Both front ends say
+what a backup holds and what it does not (`STAGE4_FRONTENDS.md` section
+8).
+
 There is no plaintext export of secrets. A command that prints or exports a
 private key does not exist in version 1.
 
-Hazards the interface must state:
+Hazards the interface must state, and where it states them since
+Stage 4 (`monolith_ui_model::words`): the first in `FINISH`, the second
+in `RESTORE`, the third in the failure of a backup that does not open:
 
 - A restored backup may hold an older head of the identity's log than
   its contacts hold. Such a device signs no event until a contact has

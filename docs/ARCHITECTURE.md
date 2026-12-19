@@ -19,11 +19,11 @@ layer.
     monolith-desktop --> monolith-ui --> monolith-ui-kit
             |                 |
             |                 +--------> monolith-ui-model
-            v
-    monolith-runtime      monolith-cli
-            \             /
-             v           v
-            monolith-core
+            v                                    ^
+    monolith-runtime <------- monolith-cli ------+
+            |                      |
+            v                      |
+            monolith-core <--------+
           /    |      |     \
          v     |      v      v
      session   |   storage   tor (TorBackend trait)
@@ -35,7 +35,8 @@ layer.
          identity
 
 Dependencies point downwards only, and to the right for the crates of the
-desktop window, which reach no other Monolith crate. Since Phase 3 `monolith-core` puts the
+desktop window, which reach no other Monolith crate; the CLI reaches
+`monolith-ui-model` for the sentences both front ends say. Since Phase 3 `monolith-core` puts the
 streams of the Tor backend under the sessions of `monolith-session`
 (`link`) and holds the connection budgets (`budget`). Since Phase 4 it
 holds the contact store of each local identity (`contacts`, `identity`),
@@ -63,6 +64,12 @@ file work of the session tasks (`runtime/transfer`). `monolith-storage`
 holds the formats of the transfer store and of staged files, saves a
 received file as a new file (`export`), and says what a file of this
 computer is (`local`, moved there from the desktop client in Phase 8).
+Since Stage 4 of Protocol v1 (`STAGE4_FRONTENDS.md`) both front ends show
+the lifecycle of identities and contacts through `monolith-runtime`: the
+user commands of the CLI use `Messenger` as the desktop does, and take
+the sentences of the lifecycle, the failures and the presentation of a
+recovery code from `monolith-ui-model`, which reaches no toolkit; its
+development drivers still use the core directly.
 
 | Crate | Owns | Must not |
 | --- | --- | --- |
@@ -73,8 +80,8 @@ computer is (`local`, moved there from the desktop client in Phase 8).
 | `monolith-storage` | the vault and its records, the message store, the transfer store and staged files, saving a received file as a new file, the rules of a file of this computer | change contact or session state on its own, interpret peer input |
 | `monolith-core` | contacts, sessions, queues, policy, budgets, the command and event interface | contain UI code, socket code or file formats |
 | `monolith-runtime` | what a front end may use: the commands, queries and events of the core as plain values | hand out a local identity, an installation, a link, a session, a key or a capability |
-| `monolith-cli` | argument parsing, terminal output | contain protocol logic |
-| `monolith-ui-model` | the state of the desktop window: what the runtime answered, per identity, by handles of its own; drafts, selection, dialogs | depend on egui or on any Monolith crate; change what it shows of the runtime's state without an answer of the runtime |
+| `monolith-cli` | argument parsing, terminal output, secret input with the echo off | contain protocol logic; take a secret from an argument or the environment |
+| `monolith-ui-model` | the state of the desktop window: what the runtime answered, per identity, by handles of its own; drafts, selection, dialogs; the sentences both front ends say (`words`) | depend on egui or on any Monolith crate; change what it shows of the runtime's state without an answer of the runtime |
 | `monolith-ui-kit` | the design system: theme, fonts, icons, components | know Monolith's state |
 | `monolith-ui` | the screens and the shell of the window | open a file, a socket or a process; use a stock egui widget or a style of its own |
 | `monolith-desktop` | the window, the bridge between the screens and the runtime, the client's files | hold an object of the core; contain protocol logic |
@@ -397,30 +404,41 @@ offline.
 
 ## 5. Command-line interface
 
-    monolith status
-    monolith identity show
-    monolith identity fingerprint
-    monolith contact-card show
-    monolith contact list
-    monolith contact add <card>
+    monolith --data-dir <folder> profile create | backup <new file> | restore <backup file>
+    monolith --data-dir <folder> status
+    monolith --data-dir <folder> identity list | new [name] | show <n> | card <n>
+    monolith --data-dir <folder> identity sheet <n> | move <n> | end <n> | delete <n>
+    monolith --data-dir <folder> identity recover <n> [--wait <seconds>]
+    monolith --data-dir <folder> contact list <n> | add <n> | show <n> <c>
+    monolith --data-dir <folder> contact verify <n> <c> | unverify <n> <c>
+    monolith --data-dir <folder> contact remove <n> <c> | block <n> <c>
     monolith tor status
     monolith doctor
     monolith version
 
 No command prints a private key. There is no export of secrets in version
-1. Peer-supplied text is escaped before it is written to a terminal.
+1. Peer-supplied text is escaped before it is written to a terminal. The
+passphrase and the codes of recovery sheets are read from a terminal with
+its echo off, never from an argument or the environment; on Windows,
+where the echo cannot be turned off without unsafe code, the CLI reads
+none (`STAGE4_FRONTENDS.md` section 10). A contact's card is pasted when
+asked, since an invitation card carries a capability.
 
-The identity, card and contact commands act on one local identity. Once
-an installation can hold several, they take the identity to act on as an
-argument; none of them picks one silently.
+The identity and contact commands take the identity, and the contact, by
+its number in the lists the CLI prints; none of them picks one silently.
+The profile is the one in the folder given; the CLI never guesses it.
+The user commands are those of Stage 4; messages, file transfers,
+requests and invitations are in the desktop client and the development
+drivers only.
 
 Phase 3 implements `tor status` and `doctor`, with the options `--socks`,
 `--control` and `--control-auth`, and the development command
 `dev-chat serve` and `dev-chat dial` for the two-node test on a private Tor
 network (identities and services in memory only). Phase 4 adds the
 development command `dev-node`, a node over a persistent vault driven by
-commands on standard input, which the private network test drives. The
-other commands report that they are not implemented yet.
+commands on standard input, which the private network test drives, and
+Phase 5 `dev-runtime`, the same over the runtime. Stage 4 of Protocol v1
+adds the user commands above.
 
 `monolith doctor` checks and reports, without revealing secrets or
 addresses: SOCKS reachability; control access and which authentication the
