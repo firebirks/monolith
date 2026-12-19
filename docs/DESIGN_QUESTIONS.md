@@ -4070,3 +4070,87 @@ frozen specification:
   (`baseline-classical`), not in the product.
 - Stage 3 stays unauthorized.
 
+### 17.10 After Stage 4: the CLI and the recovery without contacts (2026-12-19)
+
+With the authorization of the push of Stage 4, the owner decided:
+
+- The command line of this version is a tool for identities and their
+  lifecycle. Messages, transfers, invitations and requests from a
+  terminal are deferred.
+- The command line reads secrets on Windows too, protected as on Linux,
+  before the first public beta. A proposal came first, with its costs,
+  dependencies and MSRV; the owner chose its option A, the `rpassword`
+  crate. Before it is implemented, its MSRV, dependencies, licences and
+  behaviour are checked again, and our crates stay without `unsafe`. It
+  is not part of Stage 4.1.
+- A restored identity must be able to finish its recovery without its
+  contacts, before Stage 5. A study of the alternatives came first, kept
+  outside the repository.
+
+On the study, the owner authorized Stage 4.1 from e723e49, in two
+phases: a design, with a proposed amendment of the specification, which
+the owner approves before the implementation starts. Stage 5 stays
+unauthorized. The decisions:
+
+1. A user who holds an up-to-date backup, its passphrase and the newest
+   recovery sheet recovers the identity alone, offline included. The
+   availability of contacts is no requirement of the recovery on the
+   device when what the user holds is enough: when the backup and the
+   sheet agree and the conditions of the approved specification hold,
+   the recovery needs no contact reached.
+2. The new state is shown to the contacts after they were checked, in
+   principle: the owner prefers that the device learns what a contact
+   holds before it shows that contact the new state. The design says
+   what happens to an identity that never had contacts, when no contact
+   can be reached, when every earlier contact is gone for good, when the
+   user adds contacts after the recovery, and when the user stays offline
+   for good. The dependence on contacts must not move from the recovery
+   to the use of the identity afterwards. The limits that cannot be
+   removed while the guarantees are kept are written down.
+3. A contact added after the restore is no source of what the identity
+   held before it. The report of Stage 4, which said otherwise, is
+   corrected (`STAGE4_FRONTENDS.md` section 23).
+4. An ADR and a proposed clarification of `PROTOCOL.md` section 19.3
+   and of S77, with the current and the proposed text, the reasons, the
+   consequences and the guarantees concerned. The frozen specification
+   changes only with the owner's explicit approval, before the parts that
+   depend on it are implemented. No property of the protocol changes
+   implicitly.
+5. Readiness for a recovery: a sign of how current the backup is, a sign
+   of the state of the recovery sheet, a check of the recovery on the
+   device with no lasting effect, a request for a new backup after every
+   move to new keys, which the user can postpone with a notice that
+   stays. No automatic backup to places outside the device, no cloud
+   service required. The check changes nothing of the real identity, uses
+   no sheet, publishes no event and needs no network; it says exactly what
+   it checked and what cannot be checked on the device.
+6. The format of the vault stays as it is if that is reasonably
+   possible; a change is proposed first, with its reasons and
+   consequences.
+7. Stage 4.1 has this scope.
+8. The recovery sheet as the anchor of the identity's state, which would
+   let a backup behind the sheet recover without contacts, is deferred to
+   its own study after Stage 4.1 and not implemented now; the
+   conclusions of the study are kept for it.
+9. A long typed code on the sheet would be made only on request; the
+   standard sheet does not grow without need.
+10. P12 stands: a full recovery needs a backup.
+11. A single permanent sheet, and the sheet kept inside the backup, are
+    rejected.
+12. The address of the Onion Service at a recovery: a short analysis of
+    keeping it or changing it comes first (the continuity of the
+    contacts, reachability, the user interface, the device that was
+    lost). Nothing in that area changes without the owner's decision.
+13. The scope of the independent review (PQ-2, `THREAT_MODEL.md` section
+    12.2) takes in the changes of Stage 4.1 to the specification and to
+    the implementation. PQ-2 stays open.
+14. The first commit of documents of Stage 4.1 corrects what Stage 4
+    said of a recovery without contacts, records its remote CI (run
+    50469042343, 15 of 15 at the first attempt on e723e49), and keeps
+    apart what was verified, the limits, and what was found after the
+    implementation closed, keeping what was written.
+
+The physical checks of the QR codes of Stage 4 stay pending the user's
+validation. If Stage 4.1 changes printable material, its checklist says
+which checks are repeated. No document says that Monolith is fit for
+sensitive communication before the independent review.

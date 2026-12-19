@@ -1576,7 +1576,13 @@ project says so, the beta included. An independent review must cover:
 6. the rules F1 to F5 of the classical baseline as carried over (still
    F-R2);
 7. the dependency set and its constant-time properties;
-8. the ProVerif model, its simplifications and its results.
+8. the ProVerif model, its simplifications and its results;
+9. the changes of Stage 4.1 (`DESIGN_QUESTIONS.md` section 17.10): the
+   amendment of the restore rule in `PROTOCOL.md` section 19.3 and S77,
+   the recovery on the device without contacts, the check of the
+   contacts of the backup before they are shown the new state, which
+   contacts count as having shown a head, the state kept until then in
+   the vault, and what the user is told of each.
 
 The earlier the reviewer reads, the cheaper the findings: the specification
 of Stage 1 is the first thing to hand over.
