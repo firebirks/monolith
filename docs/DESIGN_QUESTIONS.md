@@ -4225,3 +4225,86 @@ No further general study of the recovery is needed. The frozen normative
 texts are not changed yet, phase B is not started, nothing is pushed,
 merged, tagged or released, Stage 5 is not authorized, and PQ-2 stays
 open.
+
+### 17.12 Stage 4.1: the approval of phase A and the start of phase B (2026-12-20)
+
+The owner read ADR 0021 and `STAGE4_1_RECOVERY.md` as committed in
+f11c851, with the answers on RD8 and RD10, and authorized phase B: the
+implementation, its tests, its documents and the review archive, on the
+local branch. Not authorized: a push, a merge, a tag, a release, Stage 5.
+
+Approved:
+
+- ADR 0021 (texts A to G and the references of H) with the precisions
+  below, which bind; the separation of the recovery on the device, the
+  telling of earlier contacts and the use with new contacts; the
+  recovery offline when the material is enough; the change of the
+  guarantees the ADR declared, a rotation on the device before the
+  contacts are told.
+- Unchanged: the cryptographic primitives, the wire formats, the
+  normative vectors, P12, the statement of S77, the Onion Service address
+  and every earlier decision ADR 0021 does not amend.
+- RD1 to RD10 as section 17.11 and the design state them. RD5: version 4
+  is written at the first change, never at a mere opening. RD7: no
+  lasting effect, no result recorded, no network. RD10: a confirmation
+  that lists the contacts and the consequences, nothing preselected, no
+  automatic end and no deadline.
+
+Decided:
+
+- RD11, the second option: a pending contact deleted and added again
+  during the same recovery is recognized as an earlier contact, through
+  a salted digest of 32 bytes. No name, address or other data of the
+  contact is kept with it; the deleted contact is never dialed for it;
+  it lasts only as long as the recovery concerned and is erased at the
+  end of the telling or at the end of the wait; the user is told; the
+  quotas of the vault hold. Its whole life, the deletion of the last
+  pending contact included, is stated in the design (section 11.2).
+- RD12, the first option: after the end of the wait the contacts that
+  were pending are reached as `PROTOCOL.md` section 11.4 says.
+- RD13, the first option: the record of a drop keeps only the dates and
+  times of the backups concerned, precise enough to tell successive
+  operations apart; no file name, path or destination.
+
+Precisions on what the user sees:
+
+- 3.1. The telling of each earlier contact is told as prepared,
+  attempted, sent, or confirmed by the contact; a delivery the device
+  cannot verify is never shown as confirmed.
+- 3.2. The end of the wait, the end of the telling, the end of the change
+  of connection keys and the erasure of earlier material are told apart;
+  nothing still in the vault is called erased.
+- 3.3. The undone recovery keeps every requirement of the design, and
+  says so plainly when its lists of 16 sheets and 32 backups are not
+  complete.
+- 3.4. The times of the first round are given as theoretical limits
+  under stated conditions, with the time on the network, the local
+  availability and the actual duration kept apart.
+- 3.5. The textual instructions of the printed sheet may change to match
+  the advice on keeping and destroying sheets; the QR code's bytes, the
+  typed code and the normative formats do not. The synthetic material
+  and `CHECKLIST_IT.md` are updated; the physical checks stay pending
+  the owner's validation.
+
+How the precisions were carried, without a new phase A, as alignments
+that follow the decisions taken:
+
+- Texts B and D, and text G, spoke of every contact the identity held
+  when it rotated; they now speak of pending contacts and state the
+  approved exceptions (the end of the wait, a card of the new state the
+  user hands over, a contact added again after none was pending). The
+  guarantees table says the same.
+- Pages that agree with the device's log and hold its rotation pass a
+  check: the contact was shown that rotation before.
+- Answering a handshake under the new transport keys shows nothing: only
+  a holder of a card of them opens one.
+- The bounds of the first round in the design of f11c851 left out the
+  time to open a stream (`CONNECT_TIMEOUT`, 120 s); they are corrected
+  and given as theoretical bounds (design section 4.4).
+- Two residual limits are stated: L10, a later state made from a copy of
+  the profile, which a recovered identity does not take, and L11, what
+  the digest of a removed contact hides and what it does not.
+
+No guarantee of the protocol changes beyond the change ADR 0021 declared.
+PQ-2 stays open and is required before any statement that Monolith is fit
+for sensitive communication.

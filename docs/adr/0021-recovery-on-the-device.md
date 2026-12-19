@@ -1,18 +1,18 @@
 # ADR 0021: Recovery on the device, and the new state shown to each contact once it was checked
 
-Status: proposed, 2026-12-19. Prepared in phase A of Stage 4.1 on the
+Status: accepted, 2026-12-20. Prepared in phase A of Stage 4.1 on the
 owner's decisions of `DESIGN_QUESTIONS.md` section 17.10 (decisions 1 to
 4). The owner approved its direction in principle on 2026-12-19 (section
-17.11, RD1); the normative text stays subject to the owner's explicit
-approval. `PROTOCOL.md`, `SECURITY_INVARIANTS.md` and
-`IDENTITY_LIFECYCLE.md` still describe the rule frozen on 2026-12-07;
-they change only when the owner approves this ADR, and nothing that
-depends on it is implemented before. The design that implements it is
-`STAGE4_1_RECOVERY.md`. A first draft was read by a reviewer who had not
-written it, before it was committed (section "Review of the draft"), and
-the version committed first was revised after the owner's decisions on
-phase A (section "Revision after the owner's decisions").
-Date: 2026-12-19.
+17.11, RD1), and approved its text as committed in f11c851 on 2026-12-20,
+with binding precisions (section 17.12), which this version carries
+(section "Precisions of the approval"). `PROTOCOL.md`,
+`SECURITY_INVARIANTS.md` and `IDENTITY_LIFECYCLE.md` carry texts A to H
+from then on. The design that implements it is `STAGE4_1_RECOVERY.md`. A
+first draft was read by a reviewer who had not written it, before it was
+committed (section "Review of the draft"), and the version committed
+first was revised after the owner's decisions on phase A (section
+"Revision after the owner's decisions").
+Date: 2026-12-19; accepted 2026-12-20.
 
 ## Context
 
@@ -63,7 +63,7 @@ afterwards (decision 2); that a contact added after the restore is no
 source of the history before it (decision 3); and asked for this ADR,
 with the current and the proposed text (decision 4).
 
-## Decision (proposed)
+## Decision
 
 1. **Signing and showing are two steps.** The device may sign the
    rotation that ends a recovery on what it holds: the log of the
@@ -94,8 +94,12 @@ with the current and the proposed text (decision 4).
    user deletes or blocks it, when the user ends the wait (7), and when
    it authenticates a session with the new transport keys, which it can
    only do with a card of the new state that the user gave it. A contact
-   the user deleted and adds again is a contact added after the rotation
-   (5).
+   the user deleted or blocked while it was pending, and adds again while
+   another contact is still pending, is pending again: until no contact
+   is pending, the device keeps a salted digest of its identity for that
+   purpose and nothing else of it. Deleting or blocking the last pending
+   contact leaves none pending and keeps nothing: added again afterwards,
+   it is a contact added after the rotation (5).
 4. **A check that finds a later event.** The device takes the pages
    against its log up to the head it rotated from. If no peer was shown
    anything signed since the restore, it drops all of it (the events,
@@ -110,9 +114,9 @@ with the current and the proposed text (decision 4).
    contacts it had. Once one of them was shown it, a later event found
    by a check can no longer be dropped (4). While contacts are pending
    and nothing was shown, the first operation the user asks for that
-   would show the rotation (exporting the card, adding a contact, ending
-   the identity, ending the wait) waits for the user's confirmation,
-   which says what can then no longer be undone. The confirmation
+   would show the rotation (exporting the card, adding a contact that is
+   not pending again, ending the identity, ending the wait) waits for the
+   user's confirmation, which says what can then no longer be undone. The confirmation
    belongs to the user interface and changes no message
    (`STAGE4_1_RECOVERY.md` section 4.3).
 6. **What "shown" means.** The device shows its rotation to a peer when
@@ -122,7 +126,10 @@ with the current and the proposed text (decision 4).
    durably that it did so before the first such bytes leave it. A device
    restored from a backup that was itself saved while contacts were
    pending cannot know what the device that saved it showed afterwards:
-   it counts its rotation as shown.
+   it counts its rotation as shown. Answering a handshake under the new
+   transport keys shows nothing the initiator does not hold: only a
+   holder of a card of those keys can open one, and a card is exported
+   only as this decision says.
 7. **Transport keys.** The rotation that ends a recovery is followed at
    once by a change of transport keys whose switch does not wait: the
    device signs the credential of the new key state with the old
@@ -145,12 +152,13 @@ with the current and the proposed text (decision 4).
    owner decides that separately, decision 12); P12 stands. The
    invariant S77 keeps its statement.
 
-## Current and proposed texts
+## Current and amended texts
 
-Each text below is quoted as it stands at e723e49, then as proposed.
-Wrapping is not part of a change. A to G are the texts the decision
-rests on; H lists sentences of other sections that would otherwise
-contradict it, each of which gains a reference to section 19.3.
+Each text below is quoted as it stood at e723e49, then as amended
+("Proposed"), with the precisions of the approval. Wrapping is not part
+of a change. A to G are the texts the decision rests on; H lists
+sentences of other sections that would otherwise contradict it, each of
+which gains a reference to section 19.3.
 
 ### A. `PROTOCOL.md` section 19.3, recovery from a backup
 
@@ -262,8 +270,9 @@ Proposed:
 > - on a session the device opened with the backup's credential, which
 >   the contact admitted: its head is the backup's key state, at or below
 >   the head the device rotated from;
-> - or, if the contact sent pages that agree with the device's log and
->   stop at or before the head it rotated from, on the session the device
+> - or, if the contact sent pages that agree with the device's log (they
+>   stop at or before the head it rotated from, or hold its rotation,
+>   which the contact was then shown before), on the session the device
 >   opens to it right after them, with the old transport keys and the
 >   credential of the new key state.
 >
@@ -295,13 +304,20 @@ Proposed:
 > since the restore, or a credential under a key state made since, in a
 > handshake, an EndpointUpdate or a fetch answer, and when the user
 > exports a card of such a state. It records durably that it did so
-> before the first such bytes leave it. Contacts added after the
-> rotation are not pending: they get the new state as any contact does,
-> even one the user deleted while it was pending. A pending contact
-> stays pending until it is shown the rotation, and nothing else waits
-> for it. It is no longer pending once the user deletes or blocks it,
-> and once it authenticates a session with the new transport keys, which
-> needs a card of the new state that the user gave it. A user who drops
+> before the first such bytes leave it. Answering a handshake under the
+> new transport keys shows nothing the initiator does not hold. Contacts
+> added after the rotation are not pending: they get the new state as
+> any contact does. A pending contact stays pending until it is shown
+> the rotation, and nothing else waits for it. It is no longer pending
+> once the user deletes or blocks it, and once it authenticates a
+> session with the new transport keys, which needs a card of the new
+> state that the user gave it. A contact the user deleted or blocked
+> while it was pending, and adds again while another contact is still
+> pending, is pending again; for that purpose alone the device keeps a
+> salted digest of its identity, and nothing else of it, until no
+> contact is pending, the user ends the wait or the rotation is dropped.
+> One added again after that is a contact added after the rotation. A
+> user who drops
 > the old transport keys (section 11.4) ends the wait: the contacts
 > still pending are no longer pending, and are reached without a check,
 > as section 11.4 says of contacts that did not promote, through the new
@@ -354,11 +370,14 @@ Proposed mechanism:
 > the last one); it need not have reached a contact. A head counts only
 > if a contact of the backup admitted a session the device opened with
 > the backup's credential, or a contact sent the pages of section 4.8.
-> The device shows its rotation to no contact it held when it rotated
-> except at a check of that contact made after it dialed every such
-> contact once; a check that shows a later event makes it drop everything
-> it signed since the restore if no peer was shown any of it, and
-> otherwise show nothing more to those contacts. A kit that names an
+> The device shows its rotation to a contact that section 19.3 calls
+> pending only at a check of that contact, made after it dialed every
+> pending contact once; a contact stops being pending only as section
+> 19.3 says, and one the user stopped waiting for is reached without a
+> check. A check that shows a later event makes the device drop
+> everything it signed since the restore if no peer was shown any of
+> it, and otherwise show nothing more to the pending contacts. A kit
+> that names an
 > event it holds that is not the head is a used kit and is refused
 > (`IDENTITY_LIFECYCLE.md` sections 6.2 and 6.3). A device that marked
 > itself as restoring, or that dialed a pending contact, takes those
@@ -382,10 +401,13 @@ Proposed residual:
 > and the user's word. If a later event exists, the device's rotation is
 > a second event at that sequence number. It is dropped if a check shows
 > the later event before any peer was shown anything signed since the
-> restore. Otherwise the contacts the identity held when it rotated are
-> shown nothing more, and the user is told; a contact that sees both
-> through another device, or that was added after the rotation while it
-> held the later event, marks the identity in conflict (S76). A device
+> restore. Otherwise the pending contacts are shown nothing more, and
+> the user is told; a contact that sees both through another device, or
+> that was added after the rotation while it held the later event,
+> marks the identity in conflict (S76). The contacts the user stopped
+> waiting for, and one deleted or blocked as the last pending contact
+> and added again, are shown the rotation without a check, and mark the
+> identity in conflict if they hold the later event. A device
 > with no backup holds no key that a contact accepts and cannot recover
 > the identity (`IDENTITY_LIFECYCLE.md` section 6.2).
 
@@ -435,10 +457,12 @@ Proposed, two sentences added after it:
 
 > ... there it starts at epoch 1 and is newer than everything signed
 > before. A change of transport keys follows that rotation at once, and
-> its new keys answer at once. A contact the identity held when it
-> rotated gets the new key state and the successor only at a check of it
-> (section 19.3), on a session of the old keys; until then it is given the
-> backup's credential and nothing newer.
+> its new keys answer at once. A contact that section 19.3 calls pending
+> gets the new key state and the successor only at a check of it, on a
+> session of the old keys, and is given the backup's credential and
+> nothing newer while it is pending; a contact that stops being pending
+> otherwise (section 19.3) is reached as this section says of any
+> contact that missed the switch.
 
 ### E. `PROTOCOL.md` section 11.4, the timing Monolith uses
 
@@ -521,14 +545,14 @@ Proposed:
 
 Proposed step 5, new:
 
-> 5. It shows the new state to each contact it held when it rotated only
->    at a check of that contact, once it dialed all of them once, and at
->    once to contacts added after the rotation. The user can end the wait
->    for the contacts still pending; they are then reached without a
->    check. A check that shows a later
->    event drops everything signed since the restore if no peer was shown
->    any of it, and the device is restoring again; otherwise the identity
->    is in conflict with itself.
+> 5. It shows the new state to each pending contact (`PROTOCOL.md`
+>    section 19.3) only at a check of that contact, once it dialed all of
+>    them once, and at once to contacts added after the rotation. The
+>    user can end the wait for the contacts still pending; they are then
+>    reached without a check. A check that shows a later event drops
+>    everything signed since the restore if no peer was shown any of it,
+>    and the device is restoring again; otherwise the identity is in
+>    conflict with itself.
 
 Section 6.2, the first limit, proposed sentence added at its end:
 
@@ -549,8 +573,8 @@ Proposed:
 > - **The device restored never shows blind.** After a restore it signs no
 >   credential under the backup's key state (section 3.1 and `PROTOCOL.md`
 >   section 11.4), no event until the conditions of `PROTOCOL.md` section
->   19.3 hold, and shows a contact it held nothing newer than the backup
->   before a check of that contact.
+>   19.3 hold, and shows a pending contact nothing newer than the backup
+>   before a check of it, unless the user ends the wait for it.
 
 Section 8, current last bullet:
 
@@ -622,8 +646,8 @@ Each gains the reference in brackets; nothing else in them changes.
   | --- | --- | --- |
   | S77: no event at a sequence number the device has seen signed | holds | holds, unchanged |
   | A used kit never produces an event, not even on the device | holds when a contact that holds the later event answers first; otherwise the device signs | the device may sign with a used kit; nothing signed since the restore is shown to a contact it held before a check of that contact, after the first round, and it is all dropped if a check shows the later event first |
-  | A contact that holds a later event is never shown a second one by this device | holds only if it answered before the rotation | holds for every contact the identity held when it rotated, up to the race inside one session (a later event reaching the contact during the check); not for a contact added after the rotation that already held the identity from elsewhere, for one the user deleted and added again, or for those still pending when the user ended the wait |
-  | A contact the identity held is shown the new state without a check of it | every contact the device did not reach before the rotation | only those the user stopped waiting for, or deleted and added again, each after a confirmation |
+  | A contact that holds a later event is never shown a second one by this device | holds only if it answered before the rotation | holds for every pending contact, a pending contact deleted and added again while another is pending included, up to the race inside one session (a later event reaching the contact during the check); not for a contact added after the rotation that already held the identity from elsewhere, for one deleted or blocked as the last pending contact and added again, or for those still pending when the user ended the wait |
+  | A contact the identity held is shown the new state without a check of it | every contact the device did not reach before the rotation | only those still pending when the user ended the wait, after the confirmation that lists them, and one deleted or blocked as the last pending contact and added again, of which the user is told before the deletion |
   | Where a second history is detected | at the contacts that hold the later event, once shown the rotation | at the device, which tells the user; those contacts are shown nothing and detect it only if they see both through another device |
   | The recovery needs a contact online | at least one (as implemented) | none |
   | Contacts added after the recovery hold keys a thief may hold | until the switch, which waits for every contact | never: the new transport keys answer at once |
@@ -633,15 +657,17 @@ Each gains the reference in brackets; nothing else in them changes.
 - **New state on the device.** A mark on the record of each pending
   contact; the backup's credential and the old transport keys while any
   contact is pending; whether anything was shown; where the first round
-  stands. All durable and part of a backup, and erased as soon as no
-  contact is pending. The vault's payload needs a new version for them,
+  stands; the salted digests of the pending contacts the user deleted or
+  blocked while others are pending (RD11). All durable and part of a
+  backup, and erased as soon as no contact is pending (the old transport
+  keys when the change of transport keys ends, as for any change). The vault's payload needs a new version for them,
   which the owner approved (`STAGE4_1_RECOVERY.md` section 11, RD5).
 - **Contacts that cannot be checked** (gone for good, or whose active
   transport keys for the identity are no longer the backup's) stay
   pending until the user deletes them, gives them a card of the new
-  state, or ends the wait; nothing else waits for them, and nothing is
-  kept for a contact the user deleted (`STAGE4_1_RECOVERY.md` section
-  11.2).
+  state, or ends the wait; nothing else waits for them. Of a contact the
+  user deleted, nothing is kept but its salted digest, and only while
+  other contacts are pending (`STAGE4_1_RECOVERY.md` section 11.2).
 - **A pending contact cannot dial the identity**: it reaches the
   identity only when the identity reaches it, as section 11.4 says of
   any contact that missed a switch.
@@ -663,10 +689,10 @@ text on 2026-12-19. Its findings, and what this text does about them:
   session of the check, or the session right after its pages.
 - A pending contact deleted and added again counted as new. The version
   committed first made pending a mark of the identity, kept after the
-  deletion; after the owner's decision on deletion (RD8) nothing is kept
-  for a deleted contact, and adding it again is the user's choice, which
-  the confirmation of RD2 explains before anything is shown (next
-  section).
+  deletion; after the owner's decision on deletion (RD8) nothing was
+  kept for a deleted contact (f11c851); after RD11 a salted digest is
+  kept while other contacts are pending, so that the contact added again
+  is pending again (section "Precisions of the approval").
 - The sections that say what a device sends (4.7, 8.8, 16.4) were not
   amended: H.
 - A pending contact behind the head the device rotated from had no
@@ -707,6 +733,45 @@ section 17.11). What changed here:
 - The guarantees table states the contacts shown without a check.
 
 Texts B, C, D, F and H are as committed first.
+
+## Precisions of the approval
+
+The owner approved the text of f11c851 on 2026-12-20 with the precisions
+of `DESIGN_QUESTIONS.md` section 17.12. What they changed here, against
+f11c851:
+
+- Texts B and D said that a contact the identity held when it rotated is
+  shown the rotation only at a check. That holds of a pending contact,
+  and the approved exceptions are stated: the end of the wait, a card of
+  the new state the user hands over, and the contact added again after
+  none was pending. Text G (step 5 and section 6.3) and the guarantees
+  table say the same.
+- RD11, the second option: a pending contact the user deleted or blocked
+  and adds again while another contact is pending is pending again. The
+  device keeps a salted digest of its identity for that purpose, and
+  nothing else of it, until no contact is pending, the user ends the
+  wait or the rotation is dropped (decision 3, text A,
+  `STAGE4_1_RECOVERY.md` section 11.2, which states the whole life of
+  the digest, the deletion of the last pending contact included).
+- RD12, the first option: after the end of the wait the contacts that
+  were pending are reached as section 11.4 says (decision 7, texts A and
+  E, unchanged).
+- RD13, the first option: the record of a drop keeps only the dates and
+  times of the backups saved since the restore, precise enough to tell
+  successive saves apart; no file name, path or destination
+  (`STAGE4_1_RECOVERY.md` sections 4.6 and 11.1).
+- Pages that agree with the device's log and hold its rotation pass a
+  check as pages that stop at the head it rotated from do: the contact
+  was shown that rotation before, by this device or by the device whose
+  backup it restored (text A).
+- Answering a handshake under the new transport keys shows nothing:
+  only a holder of a card of those keys opens one (decision 6, text A).
+- What the user is told (`DESIGN_QUESTIONS.md` section 17.12, points 3.1
+  to 3.5) belongs to the design and changes no text of the
+  specification.
+
+No guarantee of the protocol changes with these precisions beyond the
+change the guarantees table declared and the owner approved.
 
 ## Alternatives considered
 
