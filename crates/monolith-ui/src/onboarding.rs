@@ -591,10 +591,17 @@ fn locked(ui: &mut Ui, app: &mut App) {
     });
     ui.add_space(theme.space.lg);
     let without_saving = use_without_saving(ui, &theme, "Use without saving instead");
+    // A profile of an earlier version never opens in this one: starting
+    // again opens nothing.
+    let earlier = app.model.profile_error() == Some(Failure::EarlierProfile);
     small_print(
         ui,
         &theme,
-        "Your profile is not touched; start Monolith again to open it.",
+        if earlier {
+            "Your profile is not touched."
+        } else {
+            "Your profile is not touched; start Monolith again to open it."
+        },
     );
     location(ui, app, &theme);
     if unlock {

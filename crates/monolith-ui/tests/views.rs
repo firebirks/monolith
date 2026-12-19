@@ -2707,6 +2707,19 @@ fn a_backup_says_what_it_holds_and_a_session_that_saves_nothing_makes_none() {
 }
 
 #[test]
+fn a_profile_of_an_earlier_version_is_named_untouched_and_never_said_to_open_later() {
+    let window = Window::new("earlier-profile", WIDE);
+    assert!(
+        window.shows_part("made by an earlier experimental version of Monolith"),
+        "{:#?}",
+        window.shown()
+    );
+    assert!(window.shows("Your profile is not touched."));
+    assert!(!window.shows_part("start Monolith again to open it"));
+    assert!(window.shows("/home/user/.local/share/monolith"));
+}
+
+#[test]
 fn every_lifecycle_screen_fits_the_smallest_window_without_losing_its_actions() {
     for (name, action) in [
         ("sheet-explain", "Show my recovery sheet"),
