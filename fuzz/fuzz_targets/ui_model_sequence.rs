@@ -474,10 +474,22 @@ fn identities_of(command: &Command) -> Vec<UiIdentityId> {
         | Command::LoadIdentities
         | Command::CheckTor
         | Command::CreateIdentity { .. }
+        | Command::RestoreProfile { .. }
+        | Command::BackupPlace
+        | Command::SaveBackup { .. }
         | Command::Shutdown => Vec::new(),
         Command::LoadIdentity(id)
         | Command::OwnCard(id)
         | Command::DeleteIdentity(id)
+        | Command::ShowSheet(id)
+        | Command::SaveSheet { identity: id, .. }
+        | Command::ConfirmSheet { identity: id, .. }
+        | Command::DeclineSheet(id)
+        | Command::MoveToNewKeys { identity: id, .. }
+        | Command::EndIdentity { identity: id, .. }
+        | Command::RestoreProgress(id)
+        | Command::AskContacts(id)
+        | Command::FinishRestore { identity: id, .. }
         | Command::AddContact { identity: id, .. }
         | Command::CreateInvitation { identity: id, .. }
         | Command::SetRequestMode { identity: id, .. } => vec![*id],
@@ -489,7 +501,8 @@ fn identities_of(command: &Command) -> Vec<UiIdentityId> {
         | Command::BlockContact(contact)
         | Command::RemoveContact(contact)
         | Command::DeleteConversation(contact)
-        | Command::DeliverNow(contact) => vec![contact.identity()],
+        | Command::DeliverNow(contact)
+        | Command::Conflict(contact) => vec![contact.identity()],
         Command::InvitationCard(invitation)
         | Command::RevokeInvitation { invitation, .. } => vec![invitation.identity()],
         Command::AcceptRequest { request, .. }
@@ -594,6 +607,7 @@ fn observe_dialog(model: &Model) -> Option<ObservedDialog> {
         | Dialog::CancelTransfer { error, .. }
         | Dialog::RemoveFile { error, .. } => (*error, false),
         Dialog::SendFile { path, error, .. } => (*error, !path.is_empty()),
+        Dialog::Lifecycle(lifecycle) => (lifecycle.error, false),
         Dialog::TorDetails => (None, false),
     };
     Some((
