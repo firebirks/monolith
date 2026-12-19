@@ -2126,21 +2126,38 @@ the product. Each entry names the product tests.
 - Mechanism: a device signs an event only at the sequence number that
   follows the head it holds, and never at one at which it has seen an
   event signed (PROTOCOL.md section 16.4). A device restored from a backup
-  signs nothing until it has learned what its contacts hold of its own
-  log, from the pages of section 4.8; it rotates only under the necessary
-  conditions of section 19.3 (every reachable contact asked, no second
-  history shown, the kit matching the furthest head, the user's
-  confirmation that the kit is the last one), and a kit that names an
-  event it holds that is not the head is a used kit and is refused
-  (`IDENTITY_LIFECYCLE.md` sections 6.2 and 6.3). A device that marked itself as restoring takes those pages only as
-  the first frames from the responder (section 4.8).
+  rotates only under the necessary conditions of section 19.3 (no second
+  history shown, the kit matching the furthest head a contact showed, or
+  the backup's head when none did, the user's confirmation that the kit is
+  the last one); it need not have reached a contact. A head counts only if
+  a contact of the backup admitted a session the device opened with the
+  backup's credential, or a contact sent the pages of section 4.8. The
+  device shows its rotation to a contact that section 19.3 calls pending
+  only at a check of that contact, made after it dialed every pending
+  contact once; a contact stops being pending only as section 19.3 says,
+  and one the user stopped waiting for is reached without a check. A check
+  that shows a later event makes the device drop everything it signed
+  since the restore if no peer was shown any of it, and otherwise show
+  nothing more to the pending contacts. A kit that names an event it holds
+  that is not the head is a used kit and is refused
+  (`IDENTITY_LIFECYCLE.md` sections 6.2 and 6.3). A device that marked
+  itself as restoring, or that dialed a pending contact, takes those pages
+  only as the first frames from the responder (section 4.8).
 - Residual: the invariant is about events the device has seen. The
-  furthest head its contacts hold is a lower bound of the identity's
-  head; if a later event exists that no reached contact holds, the
-  device's rotation is a second event at that sequence number, and the
-  contacts that hold the later one mark the identity in conflict (S76).
-  A device with no backup holds no key that a contact accepts and cannot
-  recover the identity (`IDENTITY_LIFECYCLE.md` section 6.2).
+  furthest head its contacts showed is a lower bound of the identity's
+  head, and a rotation made before any contact showed one rests on the
+  backup's head and the user's word. If a later event exists, the device's
+  rotation is a second event at that sequence number. It is dropped if a
+  check shows the later event before any peer was shown anything signed
+  since the restore. Otherwise the pending contacts are shown nothing
+  more, and the user is told; a contact that sees both through another
+  device, or that was added after the rotation while it held the later
+  event, marks the identity in conflict (S76). The contacts the user
+  stopped waiting for, and one deleted or blocked as the last pending
+  contact and added again, are shown the rotation without a check, and
+  mark the identity in conflict if they hold the later event. A device
+  with no backup holds no key that a contact accepts and cannot recover
+  the identity (`IDENTITY_LIFECYCLE.md` section 6.2).
 - Tests: lab model: `tests/hybrid.rs`
   (`a_device_restored_from_an_old_backup_must_not_rotate_with_a_used_kit`,
   `a_stolen_device_is_recovered_from_the_kit_and_the_thief_is_left_behind`),

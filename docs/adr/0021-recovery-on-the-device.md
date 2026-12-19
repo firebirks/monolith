@@ -576,6 +576,20 @@ Proposed:
 >   19.3 hold, and shows a pending contact nothing newer than the backup
 >   before a check of it, unless the user ends the wait for it.
 
+Section 6.3, first bullet, current third sentence, aligned with
+decision 2 when the texts were applied:
+
+> A session with a contact that completes under the backup's credential
+> shows that this contact's head is the backup's (a contact admits a
+> credential only under the head it holds): ...
+
+Applied:
+
+> A session the device opened under the backup's credential, which a
+> contact of the backup admits, shows that this contact's head is the
+> backup's (a contact admits a credential only under the head it holds):
+> ...
+
 Section 8, current last bullet:
 
 > - A restored device that does not know its head: its identities are
@@ -766,6 +780,10 @@ f11c851:
   backup it restored (text A).
 - Answering a handshake under the new transport keys shows nothing:
   only a holder of a card of those keys opens one (decision 6, text A).
+- `IDENTITY_LIFECYCLE.md` section 6.3 said that any session completed
+  under the backup's credential shows the contact's head; it now says it
+  of a session the device opened that a contact of the backup admits, as
+  decision 2 does (text G).
 - What the user is told (`DESIGN_QUESTIONS.md` section 17.12, points 3.1
   to 3.5) belongs to the design and changes no text of the
   specification.

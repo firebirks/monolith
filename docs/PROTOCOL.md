@@ -479,8 +479,10 @@ After message 4 the initiator sends its key event log in pages (section
 most `MAX_PAGE_EVENTS` (8) events, with no overlap, each page in one
 LogPage frame (section 8.11). The first page is the initiator's first
 frame. What it sends is a function of its own log alone, the same on a
-first contact and on every reconnection; the responder states nothing
-about what it holds, so nothing the initiator sends answers to it.
+first contact and on every reconnection; to a contact that section 19.3
+calls pending, a device restored from a backup sends its log up to the key
+state of the backup's credential, which it presents; the responder states
+nothing about what it holds, so nothing the initiator sends answers to it.
 
 The responder:
 
@@ -546,12 +548,16 @@ is missing:
 - It does so only if the record of the identity is not in conflict and
   not abandoned. It admits nothing, stores nothing and changes nothing.
 - The initiator takes these pages only if it marked itself as restoring
-  (`IDENTITY_LIFECYCLE.md` section 6.3), and only as the first frames
-  from the responder; otherwise a LogPage frame there is a violation. It
-  takes them as any page of its own log (section 17.2), and connects
-  again for the rest while the count is ahead of what it holds. The head
-  it reaches is the furthest that contact holds, not necessarily the
-  identity's; section 19.3 says when the device may rotate from it.
+  (`IDENTITY_LIFECYCLE.md` section 6.3), or dialed a contact that section
+  19.3 calls pending, and only as the first frames from the responder;
+  otherwise a LogPage frame there is a violation. It takes them as any
+  page of its own log (section 17.2), from its log up to the key state
+  of the credential it dialed with or, after its rotation, up to the head
+  it rotated from, and connects again for the rest while the count is
+  ahead of what it holds. The head it reaches is the furthest that
+  contact holds, not necessarily the identity's; section 19.3 says when
+  the device may rotate from it, and what it does when it rotated
+  already.
 
 Why this is allowed: the initiator proved that it holds the transport
 keys that a credential of the identity, signed under a key state the
@@ -1230,12 +1236,13 @@ authenticated under a key state that is no longer the head. The next
 session is made under the new head.
 
 A responder sends its current credential, with the last page of its log,
-once after a session is confirmed. The initiator's credential and log were
-presented in the handshake. Either side sends an EndpointUpdate again if
-its credential or its log changes during the session, and sends its
-successor credential while it changes its transport keys. This is how a
-contact learns of a rotation, a new endpoint, and a successor before it
-is used.
+once after a session is confirmed. It sends nothing newer than the
+backup's credential to a contact that section 19.3 calls pending. The
+initiator's credential and log were presented in the handshake. Either
+side sends an EndpointUpdate again if its credential or its log changes
+during the session, and sends its successor credential while it changes
+its transport keys. This is how a contact learns of a rotation, a new
+endpoint, and a successor before it is used.
 
 ### 8.9 File transfer (0x0040 to 0x0045)
 
@@ -1872,7 +1879,13 @@ sessions wherever its key state is still the head and its transport keys
 are still the active ones (rule 1; a device behind its own log gets the
 missing events first, section 4.8), and it signs its next credential under
 a new key state, after a rotation with the kit (section 16.4): there it
-starts at epoch 1 and is newer than everything signed before. Where the
+starts at epoch 1 and is newer than everything signed before. A change of
+transport keys follows that rotation at once, and its new keys answer at
+once. A contact that section 19.3 calls pending gets the new key state and
+the successor only at a check of it, on a session of the old keys, and is
+given the backup's credential and nothing newer while it is pending; a
+contact that stops being pending otherwise (section 19.3) is reached as
+this section says of any contact that missed the switch. Where the
 backup's transport keys are no longer the active ones, the contact refuses
 them (rule 1), and the device can only offer new transport keys, which
 wait for the contact's user there (rule 5). A device restored from a
@@ -1973,15 +1986,21 @@ the identity, which reaches it with the old keys as in step 5.
 
 The timing Monolith uses (`DESIGN_QUESTIONS.md` P4-10): one change of
 transport keys at a time; step 1 stores the new keys and the successor
-credential before anything is announced; step 4 is due once every
-accepted contact was sent the successor, or when the user says so; the
-old keys are dropped once every accepted contact confirmed a session made
-with the new keys, or when the user says so. The switch therefore never
-leaves an accepted contact without the successor credential unless the
-user forces it. Each step reaches a peer only once it is stored: the
-successor is announced, and the new keys answer, dial and are handed out,
-only after the write that holds the step, so that a crash never leaves a
-contact holding keys the identity lost.
+credential before anything is announced; step 4 is due once every accepted
+contact was sent the successor, or when the user says so; after the
+rotation that ends a recovery (section 19.3) it is due at once, and the
+contacts that hold the old keys get the successor at a session the device
+opens to them, as in step 5. The old keys are dropped once every accepted
+contact confirmed a session made with the new keys, or when the user says
+so; while a contact is pending (section 19.3), the device keeps the old
+keys and the backup's credential to dial it. A user who drops them then
+ends the wait for the contacts still pending (section 19.3), and is told
+first which contacts those are and what it means for them. The switch
+therefore never leaves an accepted contact without the successor
+credential unless the user forces it. Each step reaches a peer only once
+it is stored: the successor is announced, and the new keys answer, dial
+and are handed out, only after the write that holds the step, so that a
+crash never leaves a contact holding keys the identity lost.
 
 If both identities of a contact give up their old keys before the
 successor credentials were exchanged, neither can reach the other: each
@@ -2812,7 +2831,8 @@ The identity rotates with its recovery kit (section 19). Its device:
    them answers, dials, is sent or is handed out (S31, S48);
 5. sends the credential with the last page of its log in an EndpointUpdate
    (section 8.8) on every confirmed session, and presents both on every
-   session it opens (sections 4.4 and 4.7).
+   session it opens (sections 4.4 and 4.7), except to a contact that
+   section 19.3 calls pending, which gets them only at a check of it.
 
 Abandonment is an event of kind 0x01 that reveals the kit's rotation
 keys, is signed by them, and states no authority keys and no commitment:
@@ -2824,7 +2844,9 @@ credential of an abandoned identity.
 Propagating an abandonment. The terminal event proves itself, and a
 contact takes it from any path that carries pages of the identity's log.
 The abandoning device therefore needs no new credential to propagate it;
-it uses what it held before:
+it uses what it held before. A contact that section 19.3 calls pending is
+sent the abandonment only at a check of it, with the rotation, and no
+fetch answer under the backup's transport keys carries it:
 
 1. Persistence. It stores the terminal event in one durable write before
    it is sent anywhere (S31). From then on it keeps the log, its last
@@ -2855,13 +2877,13 @@ on. The terminal event of an identity the contact holds as a contact or
 as requested is the only thing a responder takes from an identity that
 it does not admit (section 4.7).
 
-A device signs an event only at the sequence number that follows the
-head it holds, and never at a sequence number at which it has seen an
-event signed. A device restored from a backup signs nothing until it
-knows the head of its own log, and no credential under the key state of
-its backup (section 11.4) (`IDENTITY_LIFECYCLE.md` section 6.3).
-`IDENTITY_LIFECYCLE.md` gives the user's side of rotation, the kit and
-recovery.
+A device signs an event only at the sequence number that follows the head
+it holds, and never at a sequence number at which it has seen an event
+signed. A device restored from a backup signs nothing until the conditions
+of section 19.3 hold, which need no contact reached, and no credential
+under the key state of its backup (section 11.4) (`IDENTITY_LIFECYCLE.md`
+section 6.3). `IDENTITY_LIFECYCLE.md` gives the user's side of rotation,
+the kit and recovery.
 
 ### 16.5 What the keys of a state can sign
 
@@ -3144,6 +3166,13 @@ stream, as on a failed handshake: a request without the card is not told
 apart from a broken one. What the responder answers depends only on the
 request and on its own log and credentials.
 
+A device that rotated after a restore, and still holds contacts that
+section 19.3 calls pending, answers no request under the backup's
+transport keys: such a request comes from a holder of a card of those
+keys, which may be a pending contact, and the answer would show it the
+new state. It reaches those contacts itself. Requests under the current
+transport keys, which are new since the rotation, are answered as any.
+
 ### 18.3 Telling a request from a handshake
 
 A stream starts with fetch requests or with handshake message 1, whose
@@ -3261,19 +3290,31 @@ furthest head that the contacts it reached hold. That is a lower bound
 of the identity's head, not a proof of it: a contact can be behind, a
 rotation can have reached only contacts the device did not reach, and
 this protocol has no witness, no gossip and no service that could show a
-device that it holds the last event of its own log. The device rotates
-only when all of the following hold. They are necessary; together they
-are still not sufficient, for the reason above.
+device that it holds the last event of its own log.
+
+A contact shows the device a head in two ways, and in no other. A
+contact of the backup (an identity the backup held as a contact) that
+admits a session the device opened with the backup's credential shows
+that its head is the key state of that credential (section 11.6). Any
+contact that sends the pages of section 4.8 shows their count, with the
+events, which prove themselves. A session the contact opened shows
+nothing of what it holds (section 4.7), and a contact added after the
+restore that admits the backup's credential shows only what the device
+gave it.
+
+The device rotates only when all of the following hold. They are
+necessary; together they are still not sufficient, for the reason above.
+None of them needs a contact reached: a device whose backup holds the
+identity's head, with the kit of that head, can rotate offline.
 
 1. Its log verifies from the inception (section 16.2), is the log of the
    backup's identity, and extends the backup's log.
-2. It asked every contact of the backup that it could reach, and not
-   only the first that answered, and its head is the furthest any of them
-   gave; the user is shown how many contacts it reached and the head
-   each gave.
-3. No contact it reached showed a second history of the identity
-   (section 17.2). If one did, it rotates nothing and the user is shown
-   both events.
+2. Its head is the furthest any contact showed so far, or the backup's
+   head if none showed one. The user is shown how many contacts showed
+   a head and the head each gave, or that none did and the device
+   rotates on what the backup and the user hold.
+3. No contact showed a second history of the identity (section 17.2).
+   If one did, it rotates nothing and the user is shown both events.
 4. The commitment of its head is the commitment to the kit's rotation
    keys, and a QR form names that head's sequence number and digest. A
    kit whose keys have the commitment of an event below the head is a
@@ -3281,17 +3322,94 @@ are still not sufficient, for the reason above.
    made for a head it has not learned: it keeps asking, and rotates
    nothing.
 5. The user confirms that the kit is the last one made for the identity.
-   The device cannot tell a used kit for a head that no contact it
-   reached holds from the current kit; only the user knows which sheet
-   is the last.
+   The device cannot tell a used kit for a head that no contact holds
+   from the current kit; only the user knows which sheet is the last.
 
-If an event exists after the head the device reached, the rotation is a
-second event at a sequence number that some contacts hold: those
-contacts mark the identity in conflict (section 16.3) and keep it so
-until their users decide, while the contacts the device reached follow
-the rotation. The conflict is detected, never silent, but the identity is
-lost at those contacts. A device with no backup holds no key that a
-contact accepts and cannot learn the head; it cannot recover the identity
+With the rotation the device begins a change of transport keys
+(section 11.4): it signs the credential of the new key state with the
+old transport keys, for the sessions it opens to contacts that hold
+them, and a successor with new transport keys, with which it answers
+from then on; the switch does not wait.
+
+Every contact the identity holds when it rotates is pending until it
+is shown the rotation. To a pending contact the device gives the
+backup's credential and its log up to that credential's key state, and
+nothing newer, by any path: it dials it with that credential, sends it
+no EndpointUpdate of anything newer, answers no fetch under the
+backup's transport keys (section 18.2), and sends it no abandonment
+(section 16.4). The device shows a pending contact the rotation only
+at a check of it:
+
+- on a session the device opened with the backup's credential, which
+  the contact admitted: its head is the backup's key state, at or below
+  the head the device rotated from;
+- or, if the contact sent pages that agree with the device's log (they
+  stop at or before the head it rotated from, or hold its rotation,
+  which the contact was then shown before), on the session the device
+  opens to it right after them, with the old transport keys and the
+  credential of the new key state.
+
+On that session it sends the events after the contact's head, the
+credential of the new key state and the successor, as on any session
+after a rotation (section 11.4, step 5); then the contact is no longer
+pending.
+It never shows the rotation on a session the contact opened, or on the
+strength of an earlier check, and it shows it to no pending contact
+before it dialed every pending contact once since the rotation, so that
+a contact that holds a later event can show it first: as before, it
+asks every contact it can reach, not only the first that answers.
+
+If a pending contact sends events after the head the device rotated
+from, the identity has two events at the next sequence number: the kit
+was used, or someone else rotated first. The device takes the pages
+against its log up to the head it rotated from (section 17.2). If it has
+shown nothing signed since the restore to any peer, it drops all of it:
+the events, the authority keys, the kits and the transport keys it made;
+it takes the pages and is restoring again from the longer log, which only
+the kit of its new head can rotate. The user is told which sheets
+made since the restore no longer work, and which backups the device
+saved since then hold the dropped state. If it has shown something, the identity is in
+conflict with itself (section 16.3): it goes on with the contacts that
+hold its rotation, shows nothing more to any pending contact, rotates no
+more, and the user is shown both events.
+
+The device shows its rotation to a peer when it sends an event signed
+since the restore, or a credential under a key state made since, in a
+handshake, an EndpointUpdate or a fetch answer, and when the user
+exports a card of such a state. It records durably that it did so
+before the first such bytes leave it. Answering a handshake under the
+new transport keys shows nothing the initiator does not hold. Contacts
+added after the rotation are not pending: they get the new state as
+any contact does. A pending contact stays pending until it is shown
+the rotation, and nothing else waits for it. It is no longer pending
+once the user deletes or blocks it, and once it authenticates a
+session with the new transport keys, which needs a card of the new
+state that the user gave it. A contact the user deleted or blocked
+while it was pending, and adds again while another contact is still
+pending, is pending again; for that purpose alone the device keeps a
+salted digest of its identity, and nothing else of it, until no
+contact is pending, the user ends the wait or the rotation is dropped.
+One added again after that is a contact added after the rotation. A
+user who drops
+the old transport keys (section 11.4) ends the wait: the contacts
+still pending are no longer pending, and are reached without a check,
+as section 11.4 says of contacts that did not promote, through the new
+transport keys, which their users confirm (rule 5), or by a fetch with
+their card (section 18.2). A backup saved while contacts are pending
+holds them, and a device restored from it counts the rotation as
+shown: it cannot know what was shown after the backup was saved.
+
+If an event exists after the head the device rotated from, and no
+pending contact showed it before the rotation was shown, the rotation
+is a second event at a sequence number that some contacts hold. A
+contact the identity held when it rotated is shown neither the rotation
+nor anything after it once the device learned of the later event; a
+contact that sees both, through another device or because it was added
+after the rotation while it held the later event, marks the identity in
+conflict (section 16.3) and keeps it so until its user decides. The
+user is told; the identity is lost at the contacts that hold the later
+event. A device with no backup holds no key that a contact accepts and
+cannot learn the head; it cannot recover the identity
 (`IDENTITY_LIFECYCLE.md` section 6.2).
 
 ## 20. Test vectors

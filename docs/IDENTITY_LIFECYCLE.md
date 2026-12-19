@@ -233,9 +233,9 @@ by mistake must not lead to a second event at a held sequence number
 (`PROTOCOL.md` section 4.8):
 
 1. The device, restored from the backup, marks itself as restoring and
-   signs nothing (section 6.3). It dials its contacts with the backup's
-   credential, which names a key state of the identity that is no longer
-   the head.
+   signs nothing yet (section 6.3). It dials its contacts with the
+   backup's credential, which may name a key state of the identity that
+   is no longer the head.
 2. A contact that holds the identity, not in conflict and not abandoned,
    reads the device's pages, finds that they agree with what it holds and
    stop earlier, and that the credential verifies with the authority keys
@@ -245,18 +245,30 @@ by mistake must not lead to a second event at a held sequence number
    admits nothing and stores nothing.
 3. The device takes the pages as any page of its own log, and dials again
    for the rest while a contact's count is above what it holds. It asks
-   every contact of the backup it can reach. The furthest log they give
-   is what the device knows of its head: a lower bound, not a proof that
-   no later event exists.
-4. It rotates (section 3.1) and issues a new credential under the new head
-   only under the conditions of `PROTOCOL.md` section 19.3: its log
-   verifies and extends the backup's; it asked every contact it could
-   reach and holds the furthest head they gave; none showed a second
-   history; the head committed to the kit's rotation keys (and the QR code
-   names that head); and the user confirms that the kit is the last one
-   made. A kit whose rotation keys an event it holds below the head
-   committed to is a used kit and is refused; a kit that matches nothing
-   makes it go on asking.
+   every contact of the backup it can reach. Only a contact of the backup
+   that admits the backup's credential, or a contact that gives pages,
+   shows a head: a session a contact opened, and a contact added after the
+   restore that admits it, show nothing. The furthest log they give, or
+   the backup's when none gave one, is what the device knows of its head:
+   a lower bound, not a proof that no later event exists.
+4. It rotates (section 3.1), issues a new credential under the new head
+   and begins a change to new transport keys, only under the conditions of
+   `PROTOCOL.md` section 19.3: its log verifies and extends the backup's;
+   it holds the furthest head the contacts showed, or the backup's when
+   none did, and needs no contact reached; none showed a second history;
+   the head committed to the kit's rotation keys (and the QR code names
+   that head); and the user confirms that the kit is the last one made. A
+   kit whose rotation keys an event it holds below the head committed to
+   is a used kit and is refused; a kit that matches nothing makes it go on
+   asking.
+5. It shows the new state to each pending contact (`PROTOCOL.md`
+   section 19.3) only at a check of that contact, once it dialed all of
+   them once, and at once to contacts added after the rotation. The
+   user can end the wait for the contacts still pending; they are then
+   reached without a check. A check that shows a later event drops
+   everything signed since the restore if no peer was shown any of it,
+   and the device is restoring again; otherwise the identity is in
+   conflict with itself.
 
 What a contact shows, and to whom: the identity's own events, which the
 identity hands to every holder of its card, and that it still holds the
@@ -272,8 +284,11 @@ Limits:
   decide. Asking every reachable contact, refusing a kit that matches an
   event below the head, and the user's confirmation that the kit is the
   last one make this rare. Without witnesses or gossip, which Monolith
-  does not have, nothing excludes it when every contact the device
-  reaches is behind.
+  does not have, nothing excludes it when every contact the device reaches
+  is behind. A recovery made offline rests on the backup's head alone; the
+  contacts the identity held are checked before they are shown it, which
+  catches the same used kit at the same contacts, unless a peer was shown
+  the rotation first.
 - A backup whose transport keys were retired at a contact is still
   enough there: the contact checks the credential with the key state it
   names, not with its transport keys' standing.
@@ -295,17 +310,19 @@ Limits:
 A backup holds the log and the authority keys of its time, never the kit.
 Restored, the device may be behind the head:
 
-- **The device restored never signs blind.** After a restore it signs no
+- **The device restored never shows blind.** After a restore it signs no
   credential under the backup's key state (section 3.1 and `PROTOCOL.md`
-  section 11.4), and no event until the conditions of `PROTOCOL.md`
-  section 19.3 hold. A session with a contact that completes under the
-  backup's credential shows that this contact's head is the backup's (a
-  contact admits a credential only under the head it holds): a lower
-  bound of the identity's head, like every head a contact shows. It never
-  signs an event at a sequence number it has seen signed (H5; T:
+  section 11.4), no event until the conditions of `PROTOCOL.md` section
+  19.3 hold, and shows a pending contact nothing newer than the backup
+  before a check of it, unless the user ends the wait for it. A session
+  the device opened under the backup's credential, which a contact of the
+  backup admits, shows that this contact's head is the backup's (a contact
+  admits a credential only under the head it holds): a lower bound of the
+  identity's head, like every head a contact shows. It never signs an
+  event at a sequence number it has seen signed (H5; T:
   `a_device_restored_from_an_old_backup_must_not_rotate_with_a_used_kit`,
-  which shows the conflict this rule avoids and that the used kit does
-  not match the head).
+  which shows the conflict this rule avoids and that the used kit does not
+  match the head).
 - **Not behind, as far as the contacts it reached show:** it continues
   under the head state with the backup's keys and presents the backup's
   credential unchanged. It signs no new credential under that state,
@@ -369,8 +386,10 @@ Restored, the device may be behind the head:
 - An abandoned contact: marked ended.
 - Its own identity: whether a recovery kit is confirmed, waiting, or
   declined (section 5.3).
-- A restored device that does not know its head: its identities are
-  read-only until a contact or the user settles it.
+- A restored identity: restoring until the user finishes its recovery
+  with the newest sheet, on the device alone or after contacts showed
+  their head; then, contact by contact, which contacts still wait to be
+  told of the recovery, and that nothing else waits for them.
 
 ## 9. Sources
 
