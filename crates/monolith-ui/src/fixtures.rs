@@ -1381,6 +1381,13 @@ fn lifecycle(name: &str) -> Option<App> {
             typed(&mut builder, SYNTHETIC_CODE, "");
             builder.model.confirm();
             answered(&mut builder, &Outcome::Done);
+            // The identity read again once the check is durable: its notice
+            // is gone.
+            builder.recovery = Recovery::Confirmed;
+            builder
+                .model
+                .apply(Update::Event(RuntimeEvent::IdentityChanged(personal)));
+            builder.settle();
             builder.app()
         }
         "sheet-decline" => sheet_at(SheetPurpose::Created, SheetStage::Decline).app(),
