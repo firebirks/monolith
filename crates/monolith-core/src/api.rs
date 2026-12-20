@@ -117,6 +117,183 @@ pub struct IdentitySummary {
     /// Where a change of its connection keys stands: one begins when a
     /// recovery ends (`docs/IDENTITY_LIFECYCLE.md` section 6.2).
     pub key_change: KeyChange,
+    /// Where a recovery from a backup stands
+    /// (`docs/STAGE4_1_RECOVERY.md` section 4.2); the details are
+    /// [`crate::runtime::Runtime::recovery`].
+    pub restore: RestoreState,
+}
+
+/// Where a recovery of a local identity from a backup stands, as one of
+/// the states the user is shown (`docs/STAGE4_1_RECOVERY.md` section 4.2).
+/// Exactly one holds; they follow from the stored state alone, in this
+/// order of precedence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RestoreState {
+    /// Two different moves of the identity exist: a contact showed one the
+    /// device did not make, while it restored or after it showed its own.
+    InConflict,
+    /// The recovery on this device was undone: a contact showed a later
+    /// move before anything was shown, and the identity restores again
+    /// (the notice of section 4.6, until the user dismisses it).
+    Undone,
+    /// Restored from a backup, not recovered yet.
+    Restoring,
+    /// Recovered on this device; the earlier contacts are not told yet, and
+    /// the first round of checks has not begun (the device was offline).
+    Recovered,
+    /// Recovered on this device, and telling its earlier contacts.
+    Telling,
+    /// The earlier contacts were told, removed or no longer waited for: the
+    /// summary, until the user dismisses it.
+    Told,
+    /// No recovery to show.
+    None,
+}
+
+/// The first round of checks of a recovery (`docs/STAGE4_1_RECOVERY.md`
+/// section 4.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FirstRound {
+    /// Not begun: the device has not been online since the recovery.
+    NotBegun,
+    /// Under way: not every pending contact had a counted attempt.
+    Begun,
+    /// Over: each pending contact is shown the move at its next check.
+    Over,
+}
+
+/// Times kept of sheets or backups since a restore: the most recent ones,
+/// in milliseconds since the epoch, oldest first, and how many earlier ones
+/// are not listed (`docs/STAGE4_1_RECOVERY.md` section 11.1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listed<T> {
+    /// The most recent ones.
+    pub listed: Vec<T>,
+    /// How many earlier ones are not listed: the list is complete only
+    /// when this is 0.
+    pub earlier: u32,
+}
+
+impl<T> Default for Listed<T> {
+    fn default() -> Self {
+        Self {
+            listed: Vec::new(),
+            earlier: 0,
+        }
+    }
+}
+
+/// A sheet made since a restore: its number and when it was made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SheetMade {
+    /// Its number: 1 for the sheet of the inception, one more after each
+    /// move to new keys.
+    pub number: u64,
+    /// When, in milliseconds since the epoch.
+    pub time: u64,
+}
+
+/// What happened at a counted attempt to check a pending contact
+/// (`docs/STAGE4_1_RECOVERY.md` section 4.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AttemptOutcome {
+    /// No answer: the contact's service or a circuit to it could not be
+    /// reached, or the handshake did not end in time.
+    NoAnswer,
+    /// The contact answered and refused the session.
+    Refused,
+    /// The contact admitted the backup's credential, or sent pages that
+    /// agree with the log of this device.
+    Answered,
+    /// The contact sent pages that hold this device's move and a later one,
+    /// made elsewhere from a copy of this profile (limit L10 of
+    /// `docs/STAGE4_1_RECOVERY.md` section 6). Nothing is taken from them.
+    LaterMove,
+}
+
+/// Where an earlier contact of an identity recovered on this device
+/// stands (`docs/STAGE4_1_RECOVERY.md` section 4.2, point 3.1 of
+/// `docs/DESIGN_QUESTIONS.md` section 17.12).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EarlierStatus {
+    /// Pending, and not tried since the move, or since the last start.
+    Prepared,
+    /// Pending and tried: when, in milliseconds since the epoch, and what
+    /// happened.
+    Attempted {
+        /// When the attempt ended.
+        time: u64,
+        /// What happened.
+        outcome: AttemptOutcome,
+    },
+    /// No longer pending: the new state and the successor were written on
+    /// the sessions of its show. This device does not know whether the
+    /// contact kept them.
+    Sent,
+    /// The contact confirmed a session made with the new connection keys:
+    /// it holds the new state.
+    Confirmed,
+}
+
+/// An earlier contact of an identity recovered on this device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct EarlierContact {
+    /// Its record.
+    pub contact: ContactId,
+    /// Where it stands.
+    pub status: EarlierStatus,
+}
+
+/// What became of the earlier contacts of the last recovery.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct RecoveryCounts {
+    /// Shown the move, or that confirmed it.
+    pub told: u16,
+    /// Deleted or blocked by the user while pending.
+    pub removed: u16,
+    /// Still pending when the user ended the wait.
+    pub not_waited: u16,
+}
+
+/// The notice of a recovery undone on this device (T6a,
+/// `docs/STAGE4_1_RECOVERY.md` section 4.6).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UndoneRecovery {
+    /// When it was undone, in milliseconds since the epoch.
+    pub time: u64,
+    /// The sheets made since the restore: they no longer work.
+    pub sheets: Listed<SheetMade>,
+    /// The backups saved from this device since the restore: they hold the
+    /// undone recovery. Backups saved elsewhere are not known.
+    pub backups: Listed<u64>,
+}
+
+/// A recovery of a local identity from a backup, in detail
+/// (`docs/STAGE4_1_RECOVERY.md` sections 4.2 to 4.6).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecoveryView {
+    /// The state shown.
+    pub state: RestoreState,
+    /// An operation that would show the new state waits for the user's
+    /// confirmation first (section 4.3).
+    pub confirmation_due: bool,
+    /// The first round, while contacts are pending.
+    pub round: Option<FirstRound>,
+    /// The earlier contacts and where each stands, while contacts are
+    /// pending.
+    pub contacts: Vec<EarlierContact>,
+    /// Removed contacts that would be recognized and pending again if added
+    /// again (section 11.2).
+    pub recognized: usize,
+    /// The sheets made since the restore, while contacts are pending.
+    pub sheets: Listed<SheetMade>,
+    /// The backups saved from this device since the restore, while
+    /// contacts are pending.
+    pub backups: Listed<u64>,
+    /// What became of the earlier contacts, until the user dismisses it.
+    pub summary: Option<RecoveryCounts>,
+    /// The notice of a recovery undone, until the user dismisses it.
+    pub undone: Option<UndoneRecovery>,
 }
 
 /// Where the recovery sheet of a local identity stands

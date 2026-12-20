@@ -28,8 +28,9 @@ use common::{
     node_signing, run, run_paused,
 };
 use monolith_core::api::{
-    BackupError, CommandError, ContactId, ContactStanding, ContactSummary, Event, IdentityId,
-    IdentityStanding, IdentitySummary, KeyChange, MessageStatus, Recovery, RequestMode,
+    AttemptOutcome, BackupError, CommandError, ContactId, ContactStanding, ContactSummary,
+    EarlierContact, EarlierStatus, Event, FirstRound, IdentityId, IdentityStanding,
+    IdentitySummary, KeyChange, MessageStatus, Recovery, RecoveryCounts, RequestMode, RestoreState,
     SaveOutcome, SendError, ServiceState, SheetError, TransferError,
 };
 use monolith_core::budget::Budgets;
@@ -38,7 +39,7 @@ use monolith_core::runtime::{Runtime, RuntimeOptions};
 use monolith_identity::v1::{KIT_QR_LEN, KIT_TYPED_LEN, RecoveryKit};
 use monolith_storage::dir::MemoryDir;
 use monolith_storage::vault::{KdfParams, Passphrase};
-use monolith_tor::{MockNetwork, MockTorBackend};
+use monolith_tor::{Bootstrap, MockNetwork, MockTorBackend};
 use tokio::sync::broadcast;
 
 fn options() -> RuntimeOptions {
@@ -644,4 +645,231 @@ fn a_classical_backup_is_refused_and_nothing_is_written() {
         Err(InstallationError::ClassicalProfile)
     ));
     assert!(dir.names().is_empty());
+}
+
+/// Alice in a profile on disk, befriended with Bob, her backup saved, and
+/// her device lost: the runtime of the restored profile, Bob, the records
+/// each holds of the other, and the code of the sheet that waits.
+async fn restored_runtime(
+    network: &MockNetwork,
+) -> (
+    Runtime<MockTorBackend>,
+    IdentityId,
+    Peer,
+    ContactId,
+    ContactId,
+    String,
+) {
+    let installation =
+        Installation::create(Box::new(MemoryDir::new()), &passphrase(), KdfParams::FLOOR).unwrap();
+    let alice = Peer::new_in(network, installation).await;
+    let bob = Peer::new(network).await;
+    let (at_alice, at_bob) = befriend_runtimes(&alice, &bob).await;
+    let code = alice.code();
+    let folder = scratch(&format!("recovered-{}", alice.summary().fingerprint));
+    let path = folder.join("profile.backup");
+    assert_eq!(
+        alice.runtime.save_backup(&path).await,
+        Ok(SaveOutcome::Saved)
+    );
+    let backup = std::fs::read(&path).unwrap();
+    let _ = std::fs::remove_dir_all(&folder);
+    let id = alice.id;
+    alice.runtime.shutdown(Duration::from_secs(5)).await;
+    drop(alice);
+    let (restored, _) =
+        Installation::restore_backup(Box::new(MemoryDir::new()), &backup, &passphrase()).unwrap();
+    let runtime = Runtime::start(restored, network.backend(), Budgets::new(), options());
+    (runtime, id, bob, at_alice, at_bob, code)
+}
+
+#[test]
+fn the_first_round_counts_no_attempt_while_tor_is_not_ready() {
+    // `docs/STAGE4_1_RECOVERY.md` section 4.4, case 23: finished offline,
+    // the identity is "Recovered on this device"; dials made while this
+    // device's Tor is not ready count for nothing. Once it is, the round
+    // begins, Bob is tried once, and is shown the move at a check after it.
+    run_paused(async {
+        let network = MockNetwork::new();
+        let (runtime, id, bob, at_alice, at_bob, code) = restored_runtime(&network).await;
+        assert_eq!(summary(&runtime, &id).restore, RestoreState::Restoring);
+        network.set_readiness(false, Bootstrap::InProgress(50));
+        runtime.finish_restoring(&id, &code).await.unwrap();
+        let view = runtime.recovery(&id).unwrap();
+        assert_eq!(view.state, RestoreState::Recovered);
+        assert_eq!(summary(&runtime, &id).restore, RestoreState::Recovered);
+        assert!(view.confirmation_due);
+        assert_eq!(view.round, Some(FirstRound::NotBegun));
+        assert_eq!(
+            view.contacts,
+            vec![EarlierContact {
+                contact: at_alice,
+                status: EarlierStatus::Prepared
+            }]
+        );
+        assert_eq!(view.sheets.listed.len(), 1);
+        assert_eq!(view.sheets.earlier, 0);
+        tokio::time::sleep(Duration::from_secs(1800)).await;
+        let _ = runtime.ask_contacts(&id);
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        let view = runtime.recovery(&id).unwrap();
+        assert_eq!(view.round, Some(FirstRound::NotBegun));
+        assert_eq!(view.contacts[0].status, EarlierStatus::Prepared);
+        assert_eq!(contact(&bob.runtime, &bob.id, &at_bob).key_changes, Some(0));
+
+        let mut events = runtime.subscribe();
+        network.set_readiness(true, Bootstrap::Done);
+        runtime.ask_contacts(&id).unwrap();
+        event(
+            &mut events,
+            |event| matches!(event, Event::IdentityChanged { identity } if *identity == id),
+        )
+        .await;
+        until(|| runtime.recovery(&id).unwrap().round == Some(FirstRound::Over)).await;
+        assert!(matches!(
+            runtime.recovery(&id).unwrap().contacts[0].status,
+            EarlierStatus::Attempted {
+                outcome: AttemptOutcome::Answered,
+                ..
+            }
+        ));
+        assert_eq!(summary(&runtime, &id).restore, RestoreState::Telling);
+        // The check of the round showed nothing; the next one shows the
+        // move, and the successor follows on the session after it.
+        assert_eq!(contact(&bob.runtime, &bob.id, &at_bob).key_changes, Some(0));
+        let _ = runtime.close_sessions(&id, &at_alice);
+        runtime.ask_contacts(&id).unwrap();
+        until(|| contact(&bob.runtime, &bob.id, &at_bob).key_changes == Some(1)).await;
+        until(|| runtime.recovery(&id).unwrap().state == RestoreState::Told).await;
+        let view = runtime.recovery(&id).unwrap();
+        assert!(view.contacts.is_empty());
+        assert_eq!(view.round, None);
+        assert_eq!(
+            view.summary,
+            Some(RecoveryCounts {
+                told: 1,
+                removed: 0,
+                not_waited: 0
+            })
+        );
+        assert!(!view.confirmation_due);
+        runtime.shutdown(Duration::from_secs(5)).await;
+    });
+}
+
+#[test]
+fn a_pending_contact_is_checked_again_on_its_schedule() {
+    // Section 5: after the first round each pending contact is checked
+    // again on the schedule of queued messages, with nothing asked by the
+    // user, until it is shown the move.
+    run_paused(async {
+        let network = MockNetwork::new();
+        let (runtime, id, bob, _at_alice, at_bob, code) = restored_runtime(&network).await;
+        until(|| runtime.service_state(&id) == Ok(ServiceState::Available)).await;
+        runtime.finish_restoring(&id, &code).await.unwrap();
+        until(|| contact(&bob.runtime, &bob.id, &at_bob).key_changes == Some(1)).await;
+        until(|| runtime.recovery(&id).unwrap().state == RestoreState::Told).await;
+        runtime.shutdown(Duration::from_secs(5)).await;
+    });
+}
+
+#[test]
+fn the_end_of_the_wait_lists_the_pending_contacts_and_reaches_them_with_the_new_keys() {
+    // Section 4.5 (RD10, RD12): the list the confirmation shows, then T9.
+    // The contact that was pending gets the new state with its card, and
+    // the new keys wait there for its user (`docs/PROTOCOL.md` section
+    // 11.4, rule 5): no message goes either way until then. The front ends
+    // have no command for that confirmation; what works in them is a new
+    // record made from the new card.
+    run_paused(async {
+        let network = MockNetwork::new();
+        let (runtime, id, bob, at_alice, at_bob, code) = restored_runtime(&network).await;
+        let old_card = runtime.own_card(&id).unwrap();
+        network.set_readiness(false, Bootstrap::InProgress(50));
+        runtime.finish_restoring(&id, &code).await.unwrap();
+        assert_eq!(runtime.pending_contacts(&id).unwrap(), vec![at_alice]);
+        runtime.finish_key_change(&id).await.unwrap();
+        assert!(runtime.pending_contacts(&id).unwrap().is_empty());
+        let view = runtime.recovery(&id).unwrap();
+        assert_eq!(view.state, RestoreState::Told);
+        assert_eq!(
+            view.summary,
+            Some(RecoveryCounts {
+                told: 0,
+                removed: 0,
+                not_waited: 1
+            })
+        );
+        assert_eq!(summary(&runtime, &id).key_change, KeyChange::None);
+        network.set_readiness(true, Bootstrap::Done);
+        let status =
+            |at: &Runtime<MockTorBackend>, of: &IdentityId, with: &ContactId, text: &str| {
+                at.messages(of, with, None, 50)
+                    .unwrap()
+                    .into_iter()
+                    .find(|message| message.text == text)
+                    .map(|message| message.status)
+            };
+        bob.runtime
+            .send_message(&bob.id, &at_bob, "from bob")
+            .await
+            .unwrap();
+        runtime
+            .send_message(&id, &at_alice, "from alice")
+            .await
+            .unwrap();
+        // Bob's first dial, with the old keys, proves other keys than those
+        // dialed; the next fetches the new state with his card (section
+        // 18.2).
+        bob.runtime.connect(&bob.id, &at_bob).unwrap();
+        until(|| contact(&bob.runtime, &bob.id, &at_bob).key_changes == Some(1)).await;
+        assert!(!contact(&bob.runtime, &bob.id, &at_bob).card_waiting);
+        assert_eq!(
+            contact(&bob.runtime, &bob.id, &at_bob).standing,
+            ContactStanding::Active
+        );
+        // The new keys wait for Bob's user: nothing is delivered.
+        tokio::time::sleep(Duration::from_secs(1200)).await;
+        assert_eq!(
+            status(&bob.runtime, &bob.id, &at_bob, "from bob"),
+            Some(MessageStatus::Queued)
+        );
+        assert_eq!(
+            status(&runtime, &id, &at_alice, "from alice"),
+            Some(MessageStatus::Queued)
+        );
+        // Importing the new card for the record that holds the old keys
+        // changes nothing either (rule 5: an import is never a change of
+        // keys of an accepted contact).
+        let new_card = runtime.own_card(&id).unwrap();
+        assert_ne!(new_card, old_card);
+        bob.runtime.add_contact(&bob.id, &new_card).await.unwrap();
+        let _ = bob.runtime.connect(&bob.id, &at_bob);
+        tokio::time::sleep(Duration::from_secs(1200)).await;
+        assert_eq!(
+            status(&bob.runtime, &bob.id, &at_bob, "from bob"),
+            Some(MessageStatus::Queued)
+        );
+        // A new record made from the new card talks at once, in a new
+        // conversation: the queue of the old record is never sent.
+        bob.runtime.delete_contact(&bob.id, &at_bob).await.unwrap();
+        let again = bob
+            .runtime
+            .add_contact(&bob.id, &new_card)
+            .await
+            .unwrap()
+            .contact;
+        bob.runtime
+            .send_message(&bob.id, &again, "bob again")
+            .await
+            .unwrap();
+        until(|| status(&runtime, &id, &at_alice, "bob again") == Some(MessageStatus::Received))
+            .await;
+        until(|| {
+            status(&bob.runtime, &bob.id, &again, "from alice") == Some(MessageStatus::Received)
+        })
+        .await;
+        assert_eq!(status(&runtime, &id, &at_alice, "from bob"), None);
+        runtime.shutdown(Duration::from_secs(5)).await;
+    });
 }

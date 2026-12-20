@@ -61,6 +61,7 @@ use monolith_tor::{IsolationGroup, OnionServiceSecret, TorError};
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, watch};
 use zeroize::{Zeroize, Zeroizing};
 
+pub use crate::api::{AttemptOutcome, EarlierStatus};
 use crate::blobs::{Blobs, DiskLock};
 use crate::contacts::{Announced, ContactStore, ContactView, ImportOutcome, Progress, StoreError};
 use crate::dialplan::Plan;
@@ -334,6 +335,9 @@ struct Telling {
     /// round was over when each began: only such a check shows the
     /// rotation (`docs/STAGE4_1_RECOVERY.md` section 4.4).
     checks: BTreeMap<Identity, bool>,
+    /// The last counted attempt of each pending contact since the start:
+    /// when it ended, and what happened.
+    tried: BTreeMap<Identity, (u64, AttemptOutcome)>,
 }
 
 impl Telling {
@@ -343,6 +347,7 @@ impl Telling {
         self.showing.remove(peer);
         self.attempted.remove(peer);
         self.checks.remove(peer);
+        self.tried.remove(peer);
     }
 
     /// Returns true if the check of `peer` under way began after the first
@@ -1686,7 +1691,12 @@ impl LocalIdentity {
             // moved on elsewhere. They are not taken by an identity that
             // recovered here, and nothing is shown to the contact (limit
             // L10 and case 33 of `docs/STAGE4_1_RECOVERY.md` section 6).
-            Offer::Longer(_) => OwnLog::Held,
+            Offer::Longer(_) => {
+                if let Some(tried) = keys.telling.tried.get_mut(peer) {
+                    tried.1 = AttemptOutcome::LaterMove;
+                }
+                OwnLog::Held
+            }
             Offer::Held => {
                 // The events held agree; they prove what the contact holds
                 // if they reach its count, or hold the rotation.
@@ -3199,6 +3209,48 @@ impl LocalIdentity {
             .map(|open| open.round)
     }
 
+    /// Returns true if `peer` is pending: an earlier contact not told yet
+    /// of the recovery on this device.
+    pub fn is_pending(&self, peer: &Identity) -> bool {
+        lock(&self.keys).records.open.is_some() && self.contacts.is_pending(peer)
+    }
+
+    /// The earlier contacts of the recovery on this device, with where
+    /// each stands (`docs/STAGE4_1_RECOVERY.md` section 4.2), while the
+    /// record of the recovery is open. Empty otherwise: the summary counts
+    /// them.
+    pub fn earlier_contacts(&self) -> Vec<(Identity, EarlierStatus)> {
+        let keys = lock(&self.keys);
+        if keys.records.open.is_none() {
+            return Vec::new();
+        }
+        let change = keys.change_id();
+        self.contacts
+            .earlier()
+            .into_iter()
+            .map(|(peer, pending)| {
+                let status = if pending {
+                    keys.telling.tried.get(&peer).map_or(
+                        EarlierStatus::Prepared,
+                        |(time, outcome)| EarlierStatus::Attempted {
+                            time: *time,
+                            outcome: *outcome,
+                        },
+                    )
+                } else if change.is_some_and(|change| {
+                    self.contacts
+                        .view(&peer, Some(change))
+                        .is_some_and(|view| view.successor_promoted)
+                }) {
+                    EarlierStatus::Confirmed
+                } else {
+                    EarlierStatus::Sent
+                };
+                (peer, status)
+            })
+            .collect()
+    }
+
     /// The contacts still pending, while the identity tells its earlier
     /// contacts of its recovery.
     pub fn pending_contacts(&self) -> Vec<Identity> {
@@ -3292,22 +3344,31 @@ impl LocalIdentity {
         Ok(true)
     }
 
-    /// One counted attempt to check the pending contact `peer` in the first
-    /// round: a dial that ended, whatever its outcome, begun while the
-    /// device's Tor was ready (`docs/STAGE4_1_RECOVERY.md` section 4.4).
-    /// The round is over once every contact pending had one. Durable when
-    /// this returns.
-    pub async fn count_attempt(&self, peer: &Identity) -> Result<(), StoreError> {
+    /// One counted attempt to check the pending contact `peer`: a dial
+    /// that ended with `outcome`, begun while the device's Tor was ready
+    /// (`docs/STAGE4_1_RECOVERY.md` section 4.4). Kept in memory for the
+    /// status of the contact ([`Self::earlier_contacts`]); in the first
+    /// round, which is over once every contact pending had one, durably
+    /// when this returns.
+    pub async fn count_attempt(
+        &self,
+        peer: &Identity,
+        outcome: AttemptOutcome,
+    ) -> Result<(), StoreError> {
         self.check_open()?;
         let generation = {
             let mut guard = lock(&self.keys);
             let keys = &mut *guard;
+            if keys.records.open.is_none() || !self.contacts.is_pending(peer) {
+                return Ok(());
+            }
+            keys.telling.tried.insert(*peer, (now_millis(), outcome));
             let begun = keys
                 .records
                 .open
                 .as_ref()
                 .is_some_and(|open| open.round == Round::Begun);
-            if !begun || !self.contacts.is_pending(peer) {
+            if !begun {
                 return Ok(());
             }
             keys.telling.attempted.insert(*peer);

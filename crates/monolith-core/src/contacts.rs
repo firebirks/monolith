@@ -698,6 +698,20 @@ impl ContactStore {
             .collect()
     }
 
+    /// The earlier contacts of a recovery: held when the identity rotated,
+    /// or made pending again, each with whether it is still pending.
+    pub(crate) fn earlier(&self) -> Vec<(Identity, bool)> {
+        lock(&self.slots)
+            .iter()
+            .filter_map(|(identity, slot)| match &lock(&slot.0).record {
+                Record::Contact(contact) if contact.recovery.earlier => {
+                    Some((*identity, contact.recovery.pending))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The contacts told of the recovery: held when the identity rotated,
     /// or made pending again, and no longer pending.
     pub(crate) fn told(&self) -> usize {

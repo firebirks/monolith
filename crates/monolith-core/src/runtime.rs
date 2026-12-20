@@ -41,6 +41,7 @@ use monolith_protocol::v1::body::{ContactRequest, Message};
 use monolith_protocol::v1::session::Action;
 use monolith_protocol::v1::{Card, SessionState};
 use monolith_storage::message_records::EntryKind;
+use monolith_storage::v1::Round;
 use monolith_tor::{KeySource, OnionService, TorBackend, TorError};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{broadcast, oneshot, watch};
@@ -59,7 +60,9 @@ mod lifecycle;
 mod transfer;
 
 pub use crate::blobs::SaveReader;
-use crate::identity::{Installation, InstallationError, LocalIdentity, MessageError};
+use crate::identity::{
+    AttemptOutcome, Installation, InstallationError, LocalIdentity, MessageError,
+};
 use crate::link::{Established, Link, LinkError, answer, dial};
 use crate::messages::{Receipt, Refusal};
 use crate::rates::{ContactRates, Kind};
@@ -369,6 +372,32 @@ fn blocked_error(error: StoreError) -> CommandError {
     match error {
         StoreError::NotFound => CommandError::NotBlocked,
         error => store_error(error),
+    }
+}
+
+/// What a dial of a pending contact counts as in the first round of a
+/// recovery (`docs/STAGE4_1_RECOVERY.md` section 4.4): nothing when this
+/// device's Tor was not ready as it began, or when it never left this
+/// device; otherwise an attempt, whatever the contact did.
+fn attempt_outcome<S>(
+    ready: bool,
+    dialed: &Result<Established<S>, LinkError>,
+) -> Option<AttemptOutcome> {
+    if !ready {
+        return None;
+    }
+    match dialed {
+        Ok(_) => Some(AttemptOutcome::Answered),
+        Err(
+            LinkError::Tor(TorError::SocksUnavailable)
+            | LinkError::Budget
+            | LinkError::Evicted
+            | LinkError::Storage(_),
+        ) => None,
+        Err(
+            LinkError::Tor(_) | LinkError::TimedOut | LinkError::Stream | LinkError::NoEndpoint,
+        ) => Some(AttemptOutcome::NoAnswer),
+        Err(_) => Some(AttemptOutcome::Refused),
     }
 }
 
@@ -723,6 +752,17 @@ impl<B: TorBackend + 'static> Inner<B> {
                     identity: id,
                     state,
                 });
+                // Online: the first round of a recovery begins, or begins
+                // again, unless it is over (`docs/STAGE4_1_RECOVERY.md`
+                // section 4.4).
+                if state == ServiceState::Available
+                    && recording
+                        .identity
+                        .round()
+                        .is_some_and(|round| round != Round::Over)
+                {
+                    relaying.ask_contacts(&recording);
+                }
             }
         });
         let inner = self.clone();
@@ -803,9 +843,145 @@ impl<B: TorBackend + 'static> Inner<B> {
     }
 
     /// Whether `contact` has queued messages or a transfer that needs a
-    /// session.
+    /// session, or is an earlier contact of a recovery not told yet, which
+    /// is checked on the same schedule (`docs/STAGE4_1_RECOVERY.md` section
+    /// 5).
     fn wants_session(&self, runtime: &IdentityRuntime, contact: &ContactId) -> bool {
-        runtime.identity.next_queued(contact).is_some() || self.transfers_claim(runtime, contact)
+        runtime.identity.next_queued(contact).is_some()
+            || self.transfers_claim(runtime, contact)
+            || runtime
+                .identity
+                .current_record(contact)
+                .is_some_and(|peer| runtime.identity.is_pending(&peer))
+    }
+
+    /// Whether this device's Tor is ready now: an attempt to check a
+    /// pending contact counts only if it was (`docs/STAGE4_1_RECOVERY.md`
+    /// section 4.4).
+    async fn tor_ready(&self) -> bool {
+        matches!(
+            tor_check(&self.backend.status().await),
+            TorCheck::Ready { .. }
+        )
+    }
+
+    /// Counts the attempt of a dial of `peer` that ended, if it was a check
+    /// of a pending contact that counts ([`attempt_outcome`]), and tells a
+    /// front end.
+    async fn count_attempt(
+        &self,
+        identity: &LocalIdentity,
+        peer: &Identity,
+        outcome: Option<AttemptOutcome>,
+    ) {
+        if let Some(outcome) = outcome {
+            // Online since the move: the first round begins with this
+            // attempt if it had not.
+            if identity.round() == Some(Round::NotBegun) {
+                let _ = identity.begin_round().await;
+            }
+            if identity.count_attempt(peer, outcome).await.is_ok() {
+                self.emit(Event::IdentityChanged {
+                    identity: identity.id(),
+                });
+            }
+        }
+    }
+
+    /// Asks every contact of `runtime` whose record opens sessions for a
+    /// session now, [`Runtime::ask_contacts`]. Returns how many were asked.
+    pub(super) fn ask_contacts(self: &Arc<Self>, runtime: &Arc<IdentityRuntime>) -> usize {
+        let identity = &runtime.identity;
+        let contacts: Vec<(ContactId, Identity)> = identity
+            .contact_records()
+            .into_iter()
+            .filter(|(_, peer)| {
+                let view = identity.contact(peer);
+                !lifecycle::opens_no_session(view.as_ref().and_then(|view| view.held.as_ref()))
+            })
+            .collect();
+        // An identity recovered on this device checks its pending contacts:
+        // the first round begins before they are dialed, once this device
+        // is online, and each dial that ends while it is counts in it. A
+        // start finds the attempts of a round under way forgotten, and the
+        // round begins again from the start.
+        if identity.round().is_some() {
+            let inner = self.clone();
+            let runtime = runtime.clone();
+            let count = contacts.len();
+            self.spawn(async move {
+                if runtime.identity.round() == Some(Round::NotBegun) && inner.tor_ready().await {
+                    let _ = runtime.identity.begin_round().await;
+                }
+                for (contact, peer) in contacts {
+                    let _ = inner.connect(&runtime, contact, peer);
+                }
+            });
+            return count;
+        }
+        contacts
+            .into_iter()
+            .filter(|(contact, peer)| self.connect(runtime, *contact, *peer).is_ok())
+            .count()
+    }
+
+    /// One attempt for a session with the contact of the record `contact`,
+    /// [`Runtime::connect`]: refused when its record has nothing to dial.
+    pub(super) fn connect(
+        self: &Arc<Self>,
+        held: &Arc<IdentityRuntime>,
+        contact: ContactId,
+        peer: Identity,
+    ) -> Result<(), CommandError> {
+        if held.manager.has_session(&contact) {
+            return Ok(());
+        }
+        let plan = held
+            .identity
+            .dial_plan(&peer)
+            .ok_or(CommandError::UnknownContact)?;
+        if plan.plan.is_empty() {
+            return Err(CommandError::UnknownContact);
+        }
+        let inner = self.clone();
+        let held = held.clone();
+        self.spawn(async move {
+            // No further credential once the runtime shuts down or the
+            // identity closes, as for the scheduler.
+            let go_on = || {
+                !inner.stopping()
+                    && !held.identity.is_closed()
+                    && !held.manager.has_session(&contact)
+                    && held.identity.is_current(&contact, &peer)
+            };
+            let ready = held.identity.is_pending(&peer) && inner.tor_ready().await;
+            let dialed = dial(&inner.backend, &inner.budgets, &held.identity, &peer, go_on).await;
+            // A dial that ended is an attempt of the first round of a
+            // recovery, whatever its outcome (`docs/STAGE4_1_RECOVERY.md`
+            // section 4.4); it counts for a pending contact only.
+            let outcome = attempt_outcome(ready, &dialed);
+            inner.count_attempt(&held.identity, &peer, outcome).await;
+            if let Ok(established) = dialed {
+                let _ = inner.run_session(&held, established).await;
+            }
+            // A check whose pages agreed, or that showed the move, is
+            // followed at once by the session of its show, with the
+            // old-keys party, and by no other (`PROTOCOL.md` section 19.3).
+            if held.identity.agreed(&peer) {
+                if let Ok(established) =
+                    dial(&inner.backend, &inner.budgets, &held.identity, &peer, go_on).await
+                {
+                    let _ = inner.run_session(&held, established).await;
+                }
+                held.identity.forget_agreed(&peer);
+            }
+            // A pending contact not reached now is checked again on its
+            // schedule.
+            if inner.needs_scheduler(&held, &contact, &peer) {
+                inner.ensure_scheduler(&held, contact, peer, Backoff::new().delay(jitter()));
+            }
+        });
+        Ok(())
     }
 
     /// Whether a session of `contact` that lasted starts the delays again:
@@ -938,6 +1114,10 @@ impl<B: TorBackend + 'static> Inner<B> {
             // An attempt is made now: asking for one while it is under way
             // asks for nothing more.
             lock(&runtime.hurried).remove(&contact);
+            // The session right after a check whose pages agreed, or that
+            // showed the move, is the show's (`PROTOCOL.md` section 19.3).
+            let following = identity.agreed(&peer);
+            let ready = identity.is_pending(&peer) && self.tor_ready().await;
             let dialed = {
                 // A fetch first if the record needs one, then the successor
                 // and the active credential if it does not answer; no
@@ -965,6 +1145,10 @@ impl<B: TorBackend + 'static> Inner<B> {
                 .await
             };
             lock(&runtime.hurried).remove(&contact);
+            if let Ok(result) = &dialed {
+                let outcome = attempt_outcome(ready, result);
+                self.count_attempt(&identity, &peer, outcome).await;
+            }
             match dialed {
                 Err(Waited::Stop) => return,
                 Err(Waited::Done) => {}
@@ -1019,6 +1203,12 @@ impl<B: TorBackend + 'static> Inner<B> {
                         });
                     }
                 }
+            }
+            if following {
+                identity.forget_agreed(&peer);
+            }
+            if identity.agreed(&peer) {
+                delay = Duration::ZERO;
             }
         }
     }
@@ -2511,48 +2701,7 @@ impl<B: TorBackend + 'static> Runtime<B> {
     pub fn connect(&self, identity: &IdentityId, contact: &ContactId) -> Result<(), CommandError> {
         let held = self.held(identity)?;
         let peer = Self::peer_of(&held, contact)?;
-        if held.manager.has_session(contact) {
-            return Ok(());
-        }
-        let plan = held
-            .identity
-            .dial_plan(&peer)
-            .ok_or(CommandError::UnknownContact)?;
-        if plan.plan.is_empty() {
-            return Err(CommandError::UnknownContact);
-        }
-        let inner = self.inner.clone();
-        let contact = *contact;
-        self.inner.spawn(async move {
-            // No further credential once the runtime shuts down or the
-            // identity closes, as for the scheduler.
-            let go_on = || {
-                !inner.stopping()
-                    && !held.identity.is_closed()
-                    && !held.manager.has_session(&contact)
-                    && held.identity.is_current(&contact, &peer)
-            };
-            let dialed = dial(&inner.backend, &inner.budgets, &held.identity, &peer, go_on).await;
-            // A dial that ended is an attempt of the first round of a
-            // recovery, whatever its outcome (`docs/STAGE4_1_RECOVERY.md`
-            // section 4.4); it counts for a pending contact only.
-            let _ = held.identity.count_attempt(&peer).await;
-            if let Ok(established) = dialed {
-                let _ = inner.run_session(&held, established).await;
-            }
-            // A check whose pages agreed is followed at once by the session
-            // of its show, with the old-keys party, and by no other
-            // (`PROTOCOL.md` section 19.3).
-            if held.identity.agreed(&peer) {
-                if let Ok(established) =
-                    dial(&inner.backend, &inner.budgets, &held.identity, &peer, go_on).await
-                {
-                    let _ = inner.run_session(&held, established).await;
-                }
-                held.identity.forget_agreed(&peer);
-            }
-        });
-        Ok(())
+        self.inner.connect(&held, *contact, peer)
     }
 
     /// Tries to deliver the queued messages of the contact record `contact`

@@ -17,10 +17,12 @@ use super::*;
 use std::path::Path;
 
 use crate::api::{
-    BackupError, ConflictEvidence, ContactStanding, IdentityStanding, KeyChange, Reached, Recovery,
-    RecoverySheet, RestoreProgress, Room, SaveOutcome, SheetError,
+    BackupError, ConflictEvidence, ContactStanding, EarlierContact, FirstRound, IdentityStanding,
+    KeyChange, Listed, Reached, Recovery, RecoveryCounts, RecoverySheet, RecoveryView,
+    RestoreProgress, RestoreState, Room, SaveOutcome, SheetError, SheetMade, UndoneRecovery,
 };
 use crate::identity::{ChangeState, KitStanding, ReadKit};
+use monolith_storage::v1::{Backups, RecoveryRecords, Sheets};
 
 /// The most bytes a typed recovery code is read from: its 58 characters
 /// with a space or a hyphen between any two of them, and room besides.
@@ -31,6 +33,8 @@ const MAX_CODE_INPUT: usize = 256;
 pub(super) fn identity_summary(identity: &LocalIdentity) -> IdentitySummary {
     let fingerprint = *identity.identity();
     let log = identity.log();
+    let records = identity.recovery_records();
+    let restore = restore_state(identity, &records);
     IdentitySummary {
         identity: identity.id(),
         fingerprint: fingerprint.to_compact_fingerprint(),
@@ -56,6 +60,90 @@ pub(super) fn identity_summary(identity: &LocalIdentity) -> IdentitySummary {
             ChangeState::Announcing => KeyChange::Announcing,
             ChangeState::Switched => KeyChange::Switched,
         },
+        restore,
+    }
+}
+
+/// The state of a recovery the user is shown
+/// (`docs/STAGE4_1_RECOVERY.md` section 4.2), from the stored state alone.
+fn restore_state(identity: &LocalIdentity, records: &RecoveryRecords) -> RestoreState {
+    let restoring = identity.is_restoring();
+    if identity.own_conflict().is_some() && (restoring || records.open.is_some()) {
+        RestoreState::InConflict
+    } else if restoring && records.drop.is_some() {
+        RestoreState::Undone
+    } else if restoring {
+        RestoreState::Restoring
+    } else if let Some(open) = &records.open {
+        if open.round == Round::NotBegun {
+            RestoreState::Recovered
+        } else {
+            RestoreState::Telling
+        }
+    } else if records.summary.is_some() {
+        RestoreState::Told
+    } else {
+        RestoreState::None
+    }
+}
+
+fn sheets_made(sheets: &Sheets) -> Listed<SheetMade> {
+    Listed {
+        listed: sheets
+            .listed
+            .iter()
+            .map(|(number, time)| SheetMade {
+                number: *number,
+                time: *time,
+            })
+            .collect(),
+        earlier: sheets.earlier,
+    }
+}
+
+fn backups_saved(backups: &Backups) -> Listed<u64> {
+    Listed {
+        listed: backups.listed.clone(),
+        earlier: backups.earlier,
+    }
+}
+
+/// A recovery of `identity` in detail, for [`Runtime::recovery`].
+pub(super) fn recovery_view(identity: &LocalIdentity) -> RecoveryView {
+    let records = identity.recovery_records();
+    let mut contacts: Vec<EarlierContact> = identity
+        .earlier_contacts()
+        .into_iter()
+        .filter_map(|(peer, status)| {
+            identity
+                .contact_id(&peer)
+                .map(|contact| EarlierContact { contact, status })
+        })
+        .collect();
+    contacts.sort_by_key(|earlier| earlier.contact);
+    let open = records.open.as_ref();
+    RecoveryView {
+        state: restore_state(identity, &records),
+        confirmation_due: identity.confirmation_due(),
+        round: open.map(|open| match open.round {
+            Round::NotBegun => FirstRound::NotBegun,
+            Round::Begun => FirstRound::Begun,
+            Round::Over => FirstRound::Over,
+        }),
+        contacts,
+        recognized: open.map_or(0, |open| open.removed.len()),
+        sheets: open.map_or_else(Listed::default, |open| sheets_made(&open.sheets)),
+        backups: open.map_or_else(Listed::default, |open| backups_saved(&open.backups)),
+        summary: records.summary.map(|summary| RecoveryCounts {
+            told: summary.told,
+            removed: summary.removed,
+            not_waited: summary.not_waited,
+        }),
+        undone: records.drop.as_ref().map(|dropped| UndoneRecovery {
+            time: dropped.time,
+            sheets: sheets_made(&dropped.sheets),
+            backups: backups_saved(&dropped.backups),
+        }),
     }
 }
 
@@ -263,45 +351,25 @@ impl<B: TorBackend + 'static> Runtime<B> {
 
     /// Asks every contact of `identity` whose record opens sessions for a
     /// session now, as [`Self::connect`] does for one: a restoring identity
-    /// learns its log from them, and an identity that changes its
-    /// connection keys announces them. Returns how many were asked. One
-    /// attempt each; contacts that cannot be reached now are not asked
-    /// again until this is called again or something is queued for them.
+    /// learns its log from them, an identity that changes its connection
+    /// keys announces them, and one recovered on this device checks its
+    /// earlier contacts (the first round begins, or begins again, first:
+    /// `docs/STAGE4_1_RECOVERY.md` section 4.4). Returns how many were
+    /// asked. One attempt each; contacts that cannot be reached now are not
+    /// asked again until this is called again, something is queued for
+    /// them, or, for a pending contact, its schedule comes.
     pub fn ask_contacts(&self, identity: &IdentityId) -> Result<usize, CommandError> {
         let held = self.held(identity)?;
-        let contacts: Vec<ContactId> = held
-            .identity
-            .contact_records()
-            .into_iter()
-            .filter(|(_, peer)| {
-                let view = held.identity.contact(peer);
-                !opens_no_session(view.as_ref().and_then(|view| view.held.as_ref()))
-            })
-            .map(|(contact, _)| contact)
-            .collect();
-        // An identity recovered on this device checks its pending contacts:
-        // the first round begins, or begins again, before they are dialed,
-        // and each dial that ends counts in it
-        // (`docs/STAGE4_1_RECOVERY.md` section 4.4).
-        if held.identity.round().is_some() {
-            let asking = self.clone();
-            let id = *identity;
-            let count = contacts.len();
-            self.inner.spawn(async move {
-                let _ = held.identity.begin_round().await;
-                for contact in contacts {
-                    let _ = asking.connect(&id, &contact);
-                }
-            });
-            return Ok(count);
-        }
-        let mut asked = 0_usize;
-        for contact in contacts {
-            if self.connect(identity, &contact).is_ok() {
-                asked = asked.saturating_add(1);
-            }
-        }
-        Ok(asked)
+        Ok(self.inner.ask_contacts(&held))
+    }
+
+    /// A recovery of `identity` from a backup, in detail: its state, the
+    /// first round, each earlier contact, the lists kept, the summary and
+    /// the notice of a recovery undone (`docs/STAGE4_1_RECOVERY.md`
+    /// sections 4.2 to 4.6). [`Event::IdentityChanged`] is raised when it
+    /// changes.
+    pub fn recovery(&self, identity: &IdentityId) -> Result<RecoveryView, CommandError> {
+        Ok(recovery_view(&self.held(identity)?.identity))
     }
 
     /// Ends the restore of `identity` with the sheet the user typed, on
@@ -494,6 +562,7 @@ struct Shown {
     summary: IdentitySummary,
     progress: Vec<(Identity, u64)>,
     contacts: Vec<(ContactId, ContactStanding, Option<u64>, bool)>,
+    recovery: RecoveryView,
 }
 
 fn shown(identity: &LocalIdentity) -> Shown {
@@ -511,6 +580,7 @@ fn shown(identity: &LocalIdentity) -> Shown {
         summary: identity_summary(identity),
         progress: identity.restore_progress(),
         contacts,
+        recovery: recovery_view(identity),
     }
 }
 
