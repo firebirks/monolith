@@ -45,8 +45,9 @@ is a separate proposal and is not part of it.
 - **The vault**: payload version 4 (section 7). A vault of Stage 4
   (payload 3) is read, and written as version 4 at its first change.
 - **Tests**: 1731 test functions at e723e49; 1711 unchanged, 20 adapted
-  with what they check, 0 removed, 101 added (section 10). The full run on 40bb0ac: 1831
-  passed, 0 failed, 3 ignored, as at the end of Stage 4 (section 14).
+  with what they check, 0 removed, 101 added (section 10). The full
+  run on 40bb0ac: 1831 passed, 0 failed, and 3 ignored, the same three
+  as at the end of Stage 4 (section 14).
 - **Mutation** (verified, section 11): 34 faults planted in the new
   checks; 33 caught, after two gaps in the tests were filled; RC27
   survives as a second check that no reachable state exercises.
@@ -56,8 +57,8 @@ is a separate proposal and is not part of it.
   holds at the level of the core. And a property test of the transfers
   of Phase 8 failed once, and has not failed since in 1152 new random
   sequences, on the code of this stage and at e723e49, nor in 243
-  replays of its case; its
-  cause is not found, and it is a condition of the push.
+  replays of its case; its cause is not found, and it is a condition of
+  the push.
 - **Manual and pending**: the physical checks of the printed sheet,
   PENDING USER VALIDATION (section 13); the remote CI, after a push the
   owner authorizes.
