@@ -53,15 +53,19 @@ use monolith_storage::messages::MessageFile;
 use monolith_storage::record::{ContactId, IdentityId, ONION_SECRET_LEN};
 use monolith_storage::transfers::TransferFile;
 use monolith_storage::v1::{
-    Backups, Contents, DIGEST_LEN, KitState, RecoveryRecords, RecoverySummary, Round, Sheets,
-    StoredChange, StoredDrop, StoredIdentity, StoredRecovery, identity_accounted_len,
+    BackupMarks, BackupRequest, Backups, Contents, DIGEST_LEN, KitState, RecoveryRecords,
+    RecoveryStage, RecoverySummary, Round, Sheets, StoredChange, StoredDrop, StoredIdentity,
+    StoredRecovery, identity_accounted_len,
 };
 use monolith_storage::vault::{KdfParams, Passphrase, Recovery, Vault};
 use monolith_tor::{IsolationGroup, OnionServiceSecret, TorError};
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, watch};
 use zeroize::{Zeroize, Zeroizing};
 
-pub use crate::api::{AttemptOutcome, EarlierStatus};
+pub use crate::api::{
+    AttemptOutcome, BackupAgainst, BackupChanges, BackupNeeded, BackupStanding, EarlierStatus,
+    HeadAgainst, IdentityCheck, LastBackup, MaterialCheck, SheetCheck, SheetStanding,
+};
 use crate::blobs::{Blobs, DiskLock};
 use crate::contacts::{Announced, ContactStore, ContactView, ImportOutcome, Progress, StoreError};
 use crate::dialplan::Plan;
@@ -443,6 +447,26 @@ impl Keys {
         }
     }
 
+    /// The stage of a recovery, as the marks of a backup keep it.
+    const fn stage(&self) -> RecoveryStage {
+        if self.restoring {
+            RecoveryStage::Restoring
+        } else if self.records.open.is_some() {
+            RecoveryStage::Telling
+        } else {
+            RecoveryStage::None
+        }
+    }
+
+    /// The commitment of the transport keys that answer now: those of a
+    /// change once it is switched.
+    fn answering_keys(&self) -> [u8; 32] {
+        match &self.change {
+            Some(change) if change.switched => *change.credential.transport_commitment(),
+            _ => *self.credential.transport_commitment(),
+        }
+    }
+
     /// Signs nothing: the identity is restoring, abandoned, or its
     /// authority keys are gone.
     fn signs_nothing(&self) -> bool {
@@ -633,6 +657,62 @@ pub struct Applied {
     /// A page of the identity's own log, given to a restoring initiator
     /// (`docs/PROTOCOL.md` section 4.8): what it did to the log.
     pub restored: Option<OwnLog>,
+}
+
+/// What a backup saved now holds of an identity: the marks kept once it is
+/// saved ([`LocalIdentity::before_backup`], [`LocalIdentity::note_backup`]).
+#[derive(Clone, Copy, Debug)]
+pub struct BackupNote {
+    marks: BackupMarks,
+    /// The contacts added and removed since the last backup, counted when
+    /// the marks were taken: the backup holds them.
+    added: u32,
+    removed: u32,
+}
+
+/// The backup's head against the device's. Where a recovery was undone
+/// on this device, a backup that goes further, or parted from the device
+/// after the head the recovery rotated from, holds that recovery.
+fn head_against(device: &KeyLog, backup: &KeyLog, undone: bool) -> HeadAgainst {
+    match device.join(backup) {
+        Ok(Offer::Held) => match device.count().saturating_sub(backup.count()) {
+            0 => HeadAgainst::Same,
+            behind => HeadAgainst::Behind(behind),
+        },
+        Ok(Offer::Longer(_) | Offer::SecondHistory(_)) if undone => HeadAgainst::Undone,
+        Ok(Offer::Longer(longer)) => {
+            HeadAgainst::Ahead(longer.count().saturating_sub(device.count()))
+        }
+        Ok(Offer::SecondHistory(_) | Offer::Ask(_)) | Err(_) => HeadAgainst::SecondHistory,
+    }
+}
+
+/// A sheet against `log`; the number of a sheet is 1 for the inception's,
+/// one more after each move.
+fn sheet_standing(kit: &RecoveryKit, log: &KeyLog) -> SheetStanding {
+    if kit.matches_head(log.head()) {
+        return SheetStanding::Current(log.count());
+    }
+    let commitment = kit.commitment();
+    log.events()
+        .iter()
+        .enumerate()
+        .rev()
+        .skip(1)
+        .find(|(_, event)| *event.next_commitment() == commitment)
+        .map_or(SheetStanding::Unknown, |(index, _)| {
+            SheetStanding::Used(
+                u64::try_from(index).map_or(u64::MAX, |index| index.saturating_add(1)),
+            )
+        })
+}
+
+/// The commitment of the transport keys that answer in a stored identity.
+fn stored_answering(stored: &StoredIdentity) -> [u8; 32] {
+    match &stored.change {
+        Some(change) if change.switched => *change.credential.transport_commitment(),
+        _ => *stored.credential.transport_commitment(),
+    }
 }
 
 /// What a page of its own log did to a restoring identity.
@@ -1777,6 +1857,12 @@ impl LocalIdentity {
             sheets: core::mem::take(&mut open.sheets),
             backups: core::mem::take(&mut open.backups),
         });
+        // The marks are those of a backup saved since the restore: it holds
+        // the recovery undone, or the restore it came from
+        // (`docs/STAGE4_1_RECOVERY.md` section 10).
+        if let Some(marks) = keys.records.backup.as_mut() {
+            marks.stage = RecoveryStage::Undone;
+        }
         open.salt.zeroize();
         open.removed.zeroize();
         keys.log = log;
@@ -2812,6 +2898,9 @@ impl LocalIdentity {
             keys.transport = change.transport;
             keys.credential = change.credential;
             keys.party = change.party;
+            // The end of a change of connection keys asks for a new backup
+            // (RD6).
+            keys.records.request = BackupRequest::Asked;
             self.durability.bump()
         };
         self.commit(generation).await?;
@@ -3148,6 +3237,8 @@ impl LocalIdentity {
         keys.restoring = false;
         keys.reached.clear();
         self.contacts.forget_heads();
+        // A change of keys asks for a new backup (RD6).
+        keys.records.request = BackupRequest::Asked;
         let carried = keys.records.open.take();
         keys.telling = Telling::default();
         let held = self.contacts.mark_all_pending();
@@ -3267,22 +3358,136 @@ impl LocalIdentity {
         lock(&self.keys).records.clone()
     }
 
-    /// A backup of the profile was saved at `time`, milliseconds since the
-    /// epoch: while a recovery is open it is listed, so that a drop can
-    /// name the backups that hold the undone state
-    /// (`docs/STAGE4_1_RECOVERY.md` sections 4.6 and 11.1). Durable when
-    /// this returns.
-    pub async fn note_backup(&self, time: u64) -> Result<(), StoreError> {
+    /// What a backup saved now holds of this identity: the marks kept once
+    /// the backup is saved ([`Self::note_backup`],
+    /// `docs/STAGE4_1_RECOVERY.md` section 10). Taken before the copy is
+    /// read, and returned once everything they describe is on disk, so that
+    /// the copy holds at least what they say; a change made meanwhile is
+    /// told as a change after the backup.
+    pub async fn before_backup(&self) -> Result<BackupNote, StoreError> {
+        self.check_open()?;
+        let (note, generation) = {
+            let keys = lock(&self.keys);
+            let (added, removed) = self.contacts.since_backup();
+            let marks = BackupMarks {
+                time: now_millis(),
+                log_count: keys.log.count(),
+                transport: keys.answering_keys(),
+                stage: keys.stage(),
+                added: 0,
+                removed: 0,
+            };
+            (
+                BackupNote {
+                    marks,
+                    added,
+                    removed,
+                },
+                self.durability.applied(),
+            )
+        };
+        self.commit(generation).await?;
+        Ok(note)
+    }
+
+    /// A backup of the profile that holds `note` was saved: its marks are
+    /// kept, a backup asked for is no longer asked, and while a recovery is
+    /// open it is listed, so that a drop can name the backups that hold the
+    /// undone state (`docs/STAGE4_1_RECOVERY.md` sections 4.6, 10 and
+    /// 11.1). Durable when this returns.
+    pub async fn note_backup(&self, note: BackupNote) -> Result<(), StoreError> {
         self.check_open()?;
         let generation = {
             let mut keys = lock(&self.keys);
-            let Some(open) = keys.records.open.as_mut() else {
-                return Ok(());
-            };
-            open.backups.push(time);
+            let time = note.marks.time;
+            keys.records.backup = Some(note.marks);
+            keys.records.request = BackupRequest::None;
+            if let Some(open) = keys.records.open.as_mut() {
+                open.backups.push(time);
+            }
+            // The contacts added and removed before the marks were taken
+            // are in the backup; those since are counted still.
+            self.contacts.backup_saved(note.added, note.removed);
             self.durability.bump()
         };
         self.commit(generation).await
+    }
+
+    /// The user chose Later on the backup asked for: a notice stays until
+    /// a backup is saved. Durable when this returns.
+    pub async fn postpone_backup(&self) -> Result<(), StoreError> {
+        self.check_open()?;
+        let generation = {
+            let mut keys = lock(&self.keys);
+            if keys.records.request != BackupRequest::Asked {
+                return Ok(());
+            }
+            keys.records.request = BackupRequest::Postponed;
+            self.durability.bump()
+        };
+        self.commit(generation).await
+    }
+
+    /// Whether the identity asks for a new backup.
+    pub fn backup_needed(&self) -> BackupNeeded {
+        match lock(&self.keys).records.request {
+            BackupRequest::None => BackupNeeded::None,
+            BackupRequest::Asked => BackupNeeded::Asked,
+            BackupRequest::Postponed => BackupNeeded::Postponed,
+        }
+    }
+
+    /// The last backup saved from this device, against the state this
+    /// device knows now; `None` when Monolith has no record of one since
+    /// the profile was made, restored, or first opened by this version.
+    pub fn last_backup(&self) -> Option<LastBackup> {
+        let keys = lock(&self.keys);
+        let marks = keys.records.backup?;
+        let count = keys.log.count();
+        // The drop of a recovery (T6a) marks the backup saved before it:
+        // the log the device holds then may be as long as the one undone.
+        let standing = if marks.stage == RecoveryStage::Undone {
+            BackupStanding::Undone
+        } else {
+            let (added, removed) = self.contacts.since_backup();
+            let stage = keys.stage();
+            let before_told =
+                marks.stage == RecoveryStage::Telling && stage != RecoveryStage::Telling;
+            let changes = BackupChanges {
+                moves: count.saturating_sub(marks.log_count),
+                connection_keys: marks.transport != keys.answering_keys(),
+                added,
+                removed,
+                before_told,
+                other_stage: marks.stage != stage && !before_told,
+            };
+            if changes == BackupChanges::default() {
+                BackupStanding::Matches
+            } else {
+                BackupStanding::Changed(changes)
+            }
+        };
+        Some(LastBackup {
+            time: marks.time,
+            standing,
+        })
+    }
+
+    /// The commitment of the transport keys that answer now.
+    fn answering_transport(&self) -> [u8; 32] {
+        lock(&self.keys).answering_keys()
+    }
+
+    /// A recovery was undone here (T6a), and the identity restores again:
+    /// its notice is not dismissed, or the last backup saved predates it.
+    fn undone_here(&self) -> bool {
+        let keys = lock(&self.keys);
+        keys.restoring
+            && (keys.records.drop.is_some()
+                || keys
+                    .records
+                    .backup
+                    .is_some_and(|marks| marks.stage == RecoveryStage::Undone))
     }
 
     /// The user dismissed the notice of a drop: its record goes. Durable
@@ -3515,6 +3720,8 @@ impl LocalIdentity {
                 keys.restoring = false;
                 keys.reached.clear();
                 self.contacts.end_restore();
+                // A move to new keys asks for a new backup (RD6).
+                keys.records.request = BackupRequest::Asked;
                 let generation = self.durability.bump();
                 keys.before = Some((previous, generation));
                 Ok((generation, credential))
@@ -3649,6 +3856,12 @@ impl LocalIdentity {
             ),
             None => None,
         };
+        // The contacts added and removed since the last backup are
+        // counted by the store, and written with its marks.
+        let mut recovery = keys.records.clone();
+        if let Some(marks) = recovery.backup.as_mut() {
+            (marks.added, marks.removed) = self.contacts.since_backup();
+        }
         Ok(StoredIdentity {
             id: self.id,
             log: keys.log.clone(),
@@ -3671,7 +3884,7 @@ impl LocalIdentity {
             contacts,
             blocked,
             declined,
-            recovery: keys.records.clone(),
+            recovery,
         })
     }
 
@@ -4269,6 +4482,10 @@ impl Installation {
                     contact.recovery.shown = None;
                 }
             }
+            // No backup was saved from the device restored to, and none is
+            // asked for yet (`docs/STAGE4_1_RECOVERY.md` section 10).
+            identity.recovery.backup = None;
+            identity.recovery.request = BackupRequest::None;
         }
         let dir: SharedDir = Arc::from(dir);
         drop(Vault::create(
@@ -4278,6 +4495,119 @@ impl Installation {
             &contents.encode()?,
         )?);
         Self::open_shared(dir, passphrase)
+    }
+
+    /// Checks a backup and, if one was typed, the code of a sheet, against
+    /// what this device holds now (RD7, "Check my backup and sheet",
+    /// `docs/STAGE4_1_RECOVERY.md` section 10). The backup is opened in
+    /// memory with the key derivation it names, which takes its time; a
+    /// passphrase that does not open it fails as [`Self::restore_backup`]
+    /// does. Nothing is signed, written, published or recorded, no sheet is
+    /// used, and no network is needed; what was read is zeroized when this
+    /// returns.
+    pub fn check_backup(
+        &self,
+        backup: &[u8],
+        passphrase: &Passphrase,
+        code: Option<&str>,
+    ) -> Result<MaterialCheck, InstallationError> {
+        let (_, plaintext) = monolith_storage::vault::read_backup(backup, passphrase)?;
+        let contents = Contents::decode(&plaintext)?;
+        drop(plaintext);
+        Self::check(&contents)?;
+        let device = self.identities();
+        let stored_of = |identity: &Identity| {
+            contents
+                .identities
+                .iter()
+                .find(|stored| stored.log.identity() == *identity)
+        };
+        let mut identities = Vec::new();
+        for local in &device {
+            let log = local.log();
+            let stored = stored_of(local.identity());
+            let against = stored.map(|stored| {
+                let theirs: BTreeSet<Identity> = stored
+                    .contacts
+                    .iter()
+                    .map(|contact| *contact.held.identity())
+                    .collect();
+                let missing = local
+                    .contact_records()
+                    .into_iter()
+                    .filter(|(_, peer)| !theirs.contains(peer))
+                    .count();
+                BackupAgainst {
+                    head: head_against(&log, &stored.log, local.undone_here()),
+                    contacts_missing: u32::try_from(missing).unwrap_or(u32::MAX),
+                    connection_keys_changed: stored_answering(stored)
+                        != local.answering_transport(),
+                }
+            });
+            identities.push(IdentityCheck {
+                fingerprint: local.identity().to_compact_fingerprint(),
+                identity: Some(local.id()),
+                in_backup: stored.is_some(),
+                against,
+            });
+        }
+        let on_device =
+            |identity: &Identity| device.iter().find(|local| local.identity() == identity);
+        for stored in &contents.identities {
+            let identity = stored.log.identity();
+            if on_device(&identity).is_none() {
+                identities.push(IdentityCheck {
+                    fingerprint: identity.to_compact_fingerprint(),
+                    identity: None,
+                    in_backup: true,
+                    against: None,
+                });
+            }
+        }
+        let sheet = code.map(|code| {
+            let mut candidates: Vec<Identity> =
+                device.iter().map(|local| *local.identity()).collect();
+            candidates.extend(
+                contents
+                    .identities
+                    .iter()
+                    .map(|stored| stored.log.identity())
+                    .filter(|identity| on_device(identity).is_none()),
+            );
+            for identity in candidates {
+                let Ok(kit) = RecoveryKit::from_typed_text(code, &identity) else {
+                    continue;
+                };
+                let local = on_device(&identity);
+                let device_log = local.map(|local| local.log());
+                let backup_log = stored_of(&identity).map(|stored| &stored.log);
+                let standing = match (&device_log, backup_log) {
+                    (Some(log), _) | (None, Some(log)) => sheet_standing(&kit, log),
+                    (None, None) => SheetStanding::Unknown,
+                };
+                let finishes = backup_log.is_some_and(|backup| {
+                    !backup.head().is_abandoned()
+                        && kit.matches_head(backup.head())
+                        && local.is_none_or(|local| {
+                            matches!(
+                                local
+                                    .log()
+                                    .join(backup)
+                                    .ok()
+                                    .map(|offer| (offer, local.undone_here())),
+                                Some((Offer::Held, _) | (Offer::Longer(_), false))
+                            ) && local.log().count() <= backup.count()
+                        })
+                });
+                return SheetCheck::Of {
+                    fingerprint: identity.to_compact_fingerprint(),
+                    standing,
+                    finishes,
+                };
+            }
+            SheetCheck::NoIdentity
+        });
+        Ok(MaterialCheck { identities, sheet })
     }
 
     fn open_shared(
@@ -4549,6 +4879,9 @@ impl Installation {
             &declined,
         )
         .map_err(|_| InstallationError::Invalid)?;
+        if let Some(marks) = &recovery.backup {
+            contacts.set_since_backup(marks.added, marks.removed);
+        }
         // The heads contacts showed while the identity restores, as their
         // records keep them.
         let reached = if restoring {

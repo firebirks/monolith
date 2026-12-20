@@ -28,10 +28,11 @@ use common::{
     node_signing, run, run_paused,
 };
 use monolith_core::api::{
-    AttemptOutcome, BackupError, CommandError, ContactId, ContactStanding, ContactSummary,
-    EarlierContact, EarlierStatus, Event, FirstRound, IdentityId, IdentityStanding,
-    IdentitySummary, KeyChange, MessageStatus, Recovery, RecoveryCounts, RequestMode, RestoreState,
-    SaveOutcome, SendError, ServiceState, SheetError, TransferError,
+    AttemptOutcome, BackupAgainst, BackupChanges, BackupError, BackupNeeded, BackupStanding,
+    CheckError, CommandError, ContactId, ContactStanding, ContactSummary, EarlierContact,
+    EarlierStatus, Event, FirstRound, HeadAgainst, IdentityId, IdentityStanding, IdentitySummary,
+    KeyChange, MessageStatus, Recovery, RecoveryCounts, RequestMode, RestoreState, SaveOutcome,
+    SendError, ServiceState, SheetCheck, SheetError, SheetStanding, TransferError,
 };
 use monolith_core::budget::Budgets;
 use monolith_core::identity::{Installation, InstallationError, ReadKit};
@@ -41,6 +42,7 @@ use monolith_storage::dir::MemoryDir;
 use monolith_storage::vault::{KdfParams, Passphrase};
 use monolith_tor::{Bootstrap, MockNetwork, MockTorBackend};
 use tokio::sync::broadcast;
+use zeroize::Zeroizing;
 
 fn options() -> RuntimeOptions {
     RuntimeOptions {
@@ -695,6 +697,7 @@ fn the_first_round_counts_no_attempt_while_tor_is_not_ready() {
         assert_eq!(summary(&runtime, &id).restore, RestoreState::Restoring);
         network.set_readiness(false, Bootstrap::InProgress(50));
         runtime.finish_restoring(&id, &code).await.unwrap();
+        assert_eq!(summary(&runtime, &id).backup_needed, BackupNeeded::Asked);
         let view = runtime.recovery(&id).unwrap();
         assert_eq!(view.state, RestoreState::Recovered);
         assert_eq!(summary(&runtime, &id).restore, RestoreState::Recovered);
@@ -788,7 +791,14 @@ fn the_end_of_the_wait_lists_the_pending_contacts_and_reaches_them_with_the_new_
         network.set_readiness(false, Bootstrap::InProgress(50));
         runtime.finish_restoring(&id, &code).await.unwrap();
         assert_eq!(runtime.pending_contacts(&id).unwrap(), vec![at_alice]);
+        runtime.postpone_backup(&id).await.unwrap();
+        assert_eq!(
+            summary(&runtime, &id).backup_needed,
+            BackupNeeded::Postponed
+        );
         runtime.finish_key_change(&id).await.unwrap();
+        // The end of the change of connection keys asks again (RD6).
+        assert_eq!(summary(&runtime, &id).backup_needed, BackupNeeded::Asked);
         assert!(runtime.pending_contacts(&id).unwrap().is_empty());
         let view = runtime.recovery(&id).unwrap();
         assert_eq!(view.state, RestoreState::Told);
@@ -870,6 +880,205 @@ fn the_end_of_the_wait_lists_the_pending_contacts_and_reaches_them_with_the_new_
         })
         .await;
         assert_eq!(status(&runtime, &id, &at_alice, "from bob"), None);
+        runtime.shutdown(Duration::from_secs(5)).await;
+    });
+}
+
+#[test]
+fn the_last_backup_is_described_against_the_state_now() {
+    // `docs/STAGE4_1_RECOVERY.md` section 10 and RD6: no record of a
+    // backup, then one that matches; a contact added and a move to new
+    // keys after it; the move asks for a backup, Later keeps the notice,
+    // and a save ends it.
+    run_paused(async {
+        let network = MockNetwork::new();
+        let installation =
+            Installation::create(Box::new(MemoryDir::new()), &passphrase(), KdfParams::FLOOR)
+                .unwrap();
+        let alice = Peer::new_in(&network, installation).await;
+        assert_eq!(alice.summary().last_backup, None);
+        assert_eq!(alice.summary().backup_needed, BackupNeeded::None);
+        let folder = scratch("marks");
+        assert_eq!(
+            alice.runtime.save_backup(&folder.join("one.backup")).await,
+            Ok(SaveOutcome::Saved)
+        );
+        let first = alice.summary().last_backup.unwrap();
+        assert_eq!(first.standing, BackupStanding::Matches);
+        let bob = Peer::new(&network).await;
+        let _ = befriend_runtimes(&alice, &bob).await;
+        assert_eq!(
+            alice.summary().last_backup.unwrap().standing,
+            BackupStanding::Changed(BackupChanges {
+                added: 1,
+                ..BackupChanges::default()
+            })
+        );
+        let code = alice.code();
+        alice.runtime.rotate(&alice.id, &code).await.unwrap();
+        let summary = alice.summary();
+        assert_eq!(summary.backup_needed, BackupNeeded::Asked);
+        assert_eq!(
+            summary.last_backup.unwrap().standing,
+            BackupStanding::Changed(BackupChanges {
+                moves: 1,
+                added: 1,
+                ..BackupChanges::default()
+            })
+        );
+        alice.runtime.postpone_backup(&alice.id).await.unwrap();
+        assert_eq!(alice.summary().backup_needed, BackupNeeded::Postponed);
+        assert_eq!(
+            alice.runtime.save_backup(&folder.join("two.backup")).await,
+            Ok(SaveOutcome::Saved)
+        );
+        let summary = alice.summary();
+        assert_eq!(summary.backup_needed, BackupNeeded::None);
+        let last = summary.last_backup.unwrap();
+        assert_eq!(last.standing, BackupStanding::Matches);
+        assert!(last.time >= first.time);
+        let _ = std::fs::remove_dir_all(&folder);
+    });
+}
+
+#[test]
+fn the_check_of_a_backup_and_a_sheet_records_nothing() {
+    // RD7 (`docs/STAGE4_1_RECOVERY.md` section 10): a passphrase that does
+    // not open the file; the backup against the device, the same and then
+    // behind by a move, with the contact it lacks; the sheet typed: the
+    // one of the head, a used one, one of no identity; whether they would
+    // finish a recovery as of now. Nothing is recorded.
+    run_paused(async {
+        let network = MockNetwork::new();
+        let installation =
+            Installation::create(Box::new(MemoryDir::new()), &passphrase(), KdfParams::FLOOR)
+                .unwrap();
+        let alice = Peer::new_in(&network, installation).await;
+        let first = alice.code();
+        let folder = scratch("check");
+        let path = folder.join("profile.backup");
+        assert_eq!(
+            alice.runtime.save_backup(&path).await,
+            Ok(SaveOutcome::Saved)
+        );
+        let backup = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_dir_all(&folder);
+        let fingerprint = alice.summary().fingerprint;
+        let typed = |code: &str| Some(Zeroizing::new(code.to_owned()));
+        let check = alice
+            .runtime
+            .check_backup(backup.clone(), passphrase(), typed(&first))
+            .await
+            .unwrap();
+        assert_eq!(check.identities.len(), 1);
+        assert_eq!(check.identities[0].identity, Some(alice.id));
+        assert!(check.identities[0].in_backup);
+        assert_eq!(
+            check.identities[0].against,
+            Some(BackupAgainst {
+                head: HeadAgainst::Same,
+                contacts_missing: 0,
+                connection_keys_changed: false
+            })
+        );
+        assert_eq!(
+            check.sheet,
+            Some(SheetCheck::Of {
+                fingerprint: fingerprint.clone(),
+                standing: SheetStanding::Current(1),
+                finishes: true
+            })
+        );
+        assert_eq!(
+            alice
+                .runtime
+                .check_backup(backup.clone(), Passphrase::new("wrong").unwrap(), None)
+                .await,
+            Err(CheckError::DoesNotOpen)
+        );
+
+        let bob = Peer::new(&network).await;
+        let _ = befriend_runtimes(&alice, &bob).await;
+        alice.runtime.rotate(&alice.id, &first).await.unwrap();
+        let second = alice.code();
+        let marks = alice.summary().last_backup;
+        let check = alice
+            .runtime
+            .check_backup(backup.clone(), passphrase(), typed(&first))
+            .await
+            .unwrap();
+        assert_eq!(
+            check.identities[0].against,
+            Some(BackupAgainst {
+                head: HeadAgainst::Behind(1),
+                contacts_missing: 1,
+                connection_keys_changed: false
+            })
+        );
+        assert_eq!(
+            check.sheet,
+            Some(SheetCheck::Of {
+                fingerprint: fingerprint.clone(),
+                standing: SheetStanding::Used(1),
+                finishes: false
+            })
+        );
+        let check = alice
+            .runtime
+            .check_backup(backup.clone(), passphrase(), typed(&second))
+            .await
+            .unwrap();
+        assert_eq!(
+            check.sheet,
+            Some(SheetCheck::Of {
+                fingerprint: fingerprint.clone(),
+                standing: SheetStanding::Current(2),
+                finishes: false
+            })
+        );
+        let check = alice
+            .runtime
+            .check_backup(backup.clone(), passphrase(), typed(&mistyped(&second)))
+            .await
+            .unwrap();
+        assert_eq!(check.sheet, Some(SheetCheck::NoIdentity));
+        assert_eq!(alice.summary().last_backup, marks);
+
+        // The newer backup, checked on a device restored from the older
+        // one: it holds a move the device does not, and with the newest
+        // sheet it would finish a recovery.
+        let folder = scratch("check-newer");
+        let newer = folder.join("newer.backup");
+        assert_eq!(
+            alice.runtime.save_backup(&newer).await,
+            Ok(SaveOutcome::Saved)
+        );
+        let newer = std::fs::read(&newer).unwrap();
+        let _ = std::fs::remove_dir_all(&folder);
+        let id = alice.id;
+        alice.runtime.shutdown(Duration::from_secs(5)).await;
+        drop(alice);
+        let (restored, _) =
+            Installation::restore_backup(Box::new(MemoryDir::new()), &backup, &passphrase())
+                .unwrap();
+        let runtime = Runtime::start(restored, network.backend(), Budgets::new(), options());
+        let check = runtime
+            .check_backup(newer, passphrase(), typed(&second))
+            .await
+            .unwrap();
+        assert_eq!(check.identities[0].identity, Some(id));
+        assert_eq!(
+            check.identities[0].against.unwrap().head,
+            HeadAgainst::Ahead(1)
+        );
+        assert_eq!(
+            check.sheet,
+            Some(SheetCheck::Of {
+                fingerprint,
+                standing: SheetStanding::Unknown,
+                finishes: true
+            })
+        );
         runtime.shutdown(Duration::from_secs(5)).await;
     });
 }

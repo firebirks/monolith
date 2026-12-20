@@ -121,6 +121,12 @@ pub struct IdentitySummary {
     /// (`docs/STAGE4_1_RECOVERY.md` section 4.2); the details are
     /// [`crate::runtime::Runtime::recovery`].
     pub restore: RestoreState,
+    /// The last backup saved from this device, against the state this
+    /// device knows now (`docs/STAGE4_1_RECOVERY.md` section 10); `None`
+    /// when Monolith has no record of one.
+    pub last_backup: Option<LastBackup>,
+    /// Whether the identity asks for a new backup.
+    pub backup_needed: BackupNeeded,
 }
 
 /// Where a recovery of a local identity from a backup stands, as one of
@@ -233,6 +239,152 @@ pub enum EarlierStatus {
     /// The contact confirmed a session made with the new connection keys:
     /// it holds the new state.
     Confirmed,
+}
+
+/// The last backup saved from this device, as the marks the vault keeps
+/// of it describe it against the state this device knows now
+/// (`docs/STAGE4_1_RECOVERY.md` section 10). It says nothing of the file
+/// itself: whether it still exists, whether it still opens, or whether the
+/// identity changed on another device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LastBackup {
+    /// When it was saved, in milliseconds since the epoch.
+    pub time: u64,
+    /// How it stands against the state this device knows now.
+    pub standing: BackupStanding,
+}
+
+/// How the last backup saved from this device stands against the state
+/// this device knows now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BackupStanding {
+    /// No move to new keys, no change of the connection keys, no contact
+    /// added or removed, and the same stage of a recovery, since it was
+    /// saved.
+    Matches,
+    /// The identity changed after it.
+    Changed(BackupChanges),
+    /// It holds a recovery that was undone on this device (T6a): the
+    /// device holds fewer moves than it.
+    Undone,
+}
+
+/// What changed after the last backup saved from this device.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct BackupChanges {
+    /// Moves to new keys made after it.
+    pub moves: u64,
+    /// The connection keys that answer changed after it.
+    pub connection_keys: bool,
+    /// Contacts added after it.
+    pub added: u32,
+    /// Contacts removed after it.
+    pub removed: u32,
+    /// It was saved before the earlier contacts of a recovery were told.
+    pub before_told: bool,
+    /// It was saved at another stage of a recovery than now, other than
+    /// before the earlier contacts were told.
+    pub other_stage: bool,
+}
+
+/// Whether the identity asks for a new backup (RD6,
+/// `docs/STAGE4_1_RECOVERY.md` section 10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BackupNeeded {
+    /// Nothing is asked.
+    None,
+    /// Asked after a change of keys, and not saved yet.
+    Asked,
+    /// Asked, and the user chose Later: a notice stays until a backup is
+    /// saved.
+    Postponed,
+}
+
+/// What the check of the recovery material found (RD7,
+/// `docs/STAGE4_1_RECOVERY.md` section 10): a backup, opened in memory,
+/// and the code of a sheet if one was typed, against what this device
+/// holds now. It cannot tell whether a move was made after this device last
+/// saw the identity, whether the file and the sheet will still be readable,
+/// whether someone copied them, or whether the contacts are reachable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MaterialCheck {
+    /// Each identity of this device, then each identity of the backup that
+    /// this device does not hold.
+    pub identities: Vec<IdentityCheck>,
+    /// The sheet typed, if one was.
+    pub sheet: Option<SheetCheck>,
+}
+
+/// One identity in the check of the recovery material.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdentityCheck {
+    /// Its compact fingerprint.
+    pub fingerprint: String,
+    /// Its record on this device, if this device holds it.
+    pub identity: Option<IdentityId>,
+    /// The backup holds it.
+    pub in_backup: bool,
+    /// The backup against this device, when both hold it.
+    pub against: Option<BackupAgainst>,
+}
+
+/// The backup's copy of an identity against this device's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct BackupAgainst {
+    /// The backup's head against the device's.
+    pub head: HeadAgainst,
+    /// How many of the contacts this device holds now the backup lacks.
+    pub contacts_missing: u32,
+    /// The connection keys that answer changed after the backup.
+    pub connection_keys_changed: bool,
+}
+
+/// The backup's head against the device's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HeadAgainst {
+    /// The same head.
+    Same,
+    /// The backup lacks this many moves the device holds.
+    Behind(u64),
+    /// The two parted: a second history of the identity.
+    SecondHistory,
+    /// The backup holds a recovery undone on this device (T6a).
+    Undone,
+    /// The backup holds this many moves the device does not: it comes from
+    /// a device that moved further.
+    Ahead(u64),
+}
+
+/// The sheet typed, in the check of the recovery material.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SheetCheck {
+    /// Its check bytes match no identity of this device or of the backup:
+    /// mistyped, or the sheet of another identity.
+    NoIdentity,
+    /// A sheet of this identity.
+    Of {
+        /// The compact fingerprint of the identity.
+        fingerprint: String,
+        /// The sheet against the identity's log, this device's if it holds
+        /// the identity, the backup's otherwise.
+        standing: SheetStanding,
+        /// This backup and this sheet would finish a recovery on a device
+        /// with no contact, as this device knows the identity now: the
+        /// backup holds every move this device knows, or more, and the
+        /// sheet is the one of the backup's head.
+        finishes: bool,
+    },
+}
+
+/// A sheet against a log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SheetStanding {
+    /// The sheet of the head: its number.
+    Current(u64),
+    /// A sheet an earlier move used: its number.
+    Used(u64),
+    /// None the log knows.
+    Unknown,
 }
 
 /// An earlier contact of an identity recovered on this device.
@@ -1090,6 +1242,25 @@ impl fmt::Display for TransferError {
 }
 
 impl core::error::Error for TransferError {}
+
+/// Why the check of the recovery material could not open a backup
+/// (`docs/STAGE4_1_RECOVERY.md` section 10). Nothing was written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum CheckError {
+    /// The passphrase does not open the file, or the file is not a backup
+    /// or was changed.
+    DoesNotOpen,
+    /// A backup of the classical protocol, which this version does not
+    /// read.
+    Classical,
+    /// The file is larger than any backup.
+    TooLarge,
+    /// The backup opens, and what it holds is not valid.
+    Invalid,
+    /// The runtime is shutting down.
+    ShuttingDown,
+}
 
 /// How a save of a received file ended that wrote the file
 /// (`docs/adr/0014-transfer-staging.md`, "Saving a received file").

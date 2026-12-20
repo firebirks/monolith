@@ -16,10 +16,15 @@ use monolith_protocol::v1::limits::MAX_STORED_EVENTS_PER_CONTACT;
 use super::*;
 use std::path::Path;
 
+use monolith_storage::StorageError;
+use monolith_storage::vault::Passphrase;
+use zeroize::Zeroizing;
+
 use crate::api::{
-    BackupError, ConflictEvidence, ContactStanding, EarlierContact, FirstRound, IdentityStanding,
-    KeyChange, Listed, Reached, Recovery, RecoveryCounts, RecoverySheet, RecoveryView,
-    RestoreProgress, RestoreState, Room, SaveOutcome, SheetError, SheetMade, UndoneRecovery,
+    BackupError, CheckError, ConflictEvidence, ContactStanding, EarlierContact, FirstRound,
+    IdentityStanding, KeyChange, Listed, MaterialCheck, Reached, Recovery, RecoveryCounts,
+    RecoverySheet, RecoveryView, RestoreProgress, RestoreState, Room, SaveOutcome, SheetError,
+    SheetMade, UndoneRecovery,
 };
 use crate::identity::{ChangeState, KitStanding, ReadKit};
 use monolith_storage::v1::{Backups, RecoveryRecords, Sheets};
@@ -61,6 +66,8 @@ pub(super) fn identity_summary(identity: &LocalIdentity) -> IdentitySummary {
             ChangeState::Switched => KeyChange::Switched,
         },
         restore,
+        last_backup: identity.last_backup(),
+        backup_needed: identity.backup_needed(),
     }
 }
 
@@ -525,9 +532,24 @@ impl<B: TorBackend + 'static> Runtime<B> {
         if self.inner.stopping() {
             return Err(BackupError::ShuttingDown);
         }
+        // The marks of what the backup holds of each identity, taken before
+        // the copy is read and once what they describe is durable: the copy
+        // holds at least what they say (`docs/STAGE4_1_RECOVERY.md` section
+        // 10).
+        let held: Vec<Arc<IdentityRuntime>> = lock(&self.inner.identities)
+            .values()
+            .filter(|held| !held.identity.is_closed())
+            .cloned()
+            .collect();
+        let mut notes = Vec::with_capacity(held.len());
+        for runtime in held {
+            if let Ok(note) = runtime.identity.before_backup().await {
+                notes.push((runtime, note));
+            }
+        }
         let inner = self.inner.clone();
         let destination = destination.to_owned();
-        tokio::task::spawn_blocking(move || {
+        let saved = tokio::task::spawn_blocking(move || {
             monolith_storage::export::check(&destination).map_err(backup_error)?;
             let copy = inner
                 .installation
@@ -541,7 +563,55 @@ impl<B: TorBackend + 'static> Runtime<B> {
             }
         })
         .await
-        .unwrap_or(Err(BackupError::Io))
+        .unwrap_or(Err(BackupError::Io));
+        // The file is whole under the name chosen, also when the save could
+        // not be confirmed: the marks describe it.
+        if saved.is_ok() {
+            for (runtime, note) in notes {
+                let _ = runtime.identity.note_backup(note).await;
+            }
+        }
+        saved
+    }
+
+    /// The user chose Later on the backup `identity` asks for: a notice
+    /// stays until a backup is saved (`docs/STAGE4_1_RECOVERY.md` section
+    /// 10).
+    pub async fn postpone_backup(&self, identity: &IdentityId) -> Result<(), CommandError> {
+        let held = self.held(identity)?;
+        held.identity.postpone_backup().await.map_err(store_error)
+    }
+
+    /// Checks `backup`, with `passphrase`, and the code of a sheet if one
+    /// was typed, against what this device holds now (RD7, "Check my
+    /// backup and sheet", `docs/STAGE4_1_RECOVERY.md` section 10). It takes
+    /// the time of the backup's key derivation. Nothing is signed, written,
+    /// published or recorded, no sheet is used and no network is needed;
+    /// the secrets read are zeroized when it ends.
+    pub async fn check_backup(
+        &self,
+        backup: Vec<u8>,
+        passphrase: Passphrase,
+        code: Option<Zeroizing<String>>,
+    ) -> Result<MaterialCheck, CheckError> {
+        if self.inner.stopping() {
+            return Err(CheckError::ShuttingDown);
+        }
+        let inner = self.inner.clone();
+        tokio::task::spawn_blocking(move || {
+            let backup = Zeroizing::new(backup);
+            inner
+                .installation
+                .check_backup(&backup, &passphrase, code.as_deref().map(String::as_str))
+                .map_err(|error| match error {
+                    InstallationError::ClassicalProfile => CheckError::Classical,
+                    InstallationError::Storage(StorageError::TooLarge) => CheckError::TooLarge,
+                    InstallationError::Storage(_) => CheckError::DoesNotOpen,
+                    _ => CheckError::Invalid,
+                })
+        })
+        .await
+        .unwrap_or(Err(CheckError::Invalid))
     }
 }
 

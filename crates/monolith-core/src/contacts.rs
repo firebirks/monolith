@@ -445,6 +445,9 @@ pub(crate) struct ContactStore {
     /// The local identity was restored from a backup and has not finished
     /// its recovery: a record made now is made since the restore.
     restored: AtomicBool,
+    /// The contacts added and removed since the last backup saved from
+    /// this device, for its marks (`docs/STAGE4_1_RECOVERY.md` section 10).
+    since_backup: Mutex<(u32, u32)>,
     /// Steps a test runs at named points, with the identity of the slot
     /// at hand, until one returns true: to place another operation exactly
     /// there.
@@ -470,6 +473,7 @@ impl ContactStore {
             closed: AtomicBool::new(false),
             instances: AtomicU64::new(0),
             restored: AtomicBool::new(false),
+            since_backup: Mutex::new((0, 0)),
             owner: Arc::new(Owner),
             #[cfg(test)]
             hooks: Mutex::new(HashMap::new()),
@@ -839,6 +843,25 @@ impl ContactStore {
         }))
     }
 
+    /// The contacts added and removed since the last backup saved from
+    /// this device.
+    pub(crate) fn since_backup(&self) -> (u32, u32) {
+        *lock(&self.since_backup)
+    }
+
+    /// A backup was saved that holds `added` and `removed` of the changes
+    /// counted: those made since are counted still.
+    pub(crate) fn backup_saved(&self, added: u32, removed: u32) {
+        let mut since = lock(&self.since_backup);
+        since.0 = since.0.saturating_sub(added);
+        since.1 = since.1.saturating_sub(removed);
+    }
+
+    /// The changes counted since the last backup, as the vault kept them.
+    pub(crate) fn set_since_backup(&self, added: u32, removed: u32) {
+        *lock(&self.since_backup) = (added, removed);
+    }
+
     /// Returns true if this store admitted the session of `withdrawal`.
     pub(crate) fn admitted(&self, withdrawal: &Withdrawal) -> bool {
         withdrawal.admitted_by(&self.owner)
@@ -1042,6 +1065,18 @@ impl ContactStore {
     /// longer stands.
     fn changed(&self, entry: &mut Entry, before: &Record) {
         if entry.record != *before {
+            // A contact added or removed is counted for the marks of the
+            // last backup before the change is stamped.
+            let was = matches!(before, Record::Contact(_));
+            let is = matches!(entry.record, Record::Contact(_));
+            if was != is {
+                let mut since = lock(&self.since_backup);
+                if is {
+                    since.0 = since.0.saturating_add(1);
+                } else {
+                    since.1 = since.1.saturating_add(1);
+                }
+            }
             self.durability.bump();
         }
         entry.reconcile();

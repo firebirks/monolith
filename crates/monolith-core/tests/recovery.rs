@@ -16,17 +16,23 @@
 mod common;
 
 use common::{
-    Node, backup_of, befriend, confirm_both, connect, history, node, node_from_backup,
-    node_from_backup_in, node_reopened, node_signing, request, request_of, run, step,
+    Node, SIGNING_PASSPHRASE, backup_of, befriend, confirm_both, connect, history, node,
+    node_from_backup, node_from_backup_in, node_reopened, node_signing, request, request_of, run,
+    step,
 };
+use monolith_core::api::HeadAgainst;
 use monolith_core::contacts::StoreError;
-use monolith_core::identity::{AttemptOutcome, ChangeState, EarlierStatus, KitStanding, ReadKit};
+use monolith_core::identity::{
+    AttemptOutcome, BackupChanges, BackupNeeded, BackupStanding, ChangeState, EarlierStatus,
+    KitStanding, ReadKit,
+};
 use monolith_core::link::LinkError;
 use monolith_identity::v1::{Identity, KeyLog, KitSheet, RecoveryKit};
 use monolith_protocol::v1::Standing;
 use monolith_protocol::v1::body::Message;
 use monolith_storage::dir::MemoryDir;
 use monolith_storage::v1::{RecoverySummary, Round};
+use monolith_storage::vault::Passphrase;
 use monolith_tor::MockNetwork;
 
 /// The kit the inception of the identity of `seed` commits to, typed.
@@ -557,8 +563,10 @@ fn a_later_event_found_before_anything_was_shown_undoes_the_recovery() {
         let (backup, mut bob, carol, head) = recovered_with_a_used_kit(&network).await;
         let restored = backup.identity.recovery_records().open.unwrap().backup;
         assert_eq!(backup.identity.kit(), KitStanding::Waiting);
-        backup.identity.note_backup(1_000).await.unwrap();
-        backup.identity.note_backup(1_000).await.unwrap();
+        for _ in 0..2 {
+            let note = backup.identity.before_backup().await.unwrap();
+            backup.identity.note_backup(note).await.unwrap();
+        }
         backup.identity.begin_round().await.unwrap();
         pages(&backup, &mut bob).await;
         assert!(backup.identity.is_restoring());
@@ -575,14 +583,34 @@ fn a_later_event_found_before_anything_was_shown_undoes_the_recovery() {
         let dropped = records.drop.unwrap();
         assert_eq!(dropped.sheets.listed.len(), 1);
         assert_eq!(dropped.sheets.listed[0].0, 2);
-        // Two saves in one millisecond are two backups.
-        assert_eq!(dropped.backups.listed, vec![1_000, 1_001]);
+        // Two saves, even in one millisecond, are two backups; the last
+        // one holds the recovery undone.
+        assert_eq!(dropped.backups.listed.len(), 2);
+        assert!(dropped.backups.listed[0] < dropped.backups.listed[1]);
+        assert_eq!(
+            backup.identity.last_backup().unwrap().standing,
+            BackupStanding::Undone
+        );
         // The kit used is refused; the restore ends with nothing kept of
         // the undone one, Carol and Bob pending again.
         let refused = backup.identity.finish_restoring(&first_kit(1)).await;
         assert!(matches!(refused, Err(StoreError::UsedKit)), "{refused:?}");
         backup.identity.dismiss_drop().await.unwrap();
         assert!(backup.identity.recovery_records().drop.is_none());
+        // The last backup still holds the recovery undone, also once the
+        // log the device took is as long as the one undone; a backup saved
+        // now does not.
+        assert_eq!(backup.identity.log().count(), head.count());
+        assert_eq!(
+            backup.identity.last_backup().unwrap().standing,
+            BackupStanding::Undone
+        );
+        let note = backup.identity.before_backup().await.unwrap();
+        backup.identity.note_backup(note).await.unwrap();
+        assert_ne!(
+            backup.identity.last_backup().unwrap().standing,
+            BackupStanding::Undone
+        );
         let _ = carol;
     });
 }
@@ -1188,5 +1216,128 @@ fn a_later_move_made_elsewhere_is_not_taken_and_shows_nothing() {
                 ..
             }
         ));
+    });
+}
+
+#[test]
+fn the_marks_of_the_last_backup_are_kept_across_a_restart_and_not_restored() {
+    // `docs/STAGE4_1_RECOVERY.md` section 10: the marks of the last backup
+    // saved from this device describe it against the state now; the
+    // contacts added since are counted across a restart, and a profile
+    // restored from that backup holds no record of a backup of its own.
+    run(async {
+        let network = MockNetwork::new();
+        let alice = node_signing(&network, 1, 1, 1).await;
+        let mut bob = node(&network, 2).await;
+        befriend(&alice, &mut bob).await;
+        let copy = backup_of(&alice);
+        drop(alice);
+        let dir = MemoryDir::new();
+        let restored = node_from_backup_in(&network, 1, &copy, dir.clone()).await;
+        assert_eq!(restored.identity.last_backup(), None);
+        assert_eq!(restored.identity.backup_needed(), BackupNeeded::None);
+        let note = restored.identity.before_backup().await.unwrap();
+        restored.identity.note_backup(note).await.unwrap();
+        let saved = backup_of(&restored);
+        assert_eq!(
+            restored.identity.last_backup().unwrap().standing,
+            BackupStanding::Matches
+        );
+        let mut carol = node(&network, 3).await;
+        befriend(&restored, &mut carol).await;
+        let changed = BackupStanding::Changed(BackupChanges {
+            added: 1,
+            ..BackupChanges::default()
+        });
+        assert_eq!(restored.identity.last_backup().unwrap().standing, changed);
+        drop(restored);
+        let again = node_reopened(&network, 1, dir).await;
+        assert_eq!(again.identity.last_backup().unwrap().standing, changed);
+        // The recovery finished on the device asks for a backup; the
+        // move, the connection keys and the stage are changes after it.
+        again
+            .identity
+            .finish_restoring(&first_kit(1))
+            .await
+            .unwrap();
+        assert_eq!(again.identity.backup_needed(), BackupNeeded::Asked);
+        assert_eq!(
+            again.identity.last_backup().unwrap().standing,
+            BackupStanding::Changed(BackupChanges {
+                moves: 1,
+                connection_keys: true,
+                added: 1,
+                other_stage: true,
+                ..BackupChanges::default()
+            })
+        );
+        drop(again);
+        let elsewhere = node_from_backup(&network, 1, &saved).await;
+        assert_eq!(elsewhere.identity.last_backup(), None);
+        assert_eq!(elsewhere.identity.backup_needed(), BackupNeeded::None);
+    });
+}
+
+#[test]
+fn a_backup_saved_while_contacts_were_pending_is_said_to_be_before_they_were_told() {
+    run(async {
+        let network = MockNetwork::new();
+        let (backup, mut contacts) = restored_with(&network, &[2]).await;
+        let mut bob = contacts.remove(0);
+        backup
+            .identity
+            .finish_restoring(&first_kit(1))
+            .await
+            .unwrap();
+        let note = backup.identity.before_backup().await.unwrap();
+        backup.identity.note_backup(note).await.unwrap();
+        assert_eq!(backup.identity.backup_needed(), BackupNeeded::None);
+        assert_eq!(
+            backup.identity.last_backup().unwrap().standing,
+            BackupStanding::Matches
+        );
+        backup.identity.begin_round().await.unwrap();
+        backup
+            .identity
+            .count_attempt(&bob.id(), AttemptOutcome::Answered)
+            .await
+            .unwrap();
+        assert!(show(&backup, &mut bob).await);
+        assert!(backup.identity.recovery_records().open.is_none());
+        let standing = backup.identity.last_backup().unwrap().standing;
+        let BackupStanding::Changed(changes) = standing else {
+            panic!("{standing:?}");
+        };
+        assert!(changes.before_told);
+        assert!(!changes.other_stage);
+        assert_eq!(changes.moves, 0);
+    });
+}
+
+#[test]
+fn the_check_says_a_backup_holds_a_recovery_undone_on_this_device() {
+    // RD7 after T6a: a backup saved while the recovery was open holds it.
+    run(async {
+        let network = MockNetwork::new();
+        let (backup, mut bob, _carol, _head) = recovered_with_a_used_kit(&network).await;
+        let telling = backup_of(&backup);
+        let passphrase = Passphrase::new(SIGNING_PASSPHRASE).unwrap();
+        let check = backup
+            .installation
+            .check_backup(&telling, &passphrase, None)
+            .unwrap();
+        assert_eq!(check.identities[0].against.unwrap().head, HeadAgainst::Same);
+        backup.identity.begin_round().await.unwrap();
+        pages(&backup, &mut bob).await;
+        assert!(backup.identity.is_restoring());
+        let check = backup
+            .installation
+            .check_backup(&telling, &passphrase, None)
+            .unwrap();
+        assert_eq!(
+            check.identities[0].against.unwrap().head,
+            HeadAgainst::Undone
+        );
+        assert!(check.sheet.is_none());
     });
 }

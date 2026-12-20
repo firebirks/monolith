@@ -406,6 +406,10 @@ pub enum RecoveryStage {
     Restoring,
     /// Finished on the device, earlier contacts still pending.
     Telling,
+    /// A recovery undone on this device (T6a) since the backup was saved:
+    /// the backup, saved since the restore, holds it or the restore it
+    /// came from (`docs/STAGE4_1_RECOVERY.md` section 10).
+    Undone,
 }
 
 /// Whether a new backup was asked for after a change of keys.
@@ -1042,6 +1046,7 @@ const fn stage_code(stage: RecoveryStage) -> u8 {
         RecoveryStage::None => 0,
         RecoveryStage::Restoring => 1,
         RecoveryStage::Telling => 2,
+        RecoveryStage::Undone => 3,
     }
 }
 
@@ -1173,6 +1178,7 @@ impl RecoveryRecords {
                 0 => RecoveryStage::None,
                 1 => RecoveryStage::Restoring,
                 2 => RecoveryStage::Telling,
+                3 => RecoveryStage::Undone,
                 _ => return Err(StorageError::BadFormat),
             };
             let added = u32::from_be_bytes(reader.array().map_err(format)?);

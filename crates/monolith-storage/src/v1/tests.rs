@@ -699,7 +699,18 @@ fn every_byte_of_the_state_of_a_recovery_is_checked() {
     let salt = round + 1;
     let digests = salt + DIGEST_LEN;
     let request = payload.len() - 1;
+    // The marks of the last backup end with the stage and two counts.
+    let stage = request - 4 - 4 - 1;
+    assert_eq!(payload[stage], 2);
+    let mut undone = payload.clone();
+    undone[stage] = 3;
+    let read = Contents::decode(&undone).unwrap();
+    assert_eq!(
+        read.identities[0].recovery.backup.unwrap().stage,
+        RecoveryStage::Undone
+    );
     for (at, value, what) in [
+        (stage, 4, "stage"),
         (start, 2, "presence"),
         (
             credential + CREDENTIAL_LEN - 1,
