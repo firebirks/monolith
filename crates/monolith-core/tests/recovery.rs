@@ -705,6 +705,112 @@ fn a_backup_saved_while_contacts_are_pending_keeps_them_pending() {
     });
 }
 
+#[test]
+fn the_restored_device_makes_no_move_of_its_own_while_contacts_wait() {
+    // Criterion 15, moves on the restored device: while a contact is
+    // pending the change of transport keys of T4 is under way, and the
+    // device rotates no more until it ends (`rotates`), so no move of its
+    // own can follow T4 while a drop is still possible. Nothing changes.
+    run(async {
+        let network = MockNetwork::new();
+        let (backup, contacts) = restored_with(&network, &[2, 3]).await;
+        backup
+            .identity
+            .finish_restoring(&first_kit(1))
+            .await
+            .unwrap();
+        let sheet = ReadKit::Sheet(backup.identity.kit_sheet().unwrap());
+        let log = backup.identity.log();
+        let credential = backup.identity.credential();
+        let records = backup.identity.recovery_records();
+        let refused = backup.identity.rotate(&sheet).await;
+        assert!(matches!(refused, Err(StoreError::NotNow)), "{refused:?}");
+        assert_eq!(backup.identity.log(), log);
+        assert_eq!(backup.identity.credential(), credential);
+        assert_eq!(backup.identity.change(), ChangeState::Switched);
+        assert_eq!(backup.identity.recovery_records(), records);
+        assert_eq!(backup.identity.pending_contacts().len(), contacts.len());
+        assert_eq!(backup.identity.kit(), KitStanding::Waiting);
+    });
+}
+
+#[test]
+fn a_backup_saved_during_a_recovery_restored_again_meets_a_later_event_in_conflict() {
+    // Criterion 15, a restore of a backup saved during a recovery (T1b):
+    // the lost device moved after the first backup and told Bob; the first
+    // restored device finished with the kit the lost device used, told
+    // Carol, and saved a backup; the device restored from that backup
+    // finishes with the sheet the first one printed, which lists a second
+    // sheet. Bob then shows the move of the lost device: the rotation was
+    // shown before (T1b counts it as shown), so the identity is in conflict
+    // with itself (T6b), and nothing is dropped. A list of two sheets is
+    // therefore never the list of a drop.
+    run(async {
+        let network = MockNetwork::new();
+        let LostAfterAMove {
+            device,
+            mut bob,
+            mut carol,
+            head,
+            ..
+        } = lost_after_a_move(&network, MemoryDir::new(), &[]).await;
+        device
+            .identity
+            .finish_restoring(&first_kit(1))
+            .await
+            .unwrap();
+        let sheet = *device.identity.kit_sheet().unwrap().encode();
+        device.identity.begin_round().await.unwrap();
+        for contact in [&bob, &carol] {
+            device
+                .identity
+                .count_attempt(&contact.id(), AttemptOutcome::NoAnswer)
+                .await
+                .unwrap();
+        }
+        assert!(show(&device, &mut carol).await);
+        let copy = backup_of(&device);
+        drop(device);
+        let again = node_from_backup(&network, 1, &copy).await;
+        assert!(again.identity.is_restoring());
+        assert_eq!(again.identity.pending_contacts(), vec![bob.id()]);
+        again
+            .identity
+            .finish_restoring(&ReadKit::Sheet(KitSheet::decode(&sheet).unwrap()))
+            .await
+            .unwrap();
+        let rotated = again.identity.log();
+        assert_eq!(rotated.count(), 3);
+        let open = again.identity.recovery_records().open.unwrap();
+        assert!(open.shown);
+        assert_eq!(
+            open.sheets
+                .listed
+                .iter()
+                .map(|(number, _)| *number)
+                .collect::<Vec<_>>(),
+            vec![2, 3]
+        );
+        again.identity.begin_round().await.unwrap();
+        pages(&again, &mut bob).await;
+        assert!(!again.identity.is_restoring());
+        assert!(again.identity.own_conflict().is_some());
+        assert_eq!(again.identity.log(), rotated);
+        assert_ne!(again.identity.log(), head);
+        // Its own end of the restore made both contacts pending again; in
+        // conflict, it shows neither of them anything more.
+        let mut pending = again.identity.pending_contacts();
+        pending.sort_by_key(|identity| *identity.as_bytes());
+        let mut both = vec![bob.id(), carol.id()];
+        both.sort_by_key(|identity| *identity.as_bytes());
+        assert_eq!(pending, both);
+        assert!(!again.identity.agreed(&bob.id()));
+        let records = again.identity.recovery_records();
+        assert!(records.drop.is_none());
+        assert!(records.open.is_some());
+    });
+}
+
 /// The active credential `node` holds of `of`, if a credential of the
 /// identity arrived, and not only its card.
 fn active_credential_of(node: &Node, of: &Node) -> Option<[u8; 32]> {
