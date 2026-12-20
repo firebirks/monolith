@@ -4,10 +4,17 @@
 //! The layout follows the wire format: big-endian integers, presence bytes
 //! for optional fields, and one valid encoding for every value. Events,
 //! credentials and secrets have fixed lengths and are stored as they are;
-//! cards and texts carry a 16-bit length.
+//! cards and texts carry a 16-bit length. Times are milliseconds since
+//! 1970-01-01 UTC.
+//!
+//! Version 4 adds the state of a recovery on the device
+//! (`docs/STAGE4_1_RECOVERY.md` section 11). Version 3, that of Stage 4,
+//! is read as a version 4 payload with no such state; this build writes
+//! version 4 only, so a vault of version 3 stays as it is until its first
+//! change.
 //!
 //! ```text
-//! payload    u16 version (3), u32 records length, records, zero padding
+//! payload    u16 version (4, or 3), u32 records length, records, zero padding
 //! records    u16 identity count, identity*
 //! identity   u8 tag (2), identity id [16], identity [32], restoring u8,
 //!            kit u8 (0 waiting, 1 confirmed, 2 declined), log, presence + event (second history),
@@ -17,7 +24,10 @@
 //!            presence + change, request mode u8, presence + label,
 //!            u8 invitation count, invitation*, u16 contact count, contact*,
 //!            u16 blocked count, identity [32]*,
-//!            u16 declined count, identity [32]* (oldest first)
+//!            u16 declined count, identity [32]* (oldest first),
+//!            [version 4: presence + recovery, presence + drop,
+//!            presence + summary, presence + backup marks,
+//!            backup request u8 (0 none, 1 asked, 2 postponed)]
 //! log        u32 event count, event [7446]*
 //! change     transport secret [96], credential [5079], switched u8
 //! invitation capability [16], presence + label
@@ -28,7 +38,20 @@
 //!            presence + credential (pending successor), imported u8,
 //!            presence + retired commitment [32], presence + capability [16],
 //!            presence + card (imported), verified u8, presence + alias,
-//!            announced u8, promoted u8
+//!            announced u8, promoted u8,
+//!            [version 4: flags u8 (1 pending, 2 earlier, 4 added since
+//!            the restore, 8 showed a head, 16 by pages),
+//!            head count u64 if it showed one]
+//! recovery   credential [5079] (the backup's), rotated from u64,
+//!            shown u8, round u8 (0 not begun, 1 begun, 2 over), salt [32],
+//!            u16 removed count, digest [32]*, sheets, backups
+//! sheets     u8 count (at most 16), (number u64, time u64)*, earlier u32
+//! backups    u8 count (at most 32), time u64*, earlier u32
+//! drop       time u64, sheets, backups
+//! summary    told u16, removed u16, not waited for u16
+//! marks      time u64, log count u64, transport commitment [32],
+//!            stage u8 (0 none, 1 restoring, 2 telling), added u32,
+//!            removed u32
 //! active     1, card | 2, credential [5079]
 //! card       u16 length, the card as on the wire
 //! label      u16 length, display-name text
@@ -75,9 +98,25 @@ use crate::StorageError;
 use crate::record::{ContactId, IdentityId, ONION_SECRET_LEN, RECORD_ID_LEN, ceiling};
 use crate::vault::{HEADER_LEN, PADDING_BLOCK};
 
-/// The payload version of a vault of format 2. Versions 1 and 2 were those
-/// of the classical vault, which this build does not read.
-pub const PAYLOAD_VERSION: u16 = 3;
+/// The payload version of a vault of format 2 that this build writes.
+/// Versions 1 and 2 were those of the classical vault, which this build
+/// does not read.
+pub const PAYLOAD_VERSION: u16 = 4;
+
+/// The payload version of Stage 4, which this build reads, and writes only
+/// on request ([`Contents::encode_version_3`]).
+pub const PAYLOAD_VERSION_3: u16 = 3;
+
+/// How many sheets made since a restore a record lists by their number and
+/// time; the earlier ones are counted.
+pub const LISTED_SHEETS: usize = 16;
+
+/// How many backups saved since a restore a record lists by their time; the
+/// earlier ones are counted.
+pub const LISTED_BACKUPS: usize = 32;
+
+/// Length of the salt of a recovery, and of the digest of a removed contact.
+pub const DIGEST_LEN: usize = 32;
 
 /// The tag of an identity record.
 const IDENTITY_TAG: u8 = 2;
@@ -104,10 +143,27 @@ const MAX_FILE_LEN: usize = 32 * 1024 * 1024;
 pub const MAX_PEER_PAYLOAD_LEN: usize = MAX_PAYLOAD_LEN - VAULT_USER_RESERVE;
 
 /// What each contact counts beyond its encoding, so that the evidence of a
-/// second history or the head of a log that was not kept always fits: a
-/// contact that a peer can only close never needs more room than it was
-/// given (P14).
-pub const CONTACT_RESERVE: usize = EVENT_LEN + NOT_KEPT_LEN;
+/// second history, the head of a log that was not kept and the head it
+/// showed a restoring identity always fit: a contact that a peer can only
+/// close never needs more room than it was given (P14).
+pub const CONTACT_RESERVE: usize = EVENT_LEN + NOT_KEPT_LEN + 8;
+
+/// A list of sheets at its largest.
+const SHEETS_LEN: usize = 1 + LISTED_SHEETS * 16 + 4;
+
+/// A list of backups at its largest.
+const BACKUPS_LEN: usize = 1 + LISTED_BACKUPS * 8 + 4;
+
+/// What the state of version 4 of one identity counts at its largest, but
+/// for the digests of removed contacts, which are counted as they are
+/// made: the record of a recovery, of a drop, the summary, the marks of
+/// the last backup and the backup request.
+const RECOVERY_RECORDS_LEN: usize =
+    (1 + CREDENTIAL_LEN + 8 + 1 + 1 + DIGEST_LEN + 2 + SHEETS_LEN + BACKUPS_LEN)
+        + (1 + 8 + SHEETS_LEN + BACKUPS_LEN)
+        + (1 + 3 * 2)
+        + (1 + 8 + 8 + COMMITMENT_LEN + 1 + 4 + 4)
+        + 1;
 
 /// The head of a log that was not kept, as stored.
 const NOT_KEPT_LEN: usize = 8 + 32 + 1;
@@ -144,7 +200,8 @@ pub const fn identity_accounted_len(events: usize) -> usize {
         + MAX_ACTIVE_INVITATIONS * (INVITATION_CAPABILITY_LEN + 1 + 2 + MAX_DISPLAY_NAME_LEN)
         + 2
         + 2
-        + 2;
+        + 2
+        + RECOVERY_RECORDS_LEN;
     FIXED.saturating_add(events.saturating_mul(EVENT_LEN))
 }
 
@@ -213,6 +270,175 @@ pub struct StoredIdentity {
     pub blocked: Vec<Identity>,
     /// Declined identities, oldest first.
     pub declined: Vec<Identity>,
+    /// What it keeps of a recovery on this device and of the readiness for
+    /// one (version 4).
+    pub recovery: RecoveryRecords,
+}
+
+/// What a local identity keeps of a recovery on this device, and of its
+/// readiness for one (`docs/STAGE4_1_RECOVERY.md` sections 10 and 11).
+/// Empty in a payload of version 3.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RecoveryRecords {
+    /// The record of the recovery in progress: from the rotation that
+    /// finished it on this device until no contact is pending.
+    pub open: Option<StoredRecovery>,
+    /// The record of the last drop, until the user dismisses its notice.
+    pub drop: Option<StoredDrop>,
+    /// The summary of the last recovery, until the user dismisses it.
+    pub summary: Option<RecoverySummary>,
+    /// The marks of the last backup saved from this device.
+    pub backup: Option<BackupMarks>,
+    /// Whether a new backup was asked for after a change of keys.
+    pub request: BackupRequest,
+}
+
+/// The record of a recovery on this device while contacts are pending.
+#[derive(Clone, PartialEq, Eq)]
+pub struct StoredRecovery {
+    /// The credential of the backup the identity was restored from: with
+    /// the transport keys of the identity and its log up to the key state
+    /// of this credential, what a pending contact is given.
+    pub backup: VerifiedCredential,
+    /// The count of the head the device rotated from.
+    pub rotated_from: u64,
+    /// Something signed since the restore was shown to a peer.
+    pub shown: bool,
+    /// Where the first round stands.
+    pub round: Round,
+    /// The salt of the digests of removed contacts, from the random source.
+    pub salt: [u8; DIGEST_LEN],
+    /// The digests of the pending contacts the user deleted or blocked
+    /// while another stayed pending.
+    pub removed: Vec<[u8; DIGEST_LEN]>,
+    /// The sheets made since the restore.
+    pub sheets: Sheets,
+    /// The backups saved since the restore.
+    pub backups: Backups,
+}
+
+/// Where the first round of a recovery stands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Round {
+    /// Not begun.
+    #[default]
+    NotBegun,
+    /// Begun and not over.
+    Begun,
+    /// Every contact in it had one counted attempt.
+    Over,
+}
+
+/// The sheets made since a restore: the most recent [`LISTED_SHEETS`],
+/// oldest first, each with its number (the count of the log whose head it
+/// is the kit of) and the time it was made, and how many were made before
+/// them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Sheets {
+    /// Number and time of each sheet listed, both strictly increasing.
+    pub listed: Vec<(u64, u64)>,
+    /// How many earlier sheets are not listed.
+    pub earlier: u32,
+}
+
+/// The backups saved since a restore: the times of the most recent
+/// [`LISTED_BACKUPS`], oldest first, and how many were saved before them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Backups {
+    /// The time of each backup listed, strictly increasing.
+    pub listed: Vec<u64>,
+    /// How many earlier backups are not listed.
+    pub earlier: u32,
+}
+
+/// The record of a drop (T6a), until the user dismisses its notice.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredDrop {
+    /// When the drop was made.
+    pub time: u64,
+    /// The sheets made since the restore, which no longer work.
+    pub sheets: Sheets,
+    /// The backups saved since the restore, which hold the undone recovery.
+    pub backups: Backups,
+}
+
+/// What the last recovery came to, until the user dismisses it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecoverySummary {
+    /// Earlier contacts that were shown the recovery, or confirmed it.
+    pub told: u16,
+    /// Earlier contacts the user deleted or blocked while pending.
+    pub removed: u16,
+    /// Earlier contacts still pending when the user ended the wait.
+    pub not_waited: u16,
+}
+
+/// The marks of the last backup saved from this device: what it says of
+/// that backup is whether it agrees with the state this device holds now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BackupMarks {
+    /// When it was saved.
+    pub time: u64,
+    /// The count of the identity's log then.
+    pub log_count: u64,
+    /// The commitment of the transport keys that answered then.
+    pub transport: [u8; COMMITMENT_LEN],
+    /// The stage of a recovery then.
+    pub stage: RecoveryStage,
+    /// Contacts added since.
+    pub added: u32,
+    /// Contacts removed since.
+    pub removed: u32,
+}
+
+/// The stage of a recovery, as the marks of a backup keep it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum RecoveryStage {
+    /// No recovery in progress.
+    #[default]
+    None,
+    /// Restored from a backup, not finished.
+    Restoring,
+    /// Finished on the device, earlier contacts still pending.
+    Telling,
+}
+
+/// Whether a new backup was asked for after a change of keys.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum BackupRequest {
+    /// None asked for.
+    #[default]
+    None,
+    /// Asked for, and not saved yet.
+    Asked,
+    /// Asked for, and the user chose Later.
+    Postponed,
+}
+
+/// What a contact record holds of a recovery of the local identity
+/// (version 4). Empty outside one, and in a payload of version 3.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ContactRecovery {
+    /// Held when the identity rotated, and not yet shown the rotation.
+    pub pending: bool,
+    /// Held when the identity rotated, or pending again: an earlier
+    /// contact of the recovery in progress.
+    pub earlier: bool,
+    /// Added while the identity was restored from a backup: it holds only
+    /// what this device gave it, and its admission shows no head.
+    pub since_restore: bool,
+    /// The head it showed the identity while it restored, if it showed one.
+    pub shown: Option<ShownHead>,
+}
+
+/// A head a contact showed a restoring identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShownHead {
+    /// The count of the log it holds.
+    pub count: u64,
+    /// Shown by the pages of its log, rather than by admitting a session
+    /// this device opened with the backup's credential.
+    pub by_pages: bool,
 }
 
 /// What the user did with the recovery kit made for the head of a local
@@ -272,6 +498,8 @@ pub struct StoredContact {
     pub announced: bool,
     /// This contact confirmed a session made with the new local keys.
     pub promoted: bool,
+    /// What it holds of a recovery of the local identity (version 4).
+    pub recovery: ContactRecovery,
 }
 
 impl fmt::Debug for StoredIdentity {
@@ -297,6 +525,22 @@ impl fmt::Debug for StoredIdentity {
             .field("contacts", &self.contacts)
             .field("blocked", &self.blocked.len())
             .field("declined", &self.declined.len())
+            .field("recovery", &self.recovery)
+            .finish()
+    }
+}
+
+impl fmt::Debug for StoredRecovery {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StoredRecovery")
+            .field("backup", &self.backup)
+            .field("rotated_from", &self.rotated_from)
+            .field("shown", &self.shown)
+            .field("round", &self.round)
+            .field("salt", &Redacted::new(()))
+            .field("removed", &self.removed.len())
+            .field("sheets", &self.sheets)
+            .field("backups", &self.backups)
             .finish()
     }
 }
@@ -597,6 +841,391 @@ fn get_identities(reader: &mut Reader<'_>, max: usize) -> Result<Vec<Identity>, 
     Ok(list)
 }
 
+const PENDING: u8 = 1;
+const EARLIER: u8 = 2;
+const SINCE_RESTORE: u8 = 4;
+const SHOWED: u8 = 8;
+const BY_PAGES: u8 = 16;
+
+fn put_contact_recovery(writer: &mut Writer, recovery: &ContactRecovery) {
+    let mut flags = 0;
+    for (set, flag) in [
+        (recovery.pending, PENDING),
+        (recovery.earlier, EARLIER),
+        (recovery.since_restore, SINCE_RESTORE),
+        (recovery.shown.is_some(), SHOWED),
+        (recovery.shown.is_some_and(|shown| shown.by_pages), BY_PAGES),
+    ] {
+        if set {
+            flags |= flag;
+        }
+    }
+    writer.u8(flags);
+    if let Some(shown) = recovery.shown {
+        writer.u64(shown.count);
+    }
+}
+
+fn get_contact_recovery(reader: &mut Reader<'_>) -> Result<ContactRecovery, StorageError> {
+    let flags = reader.u8().map_err(format)?;
+    let unknown = flags & !(PENDING | EARLIER | SINCE_RESTORE | SHOWED | BY_PAGES) != 0;
+    // Pages without a head shown, or a pending contact that is not an
+    // earlier one, are no state the identity makes.
+    let pages_alone = flags & BY_PAGES != 0 && flags & SHOWED == 0;
+    let pending_alone = flags & PENDING != 0 && flags & EARLIER == 0;
+    if unknown || pages_alone || pending_alone {
+        return Err(StorageError::BadFormat);
+    }
+    let shown = if flags & SHOWED == 0 {
+        None
+    } else {
+        let count = reader.u64().map_err(format)?;
+        if count == 0 {
+            return Err(StorageError::BadFormat);
+        }
+        Some(ShownHead {
+            count,
+            by_pages: flags & BY_PAGES != 0,
+        })
+    };
+    Ok(ContactRecovery {
+        pending: flags & PENDING != 0,
+        earlier: flags & EARLIER != 0,
+        since_restore: flags & SINCE_RESTORE != 0,
+        shown,
+    })
+}
+
+fn put_listed_count(writer: &mut Writer, count: usize, max: usize) -> Result<(), StorageError> {
+    let count = u8::try_from(count)
+        .ok()
+        .filter(|count| usize::from(*count) <= max)
+        .ok_or(StorageError::TooLarge)?;
+    writer.u8(count);
+    Ok(())
+}
+
+fn get_listed_count(reader: &mut Reader<'_>, max: usize) -> Result<usize, StorageError> {
+    let count = usize::from(reader.u8().map_err(format)?);
+    if count > max {
+        return Err(StorageError::BadFormat);
+    }
+    Ok(count)
+}
+
+fn put_sheets(writer: &mut Writer, sheets: &Sheets) -> Result<(), StorageError> {
+    put_listed_count(writer, sheets.listed.len(), LISTED_SHEETS)?;
+    for (number, time) in &sheets.listed {
+        writer.u64(*number);
+        writer.u64(*time);
+    }
+    writer.raw(&sheets.earlier.to_be_bytes());
+    Ok(())
+}
+
+fn get_sheets(reader: &mut Reader<'_>) -> Result<Sheets, StorageError> {
+    let count = get_listed_count(reader, LISTED_SHEETS)?;
+    let mut listed: Vec<(u64, u64)> = Vec::with_capacity(count);
+    for _ in 0..count {
+        let number = reader.u64().map_err(format)?;
+        let time = reader.u64().map_err(format)?;
+        // Each sheet is made after the one before it, for a later head.
+        let follows = listed
+            .last()
+            .is_none_or(|(before, made)| *before < number && *made < time);
+        if number == 0 || !follows {
+            return Err(StorageError::BadFormat);
+        }
+        listed.push((number, time));
+    }
+    let earlier = u32::from_be_bytes(reader.array().map_err(format)?);
+    Ok(Sheets { listed, earlier })
+}
+
+fn put_backups(writer: &mut Writer, backups: &Backups) -> Result<(), StorageError> {
+    put_listed_count(writer, backups.listed.len(), LISTED_BACKUPS)?;
+    for time in &backups.listed {
+        writer.u64(*time);
+    }
+    writer.raw(&backups.earlier.to_be_bytes());
+    Ok(())
+}
+
+fn get_backups(reader: &mut Reader<'_>) -> Result<Backups, StorageError> {
+    let count = get_listed_count(reader, LISTED_BACKUPS)?;
+    let mut listed: Vec<u64> = Vec::with_capacity(count);
+    for _ in 0..count {
+        let time = reader.u64().map_err(format)?;
+        if listed.last().is_some_and(|before| *before >= time) {
+            return Err(StorageError::BadFormat);
+        }
+        listed.push(time);
+    }
+    let earlier = u32::from_be_bytes(reader.array().map_err(format)?);
+    Ok(Backups { listed, earlier })
+}
+
+fn sheets_len(sheets: &Sheets) -> usize {
+    total(&[1, sheets.listed.len().saturating_mul(16), 4])
+}
+
+fn backups_len(backups: &Backups) -> usize {
+    total(&[1, backups.listed.len().saturating_mul(8), 4])
+}
+
+const fn round_code(round: Round) -> u8 {
+    match round {
+        Round::NotBegun => 0,
+        Round::Begun => 1,
+        Round::Over => 2,
+    }
+}
+
+const fn stage_code(stage: RecoveryStage) -> u8 {
+    match stage {
+        RecoveryStage::None => 0,
+        RecoveryStage::Restoring => 1,
+        RecoveryStage::Telling => 2,
+    }
+}
+
+const fn request_code(request: BackupRequest) -> u8 {
+    match request {
+        BackupRequest::None => 0,
+        BackupRequest::Asked => 1,
+        BackupRequest::Postponed => 2,
+    }
+}
+
+fn get_summary_count(reader: &mut Reader<'_>) -> Result<u16, StorageError> {
+    let count = reader.u16().map_err(format)?;
+    if usize::from(count) > ceiling::CONTACTS {
+        return Err(StorageError::BadFormat);
+    }
+    Ok(count)
+}
+
+impl RecoveryRecords {
+    fn encode(&self, writer: &mut Writer) -> Result<(), StorageError> {
+        writer.presence(self.open.is_some());
+        if let Some(open) = &self.open {
+            put_credential(writer, &open.backup);
+            writer.u64(open.rotated_from);
+            writer.presence(open.shown);
+            writer.u8(round_code(open.round));
+            writer.raw(&open.salt);
+            writer.u16(count_u16(open.removed.len(), ceiling::CONTACTS)?);
+            for digest in &open.removed {
+                writer.raw(digest);
+            }
+            put_sheets(writer, &open.sheets)?;
+            put_backups(writer, &open.backups)?;
+        }
+        writer.presence(self.drop.is_some());
+        if let Some(drop) = &self.drop {
+            writer.u64(drop.time);
+            put_sheets(writer, &drop.sheets)?;
+            put_backups(writer, &drop.backups)?;
+        }
+        writer.presence(self.summary.is_some());
+        if let Some(summary) = &self.summary {
+            for count in [summary.told, summary.removed, summary.not_waited] {
+                if usize::from(count) > ceiling::CONTACTS {
+                    return Err(StorageError::TooLarge);
+                }
+                writer.u16(count);
+            }
+        }
+        writer.presence(self.backup.is_some());
+        if let Some(marks) = &self.backup {
+            writer.u64(marks.time);
+            writer.u64(marks.log_count);
+            writer.raw(&marks.transport);
+            writer.u8(stage_code(marks.stage));
+            writer.raw(&marks.added.to_be_bytes());
+            writer.raw(&marks.removed.to_be_bytes());
+        }
+        writer.u8(request_code(self.request));
+        Ok(())
+    }
+
+    fn decode(reader: &mut Reader<'_>, log: &KeyLog) -> Result<Self, StorageError> {
+        let open = if get_flag(reader)? {
+            let backup = get_credential(reader, Some(log))?;
+            let rotated_from = reader.u64().map_err(format)?;
+            let shown = get_flag(reader)?;
+            let round = match reader.u8().map_err(format)? {
+                0 => Round::NotBegun,
+                1 => Round::Begun,
+                2 => Round::Over,
+                _ => return Err(StorageError::BadFormat),
+            };
+            let salt = reader.array::<DIGEST_LEN>().map_err(format)?;
+            if !usable(&salt) {
+                return Err(StorageError::BadFormat);
+            }
+            let count = get_count(reader, ceiling::CONTACTS)?;
+            // Nothing is allocated for digests that are not there.
+            if count > reader.remaining() / DIGEST_LEN {
+                return Err(StorageError::BadFormat);
+            }
+            let mut removed = Vec::with_capacity(count);
+            let mut seen = HashSet::with_capacity(count);
+            for _ in 0..count {
+                let digest = reader.array::<DIGEST_LEN>().map_err(format)?;
+                if !seen.insert(digest) {
+                    return Err(StorageError::BadFormat);
+                }
+                removed.push(digest);
+            }
+            Some(StoredRecovery {
+                backup,
+                rotated_from,
+                shown,
+                round,
+                salt,
+                removed,
+                sheets: get_sheets(reader)?,
+                backups: get_backups(reader)?,
+            })
+        } else {
+            None
+        };
+        let drop = if get_flag(reader)? {
+            Some(StoredDrop {
+                time: reader.u64().map_err(format)?,
+                sheets: get_sheets(reader)?,
+                backups: get_backups(reader)?,
+            })
+        } else {
+            None
+        };
+        let summary = if get_flag(reader)? {
+            Some(RecoverySummary {
+                told: get_summary_count(reader)?,
+                removed: get_summary_count(reader)?,
+                not_waited: get_summary_count(reader)?,
+            })
+        } else {
+            None
+        };
+        let backup = if get_flag(reader)? {
+            let time = reader.u64().map_err(format)?;
+            let log_count = reader.u64().map_err(format)?;
+            let transport = reader.array::<COMMITMENT_LEN>().map_err(format)?;
+            let stage = match reader.u8().map_err(format)? {
+                0 => RecoveryStage::None,
+                1 => RecoveryStage::Restoring,
+                2 => RecoveryStage::Telling,
+                _ => return Err(StorageError::BadFormat),
+            };
+            let added = u32::from_be_bytes(reader.array().map_err(format)?);
+            let removed = u32::from_be_bytes(reader.array().map_err(format)?);
+            if log_count == 0 {
+                return Err(StorageError::BadFormat);
+            }
+            Some(BackupMarks {
+                time,
+                log_count,
+                transport,
+                stage,
+                added,
+                removed,
+            })
+        } else {
+            None
+        };
+        let request = match reader.u8().map_err(format)? {
+            0 => BackupRequest::None,
+            1 => BackupRequest::Asked,
+            2 => BackupRequest::Postponed,
+            _ => return Err(StorageError::BadFormat),
+        };
+        Ok(Self {
+            open,
+            drop,
+            summary,
+            backup,
+            request,
+        })
+    }
+
+    /// The length of the encoding.
+    fn encoded_len(&self) -> usize {
+        let open = self.open.as_ref().map_or(0, |open| {
+            total(&[
+                CREDENTIAL_LEN,
+                8,
+                1,
+                1,
+                DIGEST_LEN,
+                2,
+                open.removed.len().saturating_mul(DIGEST_LEN),
+                sheets_len(&open.sheets),
+                backups_len(&open.backups),
+            ])
+        });
+        let drop = self.drop.as_ref().map_or(0, |drop| {
+            total(&[8, sheets_len(&drop.sheets), backups_len(&drop.backups)])
+        });
+        total(&[
+            1,
+            open,
+            1,
+            drop,
+            1,
+            if self.summary.is_some() { 3 * 2 } else { 0 },
+            1,
+            if self.backup.is_some() {
+                8 + 8 + COMMITMENT_LEN + 1 + 4 + 4
+            } else {
+                0
+            },
+            1,
+        ])
+    }
+
+    /// Checks the records against the rest of the identity: a recovery is
+    /// of a backup of this identity, under an event of its log, with the
+    /// transport keys it answers with, and the marks of its contacts are
+    /// those a recovery makes.
+    fn check(
+        &self,
+        restoring: bool,
+        log: &KeyLog,
+        credential: &VerifiedCredential,
+        contacts: &[StoredContact],
+    ) -> Result<(), StorageError> {
+        if let Some(open) = &self.open {
+            let backup_count = log
+                .position(open.backup.key_state())
+                .map(|sequence| sequence.saturating_add(1))
+                .ok_or(StorageError::BadFormat)?;
+            let follows = open.backup.identity() == credential.identity()
+                && open.backup.transport_commitment() == credential.transport_commitment()
+                && open.rotated_from >= backup_count
+                && open.rotated_from <= log.count()
+                // Recovered: the rotation was signed. Restoring again
+                // after a backup saved while recovered was restored: not
+                // yet.
+                && (restoring || log.count() > open.rotated_from);
+            if !follows {
+                return Err(StorageError::BadFormat);
+            }
+        }
+        for contact in contacts {
+            let recovery = &contact.recovery;
+            let made = (!(recovery.pending || recovery.earlier) || self.open.is_some())
+                && (!recovery.since_restore || restoring || self.open.is_some())
+                && (recovery.shown.is_none() || restoring);
+            if !made {
+                return Err(StorageError::BadFormat);
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Contents {
     /// Encodes the payload, without padding.
     ///
@@ -605,16 +1234,45 @@ impl Contents {
     /// [`StorageError::Internal`] for a contact whose kind is not requested
     /// or accepted.
     pub fn encode(&self) -> Result<Zeroizing<Vec<u8>>, StorageError> {
-        let len = self.encoded_len();
+        self.encode_as(PAYLOAD_VERSION, self.encoded_len())
+    }
+
+    /// Encodes the payload in version 3, that of Stage 4, without padding:
+    /// what a profile of Stage 4 holds, for the tests of the migration.
+    ///
+    /// Fails as [`Self::encode`] does, and with [`StorageError::Internal`]
+    /// if any identity or contact holds state of version 4, which version
+    /// 3 has no place for.
+    pub fn encode_version_3(&self) -> Result<Zeroizing<Vec<u8>>, StorageError> {
+        let mut extra = 0usize;
+        for identity in &self.identities {
+            let state = identity.recovery != RecoveryRecords::default()
+                || identity
+                    .contacts
+                    .iter()
+                    .any(|contact| contact.recovery != ContactRecovery::default());
+            if state {
+                return Err(StorageError::Internal);
+            }
+            extra = total(&[
+                extra,
+                identity.recovery.encoded_len(),
+                identity.contacts.len(),
+            ]);
+        }
+        self.encode_as(PAYLOAD_VERSION_3, self.encoded_len().saturating_sub(extra))
+    }
+
+    fn encode_as(&self, version: u16, len: usize) -> Result<Zeroizing<Vec<u8>>, StorageError> {
         if len > MAX_PAYLOAD_LEN {
             return Err(StorageError::TooLarge);
         }
         let mut payload = Writer::with_capacity(len);
-        payload.u16(PAYLOAD_VERSION);
+        payload.u16(version);
         put_u32(&mut payload, len.saturating_sub(6))?;
         payload.u16(count_u16(self.identities.len(), ceiling::LOCAL_IDENTITIES)?);
         for identity in &self.identities {
-            identity.encode(&mut payload)?;
+            identity.encode(&mut payload, version)?;
         }
         let payload = Zeroizing::new(payload.into_bytes());
         if payload.len() != len {
@@ -640,15 +1298,16 @@ impl Contents {
             .fold(PAYLOAD_ACCOUNTED_BASE, usize::saturating_add)
     }
 
-    /// Decodes a payload, verifying every log, evidence and credential in
-    /// it. Padding after the records must be zero.
+    /// Decodes a payload of version 4 or 3, verifying every log, evidence
+    /// and credential in it. Padding after the records must be zero.
     ///
     /// Fails with [`StorageError::UnsupportedVersion`] for a payload
     /// version this build does not know and with [`StorageError::BadFormat`]
     /// for anything that does not validate.
     pub fn decode(payload: &[u8]) -> Result<Self, StorageError> {
         let mut reader = Reader::new(payload);
-        if reader.u16().map_err(format)? != PAYLOAD_VERSION {
+        let version = reader.u16().map_err(format)?;
+        if version != PAYLOAD_VERSION && version != PAYLOAD_VERSION_3 {
             return Err(StorageError::UnsupportedVersion);
         }
         let len = get_u32(&mut reader)?;
@@ -661,7 +1320,7 @@ impl Contents {
         let mut identities: Vec<StoredIdentity> = Vec::with_capacity(count);
         let mut contact_ids = HashSet::new();
         for _ in 0..count {
-            let identity = StoredIdentity::decode(&mut reader)?;
+            let identity = StoredIdentity::decode(&mut reader, version)?;
             // An identifier names one identity and one contact record, in
             // the whole vault, and an identity is held once.
             let repeated = identities.iter().any(|held| {
@@ -683,7 +1342,7 @@ impl Contents {
 }
 
 impl StoredIdentity {
-    fn encode(&self, writer: &mut Writer) -> Result<(), StorageError> {
+    fn encode(&self, writer: &mut Writer, version: u16) -> Result<(), StorageError> {
         writer.u8(IDENTITY_TAG);
         writer.raw(self.id.as_bytes());
         writer.raw(self.log.identity().as_bytes());
@@ -721,10 +1380,14 @@ impl StoredIdentity {
         }
         writer.u16(count_u16(self.contacts.len(), ceiling::CONTACTS)?);
         for contact in &self.contacts {
-            contact.encode(writer)?;
+            contact.encode(writer, version)?;
         }
         put_identities(writer, &self.blocked, ceiling::BLOCKED_IDENTITIES)?;
-        put_identities(writer, &self.declined, ceiling::DECLINED_IDENTITIES)
+        put_identities(writer, &self.declined, ceiling::DECLINED_IDENTITIES)?;
+        if version >= PAYLOAD_VERSION {
+            self.recovery.encode(writer)?;
+        }
+        Ok(())
     }
 
     /// The length of everything but the contacts.
@@ -765,6 +1428,7 @@ impl StoredIdentity {
             self.blocked.len().saturating_mul(IDENTITY_LEN),
             2,
             self.declined.len().saturating_mul(IDENTITY_LEN),
+            self.recovery.encoded_len(),
         ])
     }
 
@@ -776,22 +1440,29 @@ impl StoredIdentity {
     }
 
     /// What the identity counts against the limits of P14: its own part at
-    /// its largest but for its log ([`identity_accounted_len`]), every
-    /// contact as [`contact_accounted_len`] counts it, and every blocked or
-    /// declined identity.
+    /// its largest but for its log ([`identity_accounted_len`]), the
+    /// digests of removed contacts, every contact as
+    /// [`contact_accounted_len`] counts it, and every blocked or declined
+    /// identity.
     pub fn accounted_len(&self) -> usize {
+        let digests = self
+            .recovery
+            .open
+            .as_ref()
+            .map_or(0, |open| open.removed.len().saturating_mul(DIGEST_LEN));
         let listed = self
             .blocked
             .len()
             .saturating_add(self.declined.len())
-            .saturating_mul(LISTED_ACCOUNTED_LEN);
+            .saturating_mul(LISTED_ACCOUNTED_LEN)
+            .saturating_add(digests);
         self.contacts.iter().map(StoredContact::accounted_len).fold(
             identity_accounted_len(self.log.events().len()).saturating_add(listed),
             usize::saturating_add,
         )
     }
 
-    fn decode(reader: &mut Reader<'_>) -> Result<Self, StorageError> {
+    fn decode(reader: &mut Reader<'_>, version: u16) -> Result<Self, StorageError> {
         if reader.u8().map_err(format)? != IDENTITY_TAG {
             return Err(StorageError::BadFormat);
         }
@@ -867,7 +1538,7 @@ impl StoredIdentity {
         let mut contacts: Vec<StoredContact> = Vec::new();
         let mut held = HashSet::new();
         for _ in 0..contact_count {
-            let contact = StoredContact::decode(reader)?;
+            let contact = StoredContact::decode(reader, version)?;
             let of = *contact.held.identity();
             if of == identity || !held.insert(of) {
                 return Err(StorageError::BadFormat);
@@ -876,6 +1547,12 @@ impl StoredIdentity {
         }
         let blocked = get_identities(reader, ceiling::BLOCKED_IDENTITIES)?;
         let declined = get_identities(reader, ceiling::DECLINED_IDENTITIES)?;
+        let recovery = if version >= PAYLOAD_VERSION {
+            RecoveryRecords::decode(reader, &log)?
+        } else {
+            RecoveryRecords::default()
+        };
+        recovery.check(restoring, &log, &credential, &contacts)?;
         Ok(Self {
             id,
             log,
@@ -894,12 +1571,13 @@ impl StoredIdentity {
             contacts,
             blocked,
             declined,
+            recovery,
         })
     }
 }
 
 impl StoredContact {
-    fn encode(&self, writer: &mut Writer) -> Result<(), StorageError> {
+    fn encode(&self, writer: &mut Writer, version: u16) -> Result<(), StorageError> {
         let held = &self.held;
         let credentials = held.credentials();
         writer.raw(self.id.as_bytes());
@@ -940,6 +1618,9 @@ impl StoredContact {
         put_label(writer, self.alias.as_ref())?;
         writer.presence(self.announced);
         writer.presence(self.promoted);
+        if version >= PAYLOAD_VERSION {
+            put_contact_recovery(writer, &self.recovery);
+        }
         Ok(())
     }
 
@@ -948,6 +1629,7 @@ impl StoredContact {
         let marks = [
             self.held.conflict().map_or(0, |_| EVENT_LEN),
             self.held.not_kept().map_or(0, |_| NOT_KEPT_LEN),
+            self.recovery.shown.map_or(0, |_| 8),
         ];
         total(&[
             contact_base_len(&self.held, self.alias.as_ref()),
@@ -961,7 +1643,7 @@ impl StoredContact {
         contact_accounted_len(&self.held, self.alias.as_ref())
     }
 
-    fn decode(reader: &mut Reader<'_>) -> Result<Self, StorageError> {
+    fn decode(reader: &mut Reader<'_>, version: u16) -> Result<Self, StorageError> {
         let id = ContactId::from_bytes(get_id(reader)?)?;
         let kind = get_kind(reader)?;
         let identity = get_identity(reader)?;
@@ -1013,6 +1695,11 @@ impl StoredContact {
         let alias = get_label(reader)?;
         let announced = get_flag(reader)?;
         let promoted = get_flag(reader)?;
+        let recovery = if version >= PAYLOAD_VERSION {
+            get_contact_recovery(reader)?
+        } else {
+            ContactRecovery::default()
+        };
         Ok(Self {
             id,
             kind,
@@ -1022,12 +1709,14 @@ impl StoredContact {
             alias,
             announced,
             promoted,
+            recovery,
         })
     }
 }
 
 /// The length of the record of a contact without the evidence of a second
-/// history and the head of a log not kept, their presence bytes included.
+/// history, the head of a log not kept and the head shown to a restoring
+/// identity, their presence and flag bytes included.
 fn contact_base_len(held: &HeldIdentity, alias: Option<&DisplayName>) -> usize {
     {
         let credentials = held.credentials();
@@ -1057,6 +1746,7 @@ fn contact_base_len(held: &HeldIdentity, alias: Option<&DisplayName>) -> usize {
             held.imported_card().map_or(0, card_len),
             1,
             label_len(alias),
+            1,
             1,
             1,
         ])

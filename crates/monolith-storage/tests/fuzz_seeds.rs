@@ -33,7 +33,11 @@ use monolith_storage::record::{ContactId, IdentityId};
 use monolith_storage::transfers::{
     Direction, Flags, Reason, State, TransferRecord, TransferRecords,
 };
-use monolith_storage::v1::{Contents, KitState, StoredContact, StoredIdentity, StoredInvitation};
+use monolith_storage::v1::{
+    BackupMarks, BackupRequest, Backups, ContactRecovery, Contents, KitState, RecoveryRecords,
+    RecoveryStage, RecoverySummary, Round, Sheets, StoredContact, StoredDrop, StoredIdentity,
+    StoredInvitation, StoredRecovery,
+};
 use zeroize::Zeroizing;
 
 /// Composite signatures are hedged, so the logs come from the vectors,
@@ -91,6 +95,7 @@ fn identity(seed: u8, section: &str, events: &[&str], contacts: bool) -> StoredI
             alias: Some(DisplayName::new("Alias").unwrap()),
             announced: false,
             promoted: false,
+            recovery: ContactRecovery::default(),
         }]
     } else {
         Vec::new()
@@ -116,7 +121,66 @@ fn identity(seed: u8, section: &str, events: &[&str], contacts: bool) -> StoredI
         contacts,
         blocked: vec![Identity::from_bytes([0x40; 32])],
         declined: vec![Identity::from_bytes([0x41; 32])],
+        recovery: RecoveryRecords::default(),
     }
+}
+
+/// The responder of the vectors restored from a backup saved while it was
+/// recovered (T1b): restoring again, with its contact still pending, one
+/// removed contact, a drop before and every other record of version 4.
+/// The backup's credential is its own: the signatures of the vectors are
+/// the only fixed ones.
+fn recovered(seed: u8) -> StoredIdentity {
+    let mut identity = identity(seed, "responder", &["inception", "rotation"], true);
+    identity.restoring = true;
+    let backup = identity.credential.clone();
+    identity.recovery = RecoveryRecords {
+        open: Some(StoredRecovery {
+            backup,
+            rotated_from: 2,
+            shown: true,
+            round: Round::Over,
+            salt: [seed ^ 0x3C; 32],
+            removed: vec![[seed ^ 0xD0; 32]],
+            sheets: Sheets {
+                listed: vec![(2, 1_800_000_000_000)],
+                earlier: 0,
+            },
+            backups: Backups {
+                listed: vec![1_800_000_001_000, 1_800_000_002_000],
+                earlier: 1,
+            },
+        }),
+        drop: Some(StoredDrop {
+            time: 1_799_000_000_000,
+            sheets: Sheets {
+                listed: vec![(2, 1_798_000_000_000)],
+                earlier: 0,
+            },
+            backups: Backups::default(),
+        }),
+        summary: Some(RecoverySummary {
+            told: 1,
+            removed: 0,
+            not_waited: 0,
+        }),
+        backup: Some(BackupMarks {
+            time: 1_800_000_002_000,
+            log_count: 2,
+            transport: [seed ^ 0x7E; 32],
+            stage: RecoveryStage::Telling,
+            added: 0,
+            removed: 1,
+        }),
+        request: BackupRequest::Asked,
+    };
+    identity.contacts[0].recovery = ContactRecovery {
+        pending: true,
+        earlier: true,
+        since_restore: false,
+        shown: None,
+    };
+    identity
 }
 
 fn seeds() -> Vec<(String, Vec<u8>)> {
@@ -129,11 +193,21 @@ fn seeds() -> Vec<(String, Vec<u8>)> {
         identity(2, "initiator", &["inception"], false),
     ]);
     let padded = [one.as_slice(), &[0; 64]].concat();
+    let encode_3 = |identities| Contents { identities }.encode_version_3().unwrap().to_vec();
+    let one_3 = encode_3(vec![responder()]);
+    let two_3 = encode_3(vec![
+        responder(),
+        identity(2, "initiator", &["inception"], false),
+    ]);
+    let recovered = encode(vec![recovered(1)]);
     vec![
         ("vault_payload/empty.bin".to_owned(), empty),
         ("vault_payload/one_identity.bin".to_owned(), one),
         ("vault_payload/two_identities.bin".to_owned(), two),
         ("vault_payload/padded.bin".to_owned(), padded),
+        ("vault_payload/recovered.bin".to_owned(), recovered),
+        ("vault_payload/v3_one_identity.bin".to_owned(), one_3),
+        ("vault_payload/v3_two_identities.bin".to_owned(), two_3),
     ]
 }
 

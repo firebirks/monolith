@@ -53,7 +53,7 @@ use monolith_storage::messages::MessageFile;
 use monolith_storage::record::{ContactId, IdentityId, ONION_SECRET_LEN};
 use monolith_storage::transfers::TransferFile;
 use monolith_storage::v1::{
-    Contents, KitState, StoredChange, StoredIdentity, identity_accounted_len,
+    Contents, KitState, RecoveryRecords, StoredChange, StoredIdentity, identity_accounted_len,
 };
 use monolith_storage::vault::{KdfParams, Passphrase, Recovery, Vault};
 use monolith_tor::{IsolationGroup, OnionServiceSecret, TorError};
@@ -295,8 +295,13 @@ struct Keys {
     before: Option<(Arc<LocalParty>, u64)>,
     /// While the identity restores: the count of its own log each contact
     /// it reached showed it, by pages or by a session under the backup's
-    /// credential (`docs/PROTOCOL.md` section 19.3, condition 2).
+    /// credential (`docs/PROTOCOL.md` section 19.3, condition 2). The heads
+    /// contacts showed are also kept on their records, in the vault.
     reached: BTreeMap<Identity, u64>,
+    /// What the identity keeps of a recovery on this device and of its
+    /// readiness for one, in the vault (`docs/STAGE4_1_RECOVERY.md`
+    /// section 11).
+    records: RecoveryRecords,
 }
 
 impl Keys {
@@ -1149,8 +1154,9 @@ impl LocalIdentity {
                 // holds (section 4.7), and a contact added since the restore
                 // holds only what this device gave it.
                 let count = keys.party.log().count();
-                let shown = keys.reached.entry(*session.peer.identity()).or_insert(0);
-                *shown = (*shown).max(count);
+                if self.show_head(&mut keys, session.peer.identity(), count, false) {
+                    generation = generation.max(self.durability.bump());
+                }
             }
             if let Some(change) = keys
                 .change
@@ -1190,8 +1196,9 @@ impl LocalIdentity {
         }
         // What this contact holds of the identity's log, for condition 2 of
         // section 19.3.
-        let shown = keys.reached.entry(*peer).or_insert(0);
-        *shown = (*shown).max(page.count());
+        if self.show_head(&mut keys, peer, page.count(), true) {
+            self.durability.bump();
+        }
         let offer = keys
             .log
             .offer(page.events())
@@ -1232,6 +1239,16 @@ impl LocalIdentity {
             }
         };
         Ok((outcome, self.durability.applied()))
+    }
+
+    /// Keeps that `peer` showed the restoring identity a log of `count`
+    /// events, by its pages or by its admission: in memory for any peer,
+    /// and on the record of a contact, which is kept in the vault. Returns
+    /// true if the record changed, and the vault has to be written.
+    fn show_head(&self, keys: &mut Keys, peer: &Identity, count: u64, by_pages: bool) -> bool {
+        let shown = keys.reached.entry(*peer).or_insert(0);
+        *shown = (*shown).max(count);
+        self.contacts.record_head(peer, count, by_pages)
     }
 
     // --- Conversations ----------------------------------------------------
@@ -2393,7 +2410,7 @@ impl LocalIdentity {
                 };
                 keys.restoring = false;
                 keys.reached.clear();
-                self.contacts.set_restored(false);
+                self.contacts.end_restore();
                 let generation = self.durability.bump();
                 keys.before = Some((previous, generation));
                 Ok((generation, credential))
@@ -2518,7 +2535,9 @@ impl LocalIdentity {
         let invitations = lock(&self.invitations);
         let change = keys.change_id();
         self.hook("snapshot reads");
-        let (contacts, blocked, declined) = self.contacts.snapshot(change);
+        let recovering = keys.records.open.is_some();
+        let (contacts, blocked, declined) =
+            self.contacts.snapshot(change, keys.restoring, recovering);
         let authority = match &keys.authority {
             Some(authority) => Some(
                 CompositeSecretKey::from_seed(&authority.to_seed())
@@ -2548,6 +2567,7 @@ impl LocalIdentity {
             contacts,
             blocked,
             declined,
+            recovery: keys.records.clone(),
         })
     }
 
@@ -2805,6 +2825,7 @@ fn copied(stored: &StoredIdentity) -> Result<StoredIdentity, InstallationError> 
         contacts: stored.contacts.clone(),
         blocked: stored.blocked.clone(),
         declined: stored.declined.clone(),
+        recovery: stored.recovery.clone(),
     })
 }
 
@@ -3117,6 +3138,12 @@ impl Installation {
             if !identity.log.head().is_abandoned() {
                 identity.restoring = true;
                 identity.change = None;
+                // Every contact the backup holds is a contact of the
+                // backup, and none showed this restore a head yet.
+                for contact in &mut identity.contacts {
+                    contact.recovery.since_restore = false;
+                    contact.recovery.shown = None;
+                }
             }
         }
         let dir: SharedDir = Arc::from(dir);
@@ -3325,6 +3352,7 @@ impl Installation {
             contacts,
             blocked,
             declined,
+            recovery,
         } = stored;
         let current = party(&transport, &credential, &log, retired.as_ref(), restoring)
             .map_err(|_| InstallationError::Invalid)?;
@@ -3391,6 +3419,13 @@ impl Installation {
             &declined,
         )
         .map_err(|_| InstallationError::Invalid)?;
+        // The heads contacts showed while the identity restores, as their
+        // records keep them.
+        let reached = if restoring {
+            contacts.heads_shown().into_iter().collect()
+        } else {
+            BTreeMap::new()
+        };
         let keys = Keys {
             log,
             conflict,
@@ -3406,7 +3441,8 @@ impl Installation {
             instance,
             changes: 1,
             before: None,
-            reached: BTreeMap::new(),
+            reached,
+            records: recovery,
         };
         Ok(LocalIdentity::new(
             Parts {
@@ -3562,6 +3598,7 @@ impl Installation {
                     changes: 0,
                     before: None,
                     reached: BTreeMap::new(),
+                    records: RecoveryRecords::default(),
                 },
                 settings: Settings {
                     request_mode: RequestMode::default(),
@@ -3665,6 +3702,7 @@ impl Installation {
                     changes: 0,
                     before: None,
                     reached: BTreeMap::new(),
+                    records: RecoveryRecords::default(),
                 },
                 settings: Settings {
                     request_mode: RequestMode::default(),

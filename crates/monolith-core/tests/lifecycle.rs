@@ -15,8 +15,9 @@
 mod common;
 
 use common::{
-    backup_of, befriend, confirm_both, connect, fixed_endpoint, history, node, node_fixed,
-    node_from_backup, node_in, node_signing, run, step,
+    SIGNING_PASSPHRASE, backup_of, befriend, confirm_both, connect, fixed_endpoint, history, node,
+    node_fixed, node_from_backup, node_from_backup_in, node_in, node_reopened, node_signing, run,
+    step,
 };
 use monolith_core::contacts::StoreError;
 use monolith_core::identity::{ChangeState, Installation, KitStanding, ReadKit};
@@ -26,7 +27,8 @@ use monolith_identity::v1::{KitSheet, RecoveryKit};
 use monolith_protocol::v1::Ended;
 use monolith_protocol::v1::body::Message;
 use monolith_storage::dir::MemoryDir;
-use monolith_storage::vault::{KdfParams, Passphrase};
+use monolith_storage::v1::{ContactRecovery, Contents, ShownHead};
+use monolith_storage::vault::{KdfParams, Passphrase, Vault};
 use monolith_tor::MockNetwork;
 
 /// The kit the inception of the identity of `seed` commits to, typed.
@@ -332,6 +334,80 @@ fn the_contacts_held_when_the_user_marks_a_restore_are_those_of_the_backup() {
         let (at_alice, at_carol) = confirm_both(&alice, &mut carol).await;
         drop((at_alice, at_carol));
         assert_eq!(alice.identity.restore_progress(), vec![(carol.id(), 1)]);
+    });
+}
+
+/// What the vault in `dir`, under the passphrase of the signing nodes,
+/// holds of each contact of its first identity, for a recovery.
+fn marks_in(dir: &MemoryDir) -> Vec<(monolith_identity::v1::Identity, ContactRecovery)> {
+    let (_, plaintext, _) =
+        Vault::open(dir.clone(), &Passphrase::new(SIGNING_PASSPHRASE).unwrap()).unwrap();
+    let contents = Contents::decode(&plaintext).unwrap();
+    contents.identities[0]
+        .contacts
+        .iter()
+        .map(|contact| (*contact.held.identity(), contact.recovery))
+        .collect()
+}
+
+#[test]
+fn the_marks_of_a_restore_are_kept_across_a_restart_and_go_when_it_ends() {
+    // `docs/STAGE4_1_RECOVERY.md` section 11.1: whether a contact was added
+    // since the restore, and the head it showed, are kept in the vault. A
+    // restart forgets neither: the head still counts, and a contact added
+    // since the restore still shows none by its admission.
+    run(async {
+        let network = MockNetwork::new();
+        let alice = node_signing(&network, 1, 1, 1).await;
+        let mut carol = node(&network, 3).await;
+        befriend(&alice, &mut carol).await;
+        let copy = backup_of(&alice);
+        drop(alice);
+        let dir = MemoryDir::new();
+        let backup = node_from_backup_in(&network, 1, &copy, dir.clone()).await;
+        let mut dave = node(&network, 4).await;
+        befriend(&backup, &mut dave).await;
+        let (at_backup, at_carol) = confirm_both(&backup, &mut carol).await;
+        drop((at_backup, at_carol));
+        assert_eq!(backup.identity.restore_progress(), vec![(carol.id(), 1)]);
+        drop(backup);
+        let marks = marks_in(&dir);
+        let of = |id| marks.iter().find(|(held, _)| *held == id).unwrap().1;
+        assert_eq!(
+            of(carol.id()),
+            ContactRecovery {
+                shown: Some(ShownHead {
+                    count: 1,
+                    by_pages: false
+                }),
+                ..ContactRecovery::default()
+            }
+        );
+        assert_eq!(
+            of(dave.id()),
+            ContactRecovery {
+                since_restore: true,
+                ..ContactRecovery::default()
+            }
+        );
+        let backup = node_reopened(&network, 1, dir.clone()).await;
+        assert!(backup.identity.is_restoring());
+        assert_eq!(backup.identity.restore_progress(), vec![(carol.id(), 1)]);
+        let (at_backup, at_dave) = confirm_both(&backup, &mut dave).await;
+        drop((at_backup, at_dave));
+        assert_eq!(backup.identity.restore_progress(), vec![(carol.id(), 1)]);
+        // The end of the restore leaves no mark of it.
+        backup
+            .identity
+            .finish_restoring(&first_kit(1))
+            .await
+            .unwrap();
+        drop(backup);
+        assert!(
+            marks_in(&dir)
+                .iter()
+                .all(|(_, marks)| *marks == ContactRecovery::default())
+        );
     });
 }
 

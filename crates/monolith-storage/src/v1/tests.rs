@@ -109,6 +109,7 @@ fn contact(byte: u8, kind: RecordKind, held: HeldIdentity) -> StoredContact {
         alias: Some(DisplayName::new("Bob").unwrap()),
         announced: false,
         promoted: byte.is_multiple_of(3),
+        recovery: ContactRecovery::default(),
     }
 }
 
@@ -171,8 +172,90 @@ fn contents() -> Contents {
                 Identity::from_bytes([0x67; IDENTITY_LEN]),
                 Identity::from_bytes([0x68; IDENTITY_LEN]),
             ],
+            recovery: RecoveryRecords::default(),
         }],
     }
+}
+
+/// The sheets of a full list, from `number` on.
+fn sheets(count: usize, number: u64) -> Sheets {
+    Sheets {
+        listed: (0..count as u64)
+            .map(|n| (number + n, 1_800_000_000_000 + n * 1000))
+            .collect(),
+        earlier: 3,
+    }
+}
+
+/// The backups of a full list.
+fn backups(count: usize) -> Backups {
+    Backups {
+        listed: (0..count as u64)
+            .map(|n| 1_800_000_000_500 + n * 1000)
+            .collect(),
+        earlier: 2,
+    }
+}
+
+/// [`contents`] with every record of version 4: Alice recovered on this
+/// device from a backup at her first event, her rotation from the second
+/// one signed, Bob pending, Carol added since the restore and pending, two
+/// removed contacts, a drop before, the summary of an earlier recovery,
+/// the marks of a backup and a request.
+fn recovered() -> Contents {
+    let mut contents = contents();
+    let alice = ALICE.logs(3);
+    let identity = &mut contents.identities[0];
+    identity.recovery = RecoveryRecords {
+        open: Some(StoredRecovery {
+            backup: ALICE.credential(&alice[0], 1, 1),
+            rotated_from: 2,
+            shown: false,
+            round: Round::Begun,
+            salt: [0x5C; DIGEST_LEN],
+            removed: vec![[0xD1; DIGEST_LEN], [0xD2; DIGEST_LEN]],
+            sheets: sheets(2, 3),
+            backups: backups(1),
+        }),
+        drop: Some(StoredDrop {
+            time: 1_799_000_000_000,
+            sheets: sheets(1, 2),
+            backups: backups(3),
+        }),
+        summary: Some(RecoverySummary {
+            told: 4,
+            removed: 1,
+            not_waited: 2,
+        }),
+        backup: Some(BackupMarks {
+            time: 1_800_000_009_000,
+            log_count: 3,
+            transport: [0x7E; COMMITMENT_LEN],
+            stage: RecoveryStage::Telling,
+            added: 1,
+            removed: 2,
+        }),
+        request: BackupRequest::Postponed,
+    };
+    identity.contacts[0].recovery = ContactRecovery {
+        pending: true,
+        earlier: true,
+        since_restore: false,
+        shown: None,
+    };
+    identity.contacts[1].recovery = ContactRecovery {
+        pending: true,
+        earlier: true,
+        since_restore: true,
+        shown: None,
+    };
+    identity.contacts[2].recovery = ContactRecovery {
+        pending: false,
+        earlier: true,
+        since_restore: false,
+        shown: None,
+    };
+    contents
 }
 
 /// Where `needle` begins in `haystack`.
@@ -286,12 +369,38 @@ fn an_identity_at_its_largest_counts_no_more_than_it_is_given() {
             label: Some(name.clone()),
         })
         .collect();
+    // Every record of version 4 at its largest, with two digests, which
+    // are counted as they are made.
+    let mut records = recovered().identities[0].recovery.clone();
+    if let Some(open) = &mut records.open {
+        open.sheets = sheets(LISTED_SHEETS, 3);
+        open.backups = backups(LISTED_BACKUPS);
+    }
+    if let Some(drop) = &mut records.drop {
+        drop.sheets = sheets(LISTED_SHEETS, 2);
+        drop.backups = backups(LISTED_BACKUPS);
+    }
+    identity.recovery = records;
     let identity = &contents.identities[0];
     assert_eq!(
         identity.own_len(),
-        identity_accounted_len(identity.log.events().len())
+        identity_accounted_len(identity.log.events().len()) + 2 * DIGEST_LEN
     );
     assert_eq!(contents.accounted_len(), encoded(&contents).len());
+    // A head shown is a mark the contact's reserve covers.
+    let mut contact = recovered().identities[0].contacts[0].clone();
+    let before = contact.accounted_len();
+    contact.recovery.shown = Some(ShownHead {
+        count: 2,
+        by_pages: true,
+    });
+    contact.recovery.pending = false;
+    contact.recovery.earlier = false;
+    assert_eq!(contact.accounted_len(), before);
+    assert_eq!(
+        contact.encoded_len() + CONTACT_RESERVE - contact.accounted_len(),
+        NOT_KEPT_LEN + 8
+    );
 }
 
 #[test]
@@ -376,7 +485,7 @@ fn a_count_is_checked_against_what_is_left_before_anything_is_allocated() {
 #[test]
 fn another_version_or_a_repeated_record_is_refused() {
     let payload = encoded(&contents());
-    for version in [1_u16, 2, 4] {
+    for version in [1_u16, 2, 5] {
         let mut other = payload.clone();
         other[..2].copy_from_slice(&version.to_be_bytes());
         assert_eq!(
@@ -431,18 +540,237 @@ fn the_largest_payload_and_every_ceiling_hold() {
 }
 
 #[test]
-fn debug_output_shows_no_secret() {
+fn the_state_of_a_recovery_is_read_back_as_it_was_written() {
+    let contents = recovered();
+    let payload = encoded(&contents);
+    assert_eq!(payload[..2], PAYLOAD_VERSION.to_be_bytes());
+    assert_eq!(contents.encoded_len(), payload.len());
+    let read = Contents::decode(&payload).unwrap();
+    assert_eq!(encoded(&read), payload);
+    let (written, read) = (&contents.identities[0], &read.identities[0]);
+    assert_eq!(read.recovery, written.recovery);
+    assert_eq!(read.contacts, written.contacts);
+    // A restoring identity: the heads its contacts showed.
+    let mut contents = self::contents();
+    let identity = &mut contents.identities[0];
+    identity.restoring = true;
+    identity.change = None;
+    identity.contacts[0].recovery.shown = Some(ShownHead {
+        count: 3,
+        by_pages: true,
+    });
+    identity.contacts[1].recovery = ContactRecovery {
+        since_restore: true,
+        shown: Some(ShownHead {
+            count: 1,
+            by_pages: false,
+        }),
+        ..ContactRecovery::default()
+    };
+    let payload = encoded(&contents);
+    assert_eq!(contents.encoded_len(), payload.len());
+    let read = Contents::decode(&payload).unwrap();
+    assert_eq!(read.identities[0].contacts, contents.identities[0].contacts);
+}
+
+#[test]
+fn a_payload_of_version_3_is_read_and_written_as_version_4() {
     let contents = contents();
+    let old = contents.encode_version_3().unwrap();
+    assert_eq!(old[..2], PAYLOAD_VERSION_3.to_be_bytes());
+    let read = Contents::decode(&old).unwrap();
+    assert_eq!(read.identities[0].recovery, RecoveryRecords::default());
+    assert!(
+        read.identities[0]
+            .contacts
+            .iter()
+            .all(|contact| contact.recovery == ContactRecovery::default())
+    );
+    // One valid encoding in each version.
+    assert_eq!(read.encode_version_3().unwrap().as_slice(), old.as_slice());
+    let new = encoded(&read);
+    assert_eq!(new, encoded(&contents));
+    assert_eq!(new[..2], PAYLOAD_VERSION.to_be_bytes());
+    // Version 4 adds one byte per contact and the records of the identity.
+    assert_eq!(
+        new.len(),
+        old.len() + contents.identities[0].contacts.len() + 5
+    );
+    // Version 3 has no place for the state of a recovery.
+    assert_eq!(
+        recovered().encode_version_3().err(),
+        Some(StorageError::Internal)
+    );
+    let mut contents = self::contents();
+    contents.identities[0].contacts[0].recovery.since_restore = true;
+    contents.identities[0].restoring = true;
+    contents.identities[0].change = None;
+    assert_eq!(
+        contents.encode_version_3().err(),
+        Some(StorageError::Internal)
+    );
+}
+
+#[test]
+fn a_state_no_recovery_makes_is_refused() {
+    let refused = |contents: &Contents, what: &str| {
+        assert_eq!(
+            Contents::decode(&encoded(contents)).err(),
+            Some(StorageError::BadFormat),
+            "{what}"
+        );
+    };
+    let alice = ALICE.logs(3);
+    // A pending or earlier contact with no recovery in progress.
+    for (pending, earlier) in [(true, true), (false, true)] {
+        let mut contents = contents();
+        contents.identities[0].contacts[0].recovery.pending = pending;
+        contents.identities[0].contacts[0].recovery.earlier = earlier;
+        refused(&contents, "pending without a recovery");
+    }
+    // A contact added since the restore of an identity neither restoring
+    // nor recovered, and a head shown to an identity that is not restoring.
+    let mut contents = contents();
+    contents.identities[0].contacts[0].recovery.since_restore = true;
+    refused(&contents, "added since a restore");
+    let mut contents = recovered();
+    contents.identities[0].contacts[2].recovery.shown = Some(ShownHead {
+        count: 1,
+        by_pages: false,
+    });
+    refused(&contents, "head shown while recovered");
+    // A recovery of other transport keys, of a credential under no event of
+    // the log, or rotated from a head it does not hold.
+    let mut contents = recovered();
+    contents.identities[0]
+        .recovery
+        .open
+        .as_mut()
+        .unwrap()
+        .backup = ALICE.credential(&alice[0], 2, 1);
+    refused(&contents, "other transport keys");
+    for rotated_from in [0, 3, 4] {
+        let mut contents = recovered();
+        contents.identities[0]
+            .recovery
+            .open
+            .as_mut()
+            .unwrap()
+            .rotated_from = rotated_from;
+        refused(&contents, "rotated from");
+    }
+    // Restoring again after a backup saved while recovered: no rotation
+    // since.
+    let mut contents = recovered();
+    let identity = &mut contents.identities[0];
+    identity.restoring = true;
+    identity.change = None;
+    identity.recovery.open.as_mut().unwrap().rotated_from = 3;
+    assert!(Contents::decode(&encoded(&contents)).is_ok());
+    // A repeated digest, lists that do not increase.
+    let mut contents = recovered();
+    let open = contents.identities[0].recovery.open.as_mut().unwrap();
+    open.removed[1] = open.removed[0];
+    refused(&contents, "repeated digest");
+    let mut contents = recovered();
+    let open = contents.identities[0].recovery.open.as_mut().unwrap();
+    open.sheets.listed[1].1 = open.sheets.listed[0].1;
+    refused(&contents, "sheet times");
+    let mut contents = recovered();
+    let open = contents.identities[0].recovery.open.as_mut().unwrap();
+    open.sheets.listed[1].0 = open.sheets.listed[0].0;
+    refused(&contents, "sheet numbers");
+    let mut contents = recovered();
+    let drop = contents.identities[0].recovery.drop.as_mut().unwrap();
+    drop.backups.listed[2] = drop.backups.listed[1];
+    refused(&contents, "backup times");
+}
+
+#[test]
+fn every_byte_of_the_state_of_a_recovery_is_checked() {
+    let contents = recovered();
+    let payload = encoded(&contents);
+    let records = contents.identities[0].recovery.encoded_len();
+    // The records of the identity end the payload: presence of the
+    // recovery, the backup's credential, rotated from, shown, round, salt.
+    let start = payload.len() - records;
+    let credential = start + 1;
+    let round = credential + CREDENTIAL_LEN + 8 + 1;
+    let salt = round + 1;
+    let digests = salt + DIGEST_LEN;
+    let request = payload.len() - 1;
+    for (at, value, what) in [
+        (start, 2, "presence"),
+        (
+            credential + CREDENTIAL_LEN - 1,
+            payload[credential + CREDENTIAL_LEN - 1] ^ 1,
+            "credential",
+        ),
+        (round, 3, "round"),
+        (request, 3, "request"),
+    ] {
+        let mut bad = payload.clone();
+        bad[at] = value;
+        assert_eq!(
+            Contents::decode(&bad).err(),
+            Some(StorageError::BadFormat),
+            "{what}"
+        );
+    }
+    // A salt of zeros.
+    let mut bad = payload.clone();
+    bad[salt..salt + DIGEST_LEN].fill(0);
+    assert_eq!(Contents::decode(&bad).err(), Some(StorageError::BadFormat));
+    // A count of digests larger than what is left.
+    let mut bad = payload.clone();
+    bad[digests..digests + 2].copy_from_slice(&1000_u16.to_be_bytes());
+    assert_eq!(Contents::decode(&bad).err(), Some(StorageError::BadFormat));
+    // A list longer than its bound.
+    let sheets = digests + 2 + 2 * DIGEST_LEN;
+    let mut bad = payload.clone();
+    bad[sheets] = u8::try_from(LISTED_SHEETS + 1).unwrap();
+    assert_eq!(Contents::decode(&bad).err(), Some(StorageError::BadFormat));
+    // A flag byte of a contact that no recovery makes: an unknown flag,
+    // pages without a head, pending without being an earlier contact.
+    let bob = &contents.identities[0].contacts[0];
+    let flags = find(&payload, bob.id.as_bytes()) + bob.encoded_len() - 1;
+    assert_eq!(payload[flags], PENDING | EARLIER);
+    for value in [PENDING | EARLIER | 32, BY_PAGES, PENDING] {
+        let mut bad = payload.clone();
+        bad[flags] = value;
+        assert_eq!(
+            Contents::decode(&bad).err(),
+            Some(StorageError::BadFormat),
+            "{value}"
+        );
+    }
+    // A summary over the ceiling is neither written nor read.
+    let mut contents = recovered();
+    contents.identities[0].recovery.summary = Some(RecoverySummary {
+        told: 1001,
+        removed: 0,
+        not_waited: 0,
+    });
+    assert_eq!(contents.encode().err(), Some(StorageError::TooLarge));
+}
+
+#[test]
+fn debug_output_shows_no_secret() {
+    let contents = recovered();
     let text = format!("{contents:?}");
     let secrets = [
         hex(&transport_seed(1)[..8]),
         hex(&transport_seed(5)[..8]),
         hex(&[0x44; 8]),
+        hex(&[0x5C; 8]),
     ];
     for secret in secrets {
         assert!(!text.contains(&secret), "{secret}");
     }
     assert!(!text.contains("68, 68, 68"));
+    // Neither the salt nor a digest.
+    assert!(!text.contains("92, 92, 92"));
+    assert!(!text.contains("209, 209, 209"));
 }
 
 fn hex(bytes: &[u8]) -> String {

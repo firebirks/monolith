@@ -299,12 +299,16 @@ will never be the only one.
 
 A versioned sequence of typed records in the same fixed-layout style as the
 wire protocol, each set of them belonging to one local identity (section
-1.1). Version 3 (`monolith-storage`, `v1.rs`), the only one this build
-reads: big-endian integers, a presence byte (0 or 1) before every
-optional field, and a 16-bit length before cards and texts. Events,
-credentials and secrets have fixed lengths and are stored as they are.
+1.1). Version 4 (`monolith-storage`, `v1.rs`), which this build writes,
+and version 3, that of Stage 4, which it also reads: big-endian
+integers, a presence byte (0 or 1) before every optional field, and a
+16-bit length before cards and texts. Events, credentials and secrets
+have fixed lengths and are stored as they are. Times are milliseconds
+since 1970-01-01 UTC. Version 4 adds the state of a recovery on the
+device (`STAGE4_1_RECOVERY.md` section 11), in brackets below; version
+3 is the same layout without it.
 
-    payload    u16 version (3), u32 records length, records, zero padding
+    payload    u16 version (4, or 3), u32 records length, records, zero padding
     records    u16 identity count, identity*
     identity   u8 tag (2), identity id [16], identity [32], restoring u8,
                kit u8 (0 waiting, 1 confirmed, 2 declined), log,
@@ -315,7 +319,10 @@ credentials and secrets have fixed lengths and are stored as they are.
                presence + change, request mode u8, presence + label,
                u8 invitation count, invitation*, u16 contact count, contact*,
                u16 blocked count, identity [32]*,
-               u16 declined count, identity [32]* (oldest first)
+               u16 declined count, identity [32]* (oldest first),
+               [presence + recovery, presence + drop, presence + summary,
+               presence + backup marks,
+               backup request u8 (0 none, 1 asked, 2 postponed)]
     log        u32 event count, event [7446]*
     change     transport secret [96], credential [5079], switched u8
     invitation capability [16], presence + label
@@ -327,7 +334,19 @@ credentials and secrets have fixed lengths and are stored as they are.
                presence + credential (pending successor), imported u8,
                presence + retired commitment [32], presence + capability [16],
                presence + card (imported), verified u8, presence + alias,
-               announced u8, promoted u8
+               announced u8, promoted u8,
+               [flags u8 (1 pending, 2 earlier, 4 added since the restore,
+               8 showed a head, 16 by pages), head count u64 if 8]
+    recovery   credential [5079] (the backup's), rotated from u64,
+               shown u8, round u8 (0 not begun, 1 begun, 2 over),
+               salt [32], u16 removed count, digest [32]*, sheets, backups
+    sheets     u8 count (at most 16), (number u64, time u64)*, earlier u32
+    backups    u8 count (at most 32), time u64*, earlier u32
+    drop       time u64, sheets, backups
+    summary    told u16, removed u16, not waited for u16
+    marks      time u64, log count u64, transport commitment [32],
+               stage u8 (0 none, 1 restoring, 2 telling), added u32,
+               removed u32
     active     1, card | 2, credential [5079]
     card       u16 length, the card as on the wire (section 11.2 of
                PROTOCOL.md)
@@ -338,6 +357,23 @@ random bytes per identity and per contact record, drawn when it is made
 and never changed or reused; zero bytes and duplicates are refused.
 Payload versions 1 and 2 were those of the classical builds, in vaults of
 format version 1, which are refused before anything is decrypted.
+
+A vault of version 3 is read as one of version 4 with no state of a
+recovery. Opening it writes nothing, so it stays version 3 on disk, and a
+backup saved from it is a copy of it, until its first change, which
+writes version 4; a backup of version 3 restores to a profile of version
+4. A build of Stage 4 refuses version 4 as a version it does not know,
+and changes nothing on disk. The state of version 4 is checked against
+the identity it belongs to when it is read: the backup's credential of a
+recovery verifies under an event of the identity's log and states the
+transport keys the identity answers with; the head the device rotated
+from is in the log, and before it only while the identity restores
+again; the times of each list strictly increase, and the numbers of the
+sheets too; digests are distinct, the salt is not zero; a contact is
+pending or an earlier contact only during a recovery, added since the
+restore only while the identity restores or recovers, and shows a head
+only while it restores. No file name, path or destination of a backup is
+kept anywhere.
 
 Secrets are the bytes the keys were made from; the key types themselves
 cannot be exported. The local card is not stored: it is made again from

@@ -30,7 +30,7 @@ use monolith_protocol::v1::{Card, Credential, RecordKind, Standing, VerifiedCred
 use monolith_session::v1::{TRANSPORT_SECRET_KEYS_LEN, TransportSecretKeys};
 use monolith_storage::dir::{CrashOutcome, MemoryDir, VAULT, VaultDir};
 use monolith_storage::record::IdentityId;
-use monolith_storage::v1::{Contents, KitState, StoredChange, StoredIdentity};
+use monolith_storage::v1::{Contents, KitState, RecoveryRecords, StoredChange, StoredIdentity};
 use monolith_storage::vault::{KdfParams, Passphrase, Vault};
 use monolith_tor::{MockNetwork, OnionService};
 use zeroize::Zeroizing;
@@ -81,7 +81,60 @@ fn stored(seed: u8, transport: u8, endpoint: u8) -> StoredIdentity {
         contacts: Vec::new(),
         blocked: Vec::new(),
         declined: Vec::new(),
+        recovery: RecoveryRecords::default(),
     }
+}
+
+/// The version of the payload of the vault in `dir`.
+fn payload_version(dir: &MemoryDir) -> u16 {
+    let (_, plaintext, _) = Vault::open(dir.clone(), &passphrase()).unwrap();
+    u16::from_be_bytes([plaintext[0], plaintext[1]])
+}
+
+#[test]
+fn a_vault_of_stage_4_is_left_as_it_is_until_its_first_change() {
+    // `docs/STAGE4_1_RECOVERY.md` section 11.3: a vault of payload version 3
+    // is read; opened and used without a change, it stays as it is, and a
+    // backup of it is a copy of it; its first change writes version 4. A
+    // backup of Stage 4 restores to a profile of version 4.
+    run(async {
+        let dir = MemoryDir::new();
+        let contents = Contents {
+            identities: vec![stored(1, 1, 1)],
+        };
+        Vault::create(
+            dir.clone(),
+            &passphrase(),
+            KdfParams::FLOOR,
+            &contents.encode_version_3().unwrap(),
+        )
+        .unwrap();
+        let file = || dir.read(VAULT, u64::MAX).unwrap().unwrap();
+        let before = file();
+        assert_eq!(payload_version(&dir), 3);
+        let (installation, _) = Installation::open(Box::new(dir.clone()), &passphrase()).unwrap();
+        let identity = installation.identities()[0].clone();
+        assert!(identity.is_restoring());
+        assert_eq!(identity.request_mode(), RequestMode::Invitation);
+        assert_eq!(installation.backup().unwrap().unwrap(), before);
+        assert_eq!(file(), before);
+        identity.set_request_mode(RequestMode::Open).await.unwrap();
+        assert_ne!(file(), before);
+        drop((identity, installation));
+        assert_eq!(payload_version(&dir), 4);
+        let (installation, _) = Installation::open(Box::new(dir.clone()), &passphrase()).unwrap();
+        assert_eq!(
+            installation.identities()[0].request_mode(),
+            RequestMode::Open
+        );
+        drop(installation);
+        let restored = MemoryDir::new();
+        drop(
+            Installation::restore_backup(Box::new(restored.clone()), &before, &passphrase())
+                .unwrap(),
+        );
+        assert_eq!(payload_version(&restored), 4);
+    });
 }
 
 /// Writes `contents` as the vault of `dir`.

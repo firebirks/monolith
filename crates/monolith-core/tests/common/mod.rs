@@ -40,7 +40,7 @@ use monolith_protocol::v1::{Card, Credential, VerifiedCredential};
 use monolith_session::v1::{LocalParty, TRANSPORT_SECRET_KEYS_LEN, TransportSecretKeys};
 use monolith_storage::dir::MemoryDir;
 use monolith_storage::record::IdentityId;
-use monolith_storage::v1::{Contents, KitState, StoredIdentity};
+use monolith_storage::v1::{Contents, KitState, RecoveryRecords, StoredIdentity};
 use monolith_storage::vault::{KdfParams, Passphrase, Vault};
 use monolith_tor::{
     KeySource, MockNetwork, MockOnionService, MockTorBackend, OnionService, TorBackend,
@@ -342,6 +342,7 @@ pub async fn node_signing(network: &MockNetwork, seed: u8, transport: u8, epoch:
         contacts: Vec::new(),
         blocked: Vec::new(),
         declined: Vec::new(),
+        recovery: RecoveryRecords::default(),
     };
     let dir = MemoryDir::new();
     let passphrase = Passphrase::new(SIGNING_PASSPHRASE).unwrap();
@@ -390,11 +391,35 @@ pub fn backup_of(node: &Node) -> Vec<u8> {
 /// and answers at the fixed endpoint of `seed`. The node the copy was made
 /// from must no longer answer there.
 pub async fn node_from_backup(network: &MockNetwork, seed: u8, backup: &[u8]) -> Node {
+    node_from_backup_in(network, seed, backup, MemoryDir::new()).await
+}
+
+/// [`node_from_backup`], with its profile in `dir`.
+pub async fn node_from_backup_in(
+    network: &MockNetwork,
+    seed: u8,
+    backup: &[u8],
+    dir: MemoryDir,
+) -> Node {
     let passphrase = Passphrase::new(SIGNING_PASSPHRASE).unwrap();
     let (installation, _) =
-        Installation::restore_backup(Box::new(MemoryDir::new()), backup, &passphrase).unwrap();
+        Installation::restore_backup(Box::new(dir), backup, &passphrase).unwrap();
+    assert!(installation.identities()[0].is_restoring());
+    published(network, seed, installation).await
+}
+
+/// The node of `seed` whose profile, under the passphrase of
+/// [`node_signing`], is in `dir`, opened again: a restart.
+pub async fn node_reopened(network: &MockNetwork, seed: u8, dir: MemoryDir) -> Node {
+    let passphrase = Passphrase::new(SIGNING_PASSPHRASE).unwrap();
+    let (installation, _) = Installation::open(Box::new(dir), &passphrase).unwrap();
+    published(network, seed, installation).await
+}
+
+/// The first identity of `installation`, published at the fixed endpoint
+/// of `seed`.
+async fn published(network: &MockNetwork, seed: u8, installation: Installation) -> Node {
     let identity = installation.identities()[0].clone();
-    assert!(identity.is_restoring());
     let tor = network.backend();
     let service = tor
         .publish_onion(KeySource::Existing {

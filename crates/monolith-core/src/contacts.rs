@@ -70,7 +70,9 @@ use monolith_session::v1::{
     Fetched, InboundAdmission, InboundPeer, OutboundAdmission, OutboundPeer,
 };
 use monolith_storage::record::ContactId;
-use monolith_storage::v1::{LISTED_ACCOUNTED_LEN, StoredContact, contact_accounted_len};
+use monolith_storage::v1::{
+    ContactRecovery, LISTED_ACCOUNTED_LEN, ShownHead, StoredContact, contact_accounted_len,
+};
 
 use crate::dialplan::{self, Plan};
 use crate::identity::ChangeId;
@@ -197,11 +199,12 @@ struct ContactRecord {
     /// The local change of transport keys whose new keys this contact
     /// confirmed a session with. It counts only for that change.
     promoted: Option<ChangeId>,
-    /// The record was made while the local identity was restored from a
-    /// backup: it holds only what this device gave it, so its admission of
-    /// the backup's credential shows no head (`docs/PROTOCOL.md` section
-    /// 19.3, RD3).
-    since_restore: bool,
+    /// What the record holds of a recovery of the local identity, kept in
+    /// the vault: among it, whether the record was made while the identity
+    /// was restored from a backup (it then holds only what this device gave
+    /// it, so its admission of the backup's credential shows no head,
+    /// `docs/PROTOCOL.md` section 19.3), and the head it showed.
+    recovery: ContactRecovery,
 }
 
 /// Which step of a local change of transport keys a contact made.
@@ -557,12 +560,34 @@ impl ContactStore {
         self.restored.store(restored, Ordering::SeqCst);
     }
 
+    /// What a record made now holds of a recovery.
+    fn new_recovery(&self) -> ContactRecovery {
+        ContactRecovery {
+            since_restore: self.restored.load(Ordering::SeqCst),
+            ..ContactRecovery::default()
+        }
+    }
+
     /// Every record held now is one of the backup the local identity was
-    /// restored from: the user says that it was (`mark_restoring`).
+    /// restored from, and none showed it a head yet: the user says that it
+    /// was restored (`mark_restoring`), or the restore begins again.
     pub(crate) fn all_of_the_backup(&self) {
         for slot in lock(&self.slots).values() {
             if let Record::Contact(contact) = &mut lock(&slot.0).record {
-                contact.since_restore = false;
+                contact.recovery.since_restore = false;
+                contact.recovery.shown = None;
+            }
+        }
+    }
+
+    /// The restore is over: no record is made since it any more, and the
+    /// heads shown are forgotten.
+    pub(crate) fn end_restore(&self) {
+        self.set_restored(false);
+        for slot in lock(&self.slots).values() {
+            if let Record::Contact(contact) = &mut lock(&slot.0).record {
+                contact.recovery.since_restore = false;
+                contact.recovery.shown = None;
             }
         }
     }
@@ -573,8 +598,45 @@ impl ContactStore {
     pub(crate) fn of_the_backup(&self, identity: &Identity) -> bool {
         let slot = lock(&self.slots).get(identity).cloned();
         slot.is_some_and(|slot| {
-            matches!(&lock(&slot.0).record, Record::Contact(contact) if !contact.since_restore)
+            matches!(&lock(&slot.0).record, Record::Contact(contact) if !contact.recovery.since_restore)
         })
+    }
+
+    /// Records on the contact of `identity`, if it has a record, that it
+    /// showed the restoring local identity a log of `count` events, by its
+    /// pages or by its admission. Returns true if the record changed: a
+    /// head is kept only if it is further than the one held.
+    pub(crate) fn record_head(&self, identity: &Identity, count: u64, by_pages: bool) -> bool {
+        let slot = lock(&self.slots).get(identity).cloned();
+        let Some(slot) = slot else {
+            return false;
+        };
+        let mut entry = lock(&slot.0);
+        let Record::Contact(contact) = &mut entry.record else {
+            return false;
+        };
+        if contact
+            .recovery
+            .shown
+            .is_some_and(|shown| shown.count >= count)
+        {
+            return false;
+        }
+        contact.recovery.shown = Some(ShownHead { count, by_pages });
+        true
+    }
+
+    /// The heads the contacts showed the restoring local identity.
+    pub(crate) fn heads_shown(&self) -> Vec<(Identity, u64)> {
+        lock(&self.slots)
+            .iter()
+            .filter_map(|(identity, slot)| match &lock(&slot.0).record {
+                Record::Contact(contact) => {
+                    contact.recovery.shown.map(|shown| (*identity, shown.count))
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     pub(crate) fn mark_announced_on(
@@ -690,7 +752,7 @@ impl ContactStore {
                         // with them, read back with it.
                         announced: change.filter(|_| stored.announced),
                         promoted: change.filter(|_| stored.promoted),
-                        since_restore: false,
+                        recovery: stored.recovery,
                     })),
                 )?;
                 counts.contacts = counts.contacts.saturating_add(1);
@@ -1179,7 +1241,7 @@ impl ContactStore {
                         alias: None,
                         announced: None,
                         promoted: None,
-                        since_restore: self.restored.load(Ordering::SeqCst),
+                        recovery: self.new_recovery(),
                     }));
                     if !self.replace_record(&mut entry.record, next, By::Peer) {
                         return Err(StoreError::Full);
@@ -1434,7 +1496,7 @@ impl ContactStore {
                 alias: None,
                 announced: None,
                 promoted: None,
-                since_restore: self.restored.load(Ordering::SeqCst),
+                recovery: self.new_recovery(),
             }));
             if !self.replace_record(&mut entry.record, next, By::Peer) {
                 return Err(StoreError::Full);
@@ -1813,9 +1875,15 @@ impl ContactStore {
     /// The records to store: contacts, blocked, declined (oldest first),
     /// with the progress of the local change `change`, the one stored with
     /// them. Progress of another change is not stored.
+    /// `restoring` and `recovering` say whether the local identity restores
+    /// and whether a recovery of it is in progress: a mark that belongs to
+    /// neither is not written, so that what is written is always a state
+    /// the vault reads back.
     pub(crate) fn snapshot(
         &self,
         change: Option<ChangeId>,
+        restoring: bool,
+        recovering: bool,
     ) -> (Vec<StoredContact>, Vec<Identity>, Vec<Identity>) {
         // One cut through the store: the lock of the map is held while
         // every slot is read. An operation that holds a slot when the
@@ -1840,6 +1908,12 @@ impl ContactStore {
                     alias: contact.alias.clone(),
                     announced: change.is_some() && contact.announced == change,
                     promoted: change.is_some() && contact.promoted == change,
+                    recovery: ContactRecovery {
+                        pending: recovering && contact.recovery.pending,
+                        earlier: recovering && contact.recovery.earlier,
+                        since_restore: (restoring || recovering) && contact.recovery.since_restore,
+                        shown: contact.recovery.shown.filter(|_| restoring),
+                    },
                 }),
                 Record::Blocked => blocked.push(identity),
                 Record::Declined => declined.push(identity),
@@ -2069,7 +2143,7 @@ mod tests {
             }
         });
         lock(&store.hooks).insert("snapshot", step);
-        let (_, _, declined) = store.snapshot(None);
+        let (_, _, declined) = store.snapshot(None, false, false);
         assert_eq!(
             *lock(&free_at),
             Vec::<usize>::new(),
@@ -2096,7 +2170,7 @@ mod tests {
                 if let Some(store) = store.upgrade() {
                     let free = store.slots.try_lock().is_ok();
                     if free {
-                        let (_, _, declined) = store.snapshot(None);
+                        let (_, _, declined) = store.snapshot(None, false, false);
                         *lock(&seen) = Some(declined.len());
                     }
                 }
@@ -2110,7 +2184,7 @@ mod tests {
             seen.is_none_or(|count| count == MAX_DECLINED_IDENTITIES),
             "{seen:?}"
         );
-        let (_, _, declined) = store.snapshot(None);
+        let (_, _, declined) = store.snapshot(None, false, false);
         assert_eq!(declined.len(), MAX_DECLINED_IDENTITIES);
     }
 
@@ -2142,7 +2216,7 @@ mod tests {
             assert!(!marked(second, &two));
             assert!(!marked(first, &one));
             // Stored with the second change: only what was done for it.
-            let (held, _, _) = store.snapshot(Some(second));
+            let (held, _, _) = store.snapshot(Some(second), false, false);
             let stored = |contact: &Identity| {
                 let record = held
                     .iter()
@@ -2156,7 +2230,7 @@ mod tests {
             assert!(stored(&one));
             assert!(!stored(&two));
             // Without a change nothing is marked.
-            let (held, _, _) = store.snapshot(None);
+            let (held, _, _) = store.snapshot(None, false, false);
             assert!(
                 held.iter()
                     .all(|record| !record.announced && !record.promoted)
@@ -2200,7 +2274,7 @@ mod tests {
             std::thread::spawn(move || {
                 let (mut contacts, mut declined) = (Range::new(), Range::new());
                 while !stop.load(Ordering::SeqCst) {
-                    let (held, _, refused) = store.snapshot(None);
+                    let (held, _, refused) = store.snapshot(None, false, false);
                     contacts.add(held.len());
                     declined.add(refused.len());
                     taken.fetch_add(1, Ordering::SeqCst);
