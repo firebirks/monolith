@@ -468,6 +468,14 @@ impl fmt::Debug for ReadKit {
     }
 }
 
+/// The two parties of the new transport keys signed at the end of a
+/// recovery on the device: one that answers no fetch under the old keys,
+/// while contacts are pending, and one that does, as any change.
+struct Parties {
+    quiet: Arc<LocalParty>,
+    retiring: Arc<LocalParty>,
+}
+
 /// A rotation signed and not installed yet.
 struct Rotated {
     /// The digest of the head it leaves.
@@ -1168,6 +1176,22 @@ impl LocalIdentity {
         self.contacts.end_recovery();
         self.contacts.end_restore();
         keys.telling = Telling::default();
+        // No contact is pending: the holder of a card of the old keys may
+        // fetch the new state, as during any change (section 18.2). A party
+        // that cannot be made again keeps answering no such fetch.
+        let retired = *keys.credential.transport_commitment();
+        let log = keys.log.clone();
+        if let Some(change) = keys.change.as_mut() {
+            if let Ok(party) = party(
+                &change.transport,
+                &change.credential,
+                &log,
+                Some(&retired),
+                false,
+            ) {
+                change.party = party;
+            }
+        }
     }
 
     /// Ends the first round if every contact still pending had a counted
@@ -2906,13 +2930,19 @@ impl LocalIdentity {
                     new.public_keys(),
                     keys.credential.endpoint(),
                 )?;
-                let next = party(
-                    &transport,
-                    &successor,
-                    &rotated.log,
-                    Some(rotated.credential.transport_commitment()),
-                    false,
-                )?;
+                // While contacts are pending, the new keys answer no fetch
+                // under the old ones (`docs/PROTOCOL.md` section 18.2): a
+                // holder of a card of those keys may be a pending contact.
+                let next = Parties {
+                    quiet: party(&transport, &successor, &rotated.log, None, false)?,
+                    retiring: party(
+                        &transport,
+                        &successor,
+                        &rotated.log,
+                        Some(rotated.credential.transport_commitment()),
+                        false,
+                    )?,
+                };
                 Ok((rotated, successor, next))
             });
             match signed {
@@ -2980,7 +3010,7 @@ impl LocalIdentity {
         rotated: Rotated,
         successor: VerifiedCredential,
         transport: Zeroizing<[u8; TRANSPORT_SECRET_KEYS_LEN]>,
-        next: Arc<LocalParty>,
+        next: Parties,
         salt: &[u8; DIGEST_LEN],
     ) -> Result<u64, StoreError> {
         let durable = self.durability.durable();
@@ -3011,19 +3041,19 @@ impl LocalIdentity {
         keys.restoring = false;
         keys.reached.clear();
         self.contacts.forget_heads();
+        let carried = keys.records.open.take();
+        keys.telling = Telling::default();
+        let held = self.contacts.mark_all_pending();
         let id = keys.next_change();
         keys.change = Some(TransportChange {
             id,
             transport,
             credential: successor,
-            party: next,
+            party: if held > 0 { next.quiet } else { next.retiring },
             begun: u64::MAX,
             switched: true,
             switched_at: u64::MAX,
         });
-        let carried = keys.records.open.take();
-        keys.telling = Telling::default();
-        let held = self.contacts.mark_all_pending();
         if held == 0 && carried.is_none() {
             self.contacts.end_restore();
         }
@@ -4313,11 +4343,17 @@ impl Installation {
                         instance,
                         number: 0,
                     },
+                    // While contacts are pending, no fetch is answered
+                    // under the old keys (`docs/PROTOCOL.md` section 18.2).
                     party: party(
                         &change.transport,
                         &change.credential,
                         &log,
-                        Some(credential.transport_commitment()),
+                        if recovery.open.is_some() {
+                            None
+                        } else {
+                            Some(credential.transport_commitment())
+                        },
                         false,
                     )
                     .map_err(|_| InstallationError::Invalid)?,

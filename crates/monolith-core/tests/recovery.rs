@@ -17,13 +17,14 @@ mod common;
 
 use common::{
     Node, backup_of, befriend, confirm_both, connect, history, node, node_from_backup,
-    node_signing, run, step,
+    node_from_backup_in, node_reopened, node_signing, run, step,
 };
 use monolith_core::contacts::StoreError;
 use monolith_core::identity::{ChangeState, KitStanding, ReadKit};
 use monolith_core::link::LinkError;
 use monolith_identity::v1::{KeyLog, KitSheet, RecoveryKit};
 use monolith_protocol::v1::body::Message;
+use monolith_storage::dir::MemoryDir;
 use monolith_storage::v1::{RecoverySummary, Round};
 use monolith_tor::MockNetwork;
 
@@ -596,5 +597,89 @@ fn a_backup_saved_while_contacts_are_pending_keeps_them_pending() {
                 .collect::<Vec<_>>(),
             vec![2, 3]
         );
+    });
+}
+
+/// The active credential `node` holds of `of`, if a credential of the
+/// identity arrived, and not only its card.
+fn active_credential_of(node: &Node, of: &Node) -> Option<[u8; 32]> {
+    node.identity
+        .contact(&of.id())
+        .unwrap()
+        .held
+        .unwrap()
+        .credentials()
+        .active()
+        .credential()
+        .map(|credential| *credential.transport_commitment())
+}
+
+#[test]
+fn no_fetch_under_the_old_keys_is_answered_while_contacts_are_pending() {
+    // Text F of ADR 0021 (`docs/PROTOCOL.md` section 18.2): the holder of a
+    // card of the backup's transport keys may be a pending contact; nobody
+    // fetches the new state with it while a contact is pending.
+    run(async {
+        let network = MockNetwork::new();
+        let (mut backup, contacts) = restored_with(&network, &[2]).await;
+        let old = backup.card();
+        backup
+            .identity
+            .finish_restoring(&first_kit(1))
+            .await
+            .unwrap();
+        let dave = node(&network, 4).await;
+        dave.identity.import(&old).await.unwrap();
+        let (dialed, _) = connect(&dave, &mut backup).await;
+        assert!(matches!(dialed, Err(LinkError::TimedOut)), "{dialed:?}");
+        assert_eq!(active_credential_of(&dave, &backup), None);
+        assert!(learned_by(&dave, &backup).is_none());
+        // The last pending contact deleted, the recovery ends: the card of
+        // the old keys fetches the new state, as during any change, and the
+        // new keys wait for the confirmation of Dave's user (section 11.4,
+        // rule 5).
+        backup.identity.delete(&contacts[0].id()).await.unwrap();
+        let _ = connect(&dave, &mut backup).await;
+        assert_eq!(learned_by(&dave, &backup), Some(2));
+        assert_eq!(active_credential_of(&dave, &backup), None);
+    });
+}
+
+/// How many events of `of`'s log `node` learned, if it learned any.
+fn learned_by(node: &Node, of: &Node) -> Option<u64> {
+    node.identity
+        .contact(&of.id())
+        .unwrap()
+        .held
+        .unwrap()
+        .log()
+        .map(KeyLog::count)
+}
+
+#[test]
+fn a_restart_while_contacts_are_pending_keeps_the_fetch_rule() {
+    run(async {
+        let network = MockNetwork::new();
+        let dir = MemoryDir::new();
+        let alice = node_signing(&network, 1, 1, 1).await;
+        let mut bob = node(&network, 2).await;
+        befriend(&alice, &mut bob).await;
+        let copy = backup_of(&alice);
+        drop(alice);
+        let backup = node_from_backup_in(&network, 1, &copy, dir.clone()).await;
+        let old = backup.card();
+        backup
+            .identity
+            .finish_restoring(&first_kit(1))
+            .await
+            .unwrap();
+        drop(backup);
+        let mut again = node_reopened(&network, 1, dir.clone()).await;
+        assert_eq!(again.identity.pending_contacts(), vec![bob.id()]);
+        let dave = node(&network, 4).await;
+        dave.identity.import(&old).await.unwrap();
+        let _ = connect(&dave, &mut again).await;
+        assert_eq!(active_credential_of(&dave, &again), None);
+        assert!(learned_by(&dave, &again).is_none());
     });
 }
