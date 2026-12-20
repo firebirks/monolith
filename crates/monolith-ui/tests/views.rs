@@ -2721,6 +2721,89 @@ fn a_recovery_on_this_device_says_who_is_told_and_asks_before_showing_it() {
 }
 
 #[test]
+fn removing_or_blocking_a_contact_that_waits_says_what_is_kept_first() {
+    // Section 11.2 of `docs/STAGE4_1_RECOVERY.md`: before a contact that
+    // waits is removed or blocked, the dialog says that it was not told and
+    // what Monolith keeps of it. Erin is no earlier contact: her dialog
+    // says nothing of a recovery.
+    let personal = UiIdentityId::from_bytes([1; 16]);
+    let alice = UiContactId::new(personal, [10; 16]);
+    let erin = UiContactId::new(personal, [14; 16]);
+    let dialogs: [fn(UiContactId) -> Dialog; 2] = [
+        |contact| Dialog::RemoveContact {
+            contact,
+            busy: None,
+            error: None,
+        },
+        |contact| Dialog::BlockContact {
+            contact,
+            busy: None,
+            error: None,
+        },
+    ];
+    for dialog in dialogs {
+        let mut window = Window::new("recovery-recovered", WIDE);
+        window.app.model.open(dialog(alice));
+        window.settle();
+        assert!(
+            window.shows_part("This contact was not told of the recovery. Monolith keeps"),
+            "{:#?}",
+            window.shown()
+        );
+        assert!(!window.shows_part("it is the last one that waits"));
+        window.click("Cancel");
+        assert!(window.answer(|_| None).is_empty());
+
+        let mut window = Window::new("recovery-recovered", WIDE);
+        window.app.model.open(dialog(erin));
+        window.settle();
+        assert!(window.shows_part("Messages not yet delivered"));
+        assert!(!window.shows_part("not told of the recovery"));
+    }
+}
+
+#[test]
+fn the_questions_of_a_recovery_start_on_the_way_out_and_go_on_only_once_ticked() {
+    // Criterion 6 (`docs/STAGE4_1_RECOVERY.md` section 15): the box is not
+    // ticked for the user; "Go on" and "Stop waiting" do nothing until it
+    // is; the focus, and with it Enter, is on "Not now" and "Keep waiting".
+    let mut window = Window::new("recovery-confirm", WIDE);
+    let _ = window.answer(|_| None);
+    window.click("Go on");
+    assert!(window.answer(|_| None).is_empty());
+    assert!(window.shows(words::NOT_NOW));
+    window.press(Key::Enter);
+    let asked = window.answer(|_| None);
+    assert!(
+        !asked
+            .iter()
+            .any(|command| matches!(command, Command::ConfirmRecovery(_) | Command::OwnCard(_))),
+        "{asked:?}"
+    );
+    assert!(!window.shows(words::NOT_NOW), "{:#?}", window.shown());
+    // The card is not shown: its dialog holds none.
+    match window.app.model.dialog() {
+        Some(Dialog::OwnCard { card, .. }) => assert!(card.is_none()),
+        other => panic!("{other:?}"),
+    }
+
+    let mut window = Window::new("recovery-end-wait", WIDE);
+    let _ = window.answer(|_| None);
+    window.click("Stop waiting");
+    assert!(window.answer(|_| None).is_empty());
+    assert!(window.shows(words::KEEP_WAITING));
+    window.press(Key::Enter);
+    let asked = window.answer(|_| None);
+    assert!(
+        !asked
+            .iter()
+            .any(|command| matches!(command, Command::EndWait(_))),
+        "{asked:?}"
+    );
+    assert!(!window.shows(words::KEEP_WAITING), "{:#?}", window.shown());
+}
+
+#[test]
 fn an_undone_recovery_lists_what_it_knows_and_says_what_it_cannot_know() {
     let window = Window::new("recovery-undone", WIDE);
     assert!(window.shows_part(words::UNDONE), "{:#?}", window.shown());
@@ -2744,6 +2827,8 @@ fn an_undone_recovery_lists_what_it_knows_and_says_what_it_cannot_know() {
     );
     assert!(window.shows_part(words::SHEET_KEEP_OTHERS));
     assert!(!window.shows_part(words::SHEET_DESTROY_OLD));
+    // Checked: the notice of a sheet not checked is gone.
+    assert!(!window.shows_part("Recovery sheet not checked"));
 }
 
 #[test]

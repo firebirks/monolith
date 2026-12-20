@@ -702,6 +702,7 @@ mod tests {
                 standing: monolith_ui_model::ContactStanding::Active,
                 key_changes: None,
                 card_waiting: false,
+                waiting: false,
             }],
             conversations: vec![
                 conversation(10, true, queued),

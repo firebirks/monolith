@@ -1367,6 +1367,27 @@ impl Model {
         }
     }
 
+    /// What removing or blocking `contact` says first when it waits in a
+    /// recovery on this device (`docs/STAGE4_1_RECOVERY.md` section 11.2):
+    /// what Monolith keeps of it while others wait, or, for the last one
+    /// that waits, that it keeps nothing. `None` for a contact that does
+    /// not wait.
+    pub fn removal_of_waiting(&self, contact: UiContactId) -> Option<&'static str> {
+        let contacts = &self.slices.get(&contact.identity())?.contacts;
+        if !contacts
+            .iter()
+            .any(|view| view.id == contact && view.waiting)
+        {
+            return None;
+        }
+        let waiting = contacts.iter().filter(|view| view.waiting).count();
+        Some(if waiting > 1 {
+            crate::words::REMOVE_WAITING
+        } else {
+            crate::words::REMOVE_LAST_WAITING
+        })
+    }
+
     /// The thread of `contact`, if it was read.
     pub fn thread(&self, contact: UiContactId) -> Option<&Thread> {
         self.slices.get(&contact.identity())?.threads.get(&contact)

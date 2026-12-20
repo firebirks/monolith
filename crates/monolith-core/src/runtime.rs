@@ -2031,6 +2031,7 @@ impl<B: TorBackend + 'static> Runtime<B> {
     /// The requested and accepted contacts of `identity`.
     pub fn contacts(&self, identity: &IdentityId) -> Result<Vec<ContactSummary>, CommandError> {
         let held = self.held(identity)?;
+        let pending = held.identity.pending_contacts();
         let mut contacts: Vec<ContactSummary> = held
             .identity
             .contact_records()
@@ -2054,6 +2055,7 @@ impl<B: TorBackend + 'static> Runtime<B> {
                     standing,
                     key_changes,
                     card_waiting,
+                    waiting: pending.contains(&peer),
                 })
             })
             .collect();

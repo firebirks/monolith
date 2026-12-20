@@ -67,6 +67,7 @@ fn contact_view(
         standing,
         key_changes,
         card_waiting: false,
+        waiting: false,
     }
 }
 

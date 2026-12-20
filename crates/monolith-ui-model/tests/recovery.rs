@@ -17,8 +17,8 @@ use monolith_ui_model::{
     Attention, BackupNeeded, Command, ContactStanding, ContactView, Dialog, EarlierContact,
     EarlierStatus, Failure, FirstRound, Flow, IdentitySnapshot, IdentityStanding, IdentityView,
     KeyChange, Listed, MaterialCheckView, Model, Outcome, Phase, ProfileOnDisk, Recovery,
-    RecoveryInfo, RequestMode, RestoreState, Service, SheetCheckView, SheetStanding, UiContactId,
-    UiIdentityId, Update,
+    RecoveryInfo, RequestMode, RestoreState, RuntimeEvent, Service, SheetCheckView, SheetStanding,
+    UiContactId, UiIdentityId, Update,
 };
 use zeroize::Zeroizing;
 
@@ -65,6 +65,7 @@ fn carol() -> ContactView {
         standing: ContactStanding::Active,
         key_changes: Some(0),
         card_waiting: false,
+        waiting: false,
     }
 }
 
@@ -528,4 +529,256 @@ fn later_and_the_dismissals_are_commands_of_their_own() {
             Command::DismissUndone(identity(1)),
         ]
     );
+}
+
+#[test]
+fn the_words_of_a_recovery_promise_no_duration() {
+    // Criterion 27 (`docs/STAGE4_1_RECOVERY.md` section 15, point 3.4): the
+    // times of the first round are theoretical bounds of the design. No
+    // word of a recovery, in either front end, says how long anything
+    // takes or when a contact will be told.
+    use monolith_ui_model::words;
+    use monolith_ui_model::{
+        AttemptOutcome, BackupChanges, BackupStanding, LastBackup, RecoveryCounts,
+    };
+    let mut said: Vec<String> = [
+        words::FINISH_CONTACTS,
+        words::FINISH_NO_CONTACT,
+        words::BACKUP_WHILE_WAITING,
+        words::SHEET_MAY_STOP,
+        words::SHEET_KEEP_OTHERS,
+        words::SHEETS_OLDER_DESTROY,
+        words::CONFIRM_UNDERSTOOD,
+        words::NOT_NOW,
+        words::NOT_TOLD_RISK,
+        words::TELLING_DONE,
+        words::END_WAIT_OFFER,
+        words::END_WAIT_UNDERSTOOD,
+        words::KEEP_WAITING,
+        words::END_WAIT_DONE,
+        words::REMOVE_WAITING,
+        words::REMOVE_LAST_WAITING,
+        words::UNDONE,
+        words::UNDONE_SHEETS,
+        words::UNDONE_BACKUPS,
+        words::UNDONE_UNKNOWN,
+        words::CONFLICT_AFTER_SHOWN,
+        words::BACKUP_CANNOT_KNOW,
+        words::BACKUP_ASKED,
+        words::BACKUP_ASKED_NOTICE,
+        words::RECOVERY_TOLD_NOTICE,
+        words::BACKUP_LATER,
+        words::CHECK,
+        words::CHECK_CANNOT,
+        words::CHECK_SHEET_NONE,
+        words::check_finishes(true),
+        words::check_finishes(false),
+    ]
+    .iter()
+    .map(ToString::to_string)
+    .collect();
+    said.extend(words::END_WAIT.iter().map(ToString::to_string));
+    let counts = RecoveryCounts {
+        told: 1,
+        removed: 1,
+        not_waited: 1,
+    };
+    said.extend([
+        words::sheet_used(2),
+        words::confirm_first_show(2, 1),
+        words::recovered(2),
+        words::telling(1, 2),
+        words::told(counts),
+        words::undone_next(3),
+    ]);
+    said.extend(words::recognized(2));
+    said.extend(words::not_listed(2, "sheet", "sheets"));
+    let outcomes = [
+        AttemptOutcome::NoAnswer,
+        AttemptOutcome::Refused,
+        AttemptOutcome::Answered,
+        AttemptOutcome::LaterMove,
+    ];
+    let mut statuses = vec![
+        EarlierStatus::Prepared,
+        EarlierStatus::Sent,
+        EarlierStatus::Confirmed,
+    ];
+    statuses.extend(
+        outcomes
+            .iter()
+            .map(|&outcome| EarlierStatus::Attempted { time: 1, outcome }),
+    );
+    said.extend(
+        statuses
+            .into_iter()
+            .map(|status| words::earlier_status(status, "2026-12-20 10:00:00")),
+    );
+    let changed = BackupChanges {
+        moves: 1,
+        connection_keys: true,
+        added: 2,
+        removed: 1,
+        before_told: true,
+        other_stage: true,
+    };
+    for standing in [
+        BackupStanding::Matches,
+        BackupStanding::Changed(changed),
+        BackupStanding::Undone,
+    ] {
+        let last = LastBackup { time: 1, standing };
+        said.push(words::last_backup(Some(last), "2026-12-20 10:00:00"));
+    }
+    said.push(words::last_backup(None, ""));
+    let durations = [
+        "minute",
+        "hour",
+        " day",
+        "days",
+        "week",
+        "month",
+        "soon",
+        "shortly",
+        "within",
+        "seconds",
+        "a moment",
+        "immediately",
+        "instantly",
+    ];
+    for text in &said {
+        let lower = text.to_lowercase();
+        for duration in durations {
+            assert!(!lower.contains(duration), "{duration:?} in {text:?}");
+        }
+    }
+}
+
+/// Gives `model` the contacts `contacts` for identity 1, as the runtime
+/// would after a change of them.
+fn with_contacts(model: &mut Model, view: &IdentityView, contacts: &[ContactView]) {
+    model.apply(Update::Event(RuntimeEvent::ContactAccepted(contact(1, 10))));
+    for _ in 0..3 {
+        answer_all(model, |command| match command {
+            Command::LoadIdentity(id) => Some(Outcome::Identity(Box::new(IdentitySnapshot {
+                contacts: contacts.to_vec(),
+                ..snapshot(*id)
+            }))),
+            other => reads(view, other),
+        });
+    }
+}
+
+#[test]
+fn a_removal_says_what_is_kept_of_a_contact_that_waits() {
+    // Section 11.2: removing or blocking a contact that waits says first
+    // what Monolith keeps of it while others wait, and, for the last one
+    // that waits, that nothing is kept. A contact that does not wait says
+    // nothing of a recovery.
+    use monolith_ui_model::words;
+    let view = recovered();
+    let mut model = ready(&view, false);
+    let carol = ContactView {
+        waiting: true,
+        ..carol()
+    };
+    let dan = ContactView {
+        id: contact(1, 11),
+        name: Some("Dan".to_owned()),
+        ..carol.clone()
+    };
+    let erin = ContactView {
+        id: contact(1, 12),
+        name: Some("Erin".to_owned()),
+        waiting: false,
+        ..carol.clone()
+    };
+    with_contacts(
+        &mut model,
+        &view,
+        &[carol.clone(), dan.clone(), erin.clone()],
+    );
+    assert_eq!(model.contact(dan.id).map(|view| view.waiting), Some(true));
+    assert_eq!(
+        model.removal_of_waiting(carol.id),
+        Some(words::REMOVE_WAITING)
+    );
+    assert_eq!(
+        model.removal_of_waiting(dan.id),
+        Some(words::REMOVE_WAITING)
+    );
+    assert_eq!(model.removal_of_waiting(erin.id), None);
+    assert_eq!(model.removal_of_waiting(contact(1, 99)), None);
+    assert_eq!(model.removal_of_waiting(contact(2, 10)), None);
+    // Dan removed: Carol is the last one that waits.
+    with_contacts(&mut model, &view, &[carol.clone(), erin.clone()]);
+    assert_eq!(
+        model.removal_of_waiting(carol.id),
+        Some(words::REMOVE_LAST_WAITING)
+    );
+    assert_eq!(model.removal_of_waiting(erin.id), None);
+    // Nobody waits any more.
+    let told = ContactView {
+        waiting: false,
+        ..carol.clone()
+    };
+    with_contacts(&mut model, &view, &[told, erin]);
+    assert_eq!(model.removal_of_waiting(carol.id), None);
+}
+
+#[test]
+fn the_words_of_the_last_backup_never_call_it_safe_or_up_to_date() {
+    // Criterion 17 (`docs/STAGE4_1_RECOVERY.md` sections 10 and 15): the
+    // words of the last backup describe it against the state this device
+    // knows, and never say that it is safe, current or enough. The sentence
+    // of section 10 itself says what cannot be known.
+    use monolith_ui_model::words;
+    use monolith_ui_model::{BackupChanges, BackupStanding, LastBackup};
+    let changes = [
+        BackupChanges {
+            moves: 1,
+            added: 1,
+            ..BackupChanges::default()
+        },
+        BackupChanges {
+            moves: 2,
+            connection_keys: true,
+            added: 3,
+            removed: 2,
+            before_told: true,
+            other_stage: true,
+        },
+    ];
+    let mut said = vec![
+        words::last_backup(None, ""),
+        words::BACKUP_CANNOT_KNOW.to_owned(),
+        words::BACKUP_ASKED.to_owned(),
+    ];
+    for standing in [BackupStanding::Matches, BackupStanding::Undone]
+        .into_iter()
+        .chain(changes.map(BackupStanding::Changed))
+    {
+        said.push(words::last_backup(
+            Some(LastBackup { time: 1, standing }),
+            "2026-12-20 10:00:00",
+        ));
+    }
+    let forbidden = [
+        "safe",
+        "secure",
+        "up to date",
+        "up-to-date",
+        "current",
+        "latest",
+        "protected",
+        "enough",
+        "complete",
+    ];
+    for text in &said {
+        let lower = text.to_lowercase();
+        for word in forbidden {
+            assert!(!lower.contains(word), "{word:?} in {text:?}");
+        }
+    }
+    assert!(words::BACKUP_CANNOT_KNOW.contains("cannot know"));
 }

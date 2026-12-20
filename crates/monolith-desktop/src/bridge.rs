@@ -1256,6 +1256,7 @@ impl<B: TorBackend + 'static> Running<B> {
                 standing: convert::contact_standing(summary.standing),
                 key_changes: summary.key_changes,
                 card_waiting: summary.card_waiting,
+                waiting: summary.waiting,
             })
             .collect();
         let conversations = messenger

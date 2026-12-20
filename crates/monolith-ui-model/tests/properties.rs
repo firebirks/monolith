@@ -365,6 +365,7 @@ fn forged_contact(contact: UiContactId) -> ContactView {
         standing: monolith_ui_model::ContactStanding::Active,
         key_changes: None,
         card_waiting: false,
+        waiting: false,
     }
 }
 
@@ -579,6 +580,7 @@ impl Record {
             standing: monolith_ui_model::ContactStanding::Active,
             key_changes: None,
             card_waiting: false,
+            waiting: false,
         }
     }
 

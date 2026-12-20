@@ -119,6 +119,7 @@ fn contact_view(i: u8, k: u8, flags: u8) -> ContactView {
         standing: monolith_ui_model::ContactStanding::Active,
         key_changes: None,
         card_waiting: false,
+        waiting: flags & 32 != 0,
     }
 }
 
@@ -759,6 +760,21 @@ fn check(model: &Model) {
         if let Some(slice) = model.slice(owner) {
             if let Some(Selection::Conversation(selected)) = slice.selection {
                 assert_eq!(selected.identity(), owner, "a conversation of another identity");
+            }
+            // A removal speaks of a recovery for a contact that waits, and
+            // of the last one only when no other waits.
+            let waiting = slice.contacts.iter().filter(|view| view.waiting).count();
+            for view in &slice.contacts {
+                let said = model.removal_of_waiting(view.id);
+                if !view.waiting {
+                    assert_eq!(said, None, "a removal speaks of a recovery");
+                } else if slice.contacts.iter().filter(|other| other.id == view.id).count() == 1 {
+                    assert_eq!(
+                        said == Some(monolith_ui_model::words::REMOVE_LAST_WAITING),
+                        waiting == 1,
+                        "the last contact that waits"
+                    );
+                }
             }
             for (held, thread) in &slice.threads {
                 assert_eq!(held.identity(), owner);

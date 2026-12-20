@@ -271,6 +271,7 @@ pub(crate) fn show(ctx: &Context, app: &mut App) {
         Some(Dialog::BlockContact { contact, .. }) => {
             let contact = *contact;
             let name = app.model.contact_name(contact);
+            let waiting = waiting_said(app, contact);
             danger(
                 ctx,
                 app,
@@ -279,7 +280,7 @@ pub(crate) fn show(ctx: &Context, app: &mut App) {
                     title: "Block contact?",
                     message: Prose::default().name(&name).and(format!(
                         " will not be able to reach you. Messages not yet delivered to them will not be sent. {STAYS} You can unblock them later in Settings\u{a0}>\u{a0}Identities."
-                    )),
+                    )).and(waiting),
                     action: "Block",
                     checkbox: false,
                 },
@@ -288,6 +289,7 @@ pub(crate) fn show(ctx: &Context, app: &mut App) {
         Some(Dialog::RemoveContact { contact, .. }) => {
             let contact = *contact;
             let name = app.model.contact_name(contact);
+            let waiting = waiting_said(app, contact);
             danger(
                 ctx,
                 app,
@@ -296,7 +298,7 @@ pub(crate) fn show(ctx: &Context, app: &mut App) {
                     title: "Remove contact?",
                     message: Prose::default().name(&name).and(format!(
                         " is removed from your contacts. Messages not yet delivered to them will not be sent. {STAYS} To talk again, add their card again; ask them for it if you no longer have it."
-                    )),
+                    )).and(waiting),
                     action: "Remove",
                     checkbox: false,
                 },
@@ -1386,6 +1388,14 @@ fn new_invitation(ctx: &Context, app: &mut App) {
 }
 
 /// What a confirmation says and does.
+/// The sentence a removal or a block adds when `contact` waits in a
+/// recovery on this device, with its leading space; empty otherwise.
+fn waiting_said(app: &App, contact: UiContactId) -> String {
+    app.model
+        .removal_of_waiting(contact)
+        .map_or_else(String::new, |said| format!(" {said}"))
+}
+
 struct Danger<S> {
     salt: S,
     title: &'static str,

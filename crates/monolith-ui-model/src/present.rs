@@ -867,6 +867,7 @@ mod tests {
             standing: crate::data::ContactStanding::Active,
             key_changes: None,
             card_waiting: false,
+            waiting: false,
         };
         assert_eq!(contact_name(&contact), "Contact ABCD");
         let named = ContactView {

@@ -204,6 +204,8 @@ pub struct ContactView {
     pub key_changes: Option<u64>,
     /// A card the user imported waits until it is checked.
     pub card_waiting: bool,
+    /// It waits in a recovery on this device: not told of the move yet.
+    pub waiting: bool,
 }
 
 impl fmt::Debug for ContactView {
@@ -215,6 +217,7 @@ impl fmt::Debug for ContactView {
             .field("invitation", &self.invitation)
             .field("standing", &self.standing)
             .field("key_changes", &self.key_changes)
+            .field("waiting", &self.waiting)
             .finish_non_exhaustive()
     }
 }

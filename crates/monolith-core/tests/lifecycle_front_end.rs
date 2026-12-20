@@ -38,8 +38,8 @@ use monolith_core::budget::Budgets;
 use monolith_core::identity::{Installation, InstallationError, ReadKit};
 use monolith_core::runtime::{Runtime, RuntimeOptions};
 use monolith_identity::v1::{KIT_QR_LEN, KIT_TYPED_LEN, RecoveryKit};
-use monolith_storage::dir::MemoryDir;
-use monolith_storage::vault::{KdfParams, Passphrase};
+use monolith_storage::dir::{CrashOutcome, KITS, MemoryDir, VAULT, VaultDir};
+use monolith_storage::vault::{KdfParams, Passphrase, Vault, read_backup};
 use monolith_tor::{Bootstrap, MockNetwork, MockTorBackend};
 use tokio::sync::broadcast;
 use zeroize::Zeroizing;
@@ -791,6 +791,9 @@ fn the_end_of_the_wait_lists_the_pending_contacts_and_reaches_them_with_the_new_
         network.set_readiness(false, Bootstrap::InProgress(50));
         runtime.finish_restoring(&id, &code).await.unwrap();
         assert_eq!(runtime.pending_contacts(&id).unwrap(), vec![at_alice]);
+        // The list of contacts says which one waits, for the words of its
+        // removal (section 11.2).
+        assert!(contact(&runtime, &id, &at_alice).waiting);
         runtime.postpone_backup(&id).await.unwrap();
         assert_eq!(
             summary(&runtime, &id).backup_needed,
@@ -800,6 +803,7 @@ fn the_end_of_the_wait_lists_the_pending_contacts_and_reaches_them_with_the_new_
         // The end of the change of connection keys asks again (RD6).
         assert_eq!(summary(&runtime, &id).backup_needed, BackupNeeded::Asked);
         assert!(runtime.pending_contacts(&id).unwrap().is_empty());
+        assert!(!contact(&runtime, &id, &at_alice).waiting);
         let view = runtime.recovery(&id).unwrap();
         assert_eq!(view.state, RestoreState::Told);
         assert_eq!(
@@ -938,6 +942,80 @@ fn the_last_backup_is_described_against_the_state_now() {
         assert_eq!(last.standing, BackupStanding::Matches);
         assert!(last.time >= first.time);
         let _ = std::fs::remove_dir_all(&folder);
+    });
+}
+
+#[test]
+fn the_check_of_the_material_writes_and_dials_nothing_and_no_file_name_is_kept() {
+    // Criteria 17 and 26 (`docs/STAGE4_1_RECOVERY.md` section 15): a backup
+    // saved under a recognizable name, in a recognizable folder, leaves
+    // neither in the payload of the vault nor in that of the backup (RD13);
+    // the check of the backup and a sheet, also with a wrong passphrase or
+    // a file that is no backup, leaves the vault and the kits file byte for
+    // byte as they were, and opens no connection.
+    run_paused(async {
+        let network = MockNetwork::new();
+        let dir = MemoryDir::new();
+        let installation =
+            Installation::create(Box::new(dir.clone()), &passphrase(), KdfParams::FLOOR).unwrap();
+        let alice = Peer::new_in(&network, installation).await;
+        let code = alice.code();
+        let (folder_name, file_name) = ("recognizable-folder-4711", "recognizable-name-0815");
+        let folder = scratch(folder_name);
+        let path = folder.join(format!("{file_name}.backup"));
+        assert_eq!(
+            alice.runtime.save_backup(&path).await,
+            Ok(SaveOutcome::Saved)
+        );
+        let backup = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_dir_all(&folder);
+        let (_, in_vault, _) =
+            Vault::open(dir.restart(CrashOutcome::ALL[0]), &passphrase()).unwrap();
+        let (_, in_backup) = read_backup(&backup, &passphrase()).unwrap();
+        let holds = |payload: &[u8], needle: &[u8]| {
+            payload.windows(needle.len()).any(|window| window == needle)
+        };
+        for payload in [&in_vault[..], &in_backup[..]] {
+            for name in [folder_name, file_name] {
+                let wide: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+                assert!(!holds(payload, name.as_bytes()), "{name}");
+                assert!(!holds(payload, &wide), "{name}");
+            }
+        }
+
+        let files = || {
+            (
+                dir.read(VAULT, u64::MAX).unwrap(),
+                dir.read(KITS, u64::MAX).unwrap(),
+            )
+        };
+        let (before, dials) = (files(), network.dials());
+        let check = alice
+            .runtime
+            .check_backup(
+                backup.clone(),
+                passphrase(),
+                Some(Zeroizing::new(code.clone())),
+            )
+            .await
+            .unwrap();
+        assert_eq!(check.identities.len(), 1);
+        assert!(
+            alice
+                .runtime
+                .check_backup(backup.clone(), Passphrase::new("wrong").unwrap(), None)
+                .await
+                .is_err()
+        );
+        assert!(
+            alice
+                .runtime
+                .check_backup(b"no backup".to_vec(), passphrase(), None)
+                .await
+                .is_err()
+        );
+        assert_eq!(files(), before);
+        assert_eq!(network.dials(), dials);
     });
 }
 

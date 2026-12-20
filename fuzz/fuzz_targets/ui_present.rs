@@ -118,6 +118,7 @@ fn check_names(name: &str, fingerprint: &str, no_name: bool) {
         standing: monolith_ui_model::ContactStanding::Active,
         key_changes: None,
         card_waiting: false,
+        waiting: false,
     };
     let shown = contact_name(&contact);
     match &local {

@@ -147,6 +147,7 @@ pub const NAMES: &[&str] = &[
     "recovery-undone",
     "recovery-told",
     "recovery-sheet",
+    "recovery-remove-waiting",
     "backup-asked",
     "dialog-backup-marks",
     "check-backup",
@@ -379,6 +380,7 @@ fn contact_view(
         standing: monolith_ui_model::ContactStanding::Active,
         key_changes: None,
         card_waiting: false,
+        waiting: false,
     }
 }
 
@@ -980,17 +982,28 @@ impl Builder {
                 invitation: Some(UiInvitationId::new(personal, 1)),
             }]
         };
+        // Alice, Bob and Carol are the earlier contacts of a recovery on
+        // the device while it waits for them (`Builder::recovery`).
+        let waiting = matches!(
+            self.restore,
+            RestoreState::Recovered | RestoreState::Telling
+        );
         IdentitySnapshot {
             identity: personal,
             contacts: vec![
                 ContactView {
                     standing: self.alice,
                     key_changes: self.alice_key_changes,
+                    waiting,
                     ..contact_view(alice, Some(alice_name), ALICE_FP, true)
                 },
-                contact_view(bob, Some("Bob at work"), BOB_FP, true),
+                ContactView {
+                    waiting,
+                    ..contact_view(bob, Some("Bob at work"), BOB_FP, true)
+                },
                 ContactView {
                     invitation: self.carol_invited,
+                    waiting,
                     ..contact_view(carol, None, CAROL_FP, false)
                 },
                 contact_view(erin, Some("Erin"), ERIN_FP, true),
@@ -1720,8 +1733,28 @@ fn lifecycle(name: &str) -> Option<App> {
             builder.model.open_sheet(personal, SheetPurpose::Recovered);
             builder.model.sheet_step(SheetStage::Show);
             builder.settle();
-            builder.model.sheet_step(SheetStage::Checked);
+            builder.model.sheet_step(SheetStage::Check);
+            typed(&mut builder, SYNTHETIC_CODE, "");
+            builder.model.confirm();
+            // As for "sheet-checked": the check is durable before the
+            // identity is read again, which then shows no notice.
+            builder.recovery = Recovery::Confirmed;
+            builder.settle_with(|command| match command {
+                Command::ConfirmSheet { .. } => Some(Outcome::Done),
+                _ => None,
+            });
             builder.app()
+        }
+        "recovery-remove-waiting" => {
+            // The removal of Bob, who waits with Alice and Carol: what is
+            // kept of him (section 11.2).
+            let mut app = recovered(RestoreState::Recovered).app();
+            app.model.open(Dialog::RemoveContact {
+                contact: contact(1, 11),
+                busy: None,
+                error: None,
+            });
+            app
         }
         "backup-asked" => {
             let mut builder = Builder::new().started(true);

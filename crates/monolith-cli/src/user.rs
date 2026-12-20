@@ -1171,6 +1171,22 @@ impl<B: TorBackend + 'static> Cli<'_, B> {
             )
         };
         console.say(&said);
+        if contact.waiting {
+            // What Monolith keeps of a contact that waits in a recovery on
+            // this device (`docs/STAGE4_1_RECOVERY.md` section 11.2).
+            let others = self
+                .messenger
+                .contacts(&identity.identity)
+                .map_err(|error| fail(console, command_error(error)))?
+                .iter()
+                .filter(|other| other.waiting && other.contact != contact.contact)
+                .count();
+            console.say(if others > 0 {
+                words::REMOVE_WAITING
+            } else {
+                words::REMOVE_LAST_WAITING
+            });
+        }
         if console
             .ask(&format!("Type {word} to go on, or anything else to stop: "))
             .as_deref()
@@ -1937,17 +1953,50 @@ mod tests {
         assert!(script.says("MONOLITH1:"));
         assert!(!script.says("not told yet"));
 
-        // The end of the wait names who waits; only yes ends it.
+        // Removing or blocking the contact that waits says first that it is
+        // the last one, and that nothing of it is kept (section 11.2).
+        for verb in ["remove", "block"] {
+            let mut script = Script::new(&["no"], &[PASSPHRASE]);
+            run_on(
+                &network,
+                &restored,
+                &["contact", verb, "1", "1"],
+                &mut script,
+            )
+            .unwrap();
+            assert!(script.says(words::REMOVE_LAST_WAITING), "{}", script.all());
+            assert!(!script.says(words::REMOVE_WAITING));
+        }
+
+        // The end of the wait names who waits; only yes ends it, and an
+        // empty line or the end of the input stops it.
         let words = ["identity", "recover", "1", "--stop-waiting"];
-        let mut script = Script::new(&["no"], &[PASSPHRASE]);
-        assert!(run_on(&network, &restored, &words, &mut script).is_err());
-        assert!(script.says("Still waiting:"), "{}", script.all());
-        assert!(script.says("    - Contact "));
-        assert!(script.says(words::END_WAIT[0]));
-        assert!(script.says("Still waiting. Nothing changed."));
+        for answers in [&["no"][..], &[""], &[]] {
+            let mut script = Script::new(answers, &[PASSPHRASE]);
+            assert!(run_on(&network, &restored, &words, &mut script).is_err());
+            assert!(script.says("Still waiting:"), "{}", script.all());
+            assert!(script.says("    - Contact "));
+            assert!(script.says(words::END_WAIT[0]));
+            assert!(script.says("Still waiting. Nothing changed."));
+        }
         let mut script = Script::new(&["yes"], &[PASSPHRASE]);
         run_on(&network, &restored, &words, &mut script).unwrap();
         assert!(script.says(words::END_WAIT_DONE), "{}", script.all());
+        // Nobody waits any more: a removal says nothing of a recovery.
+        let mut script = Script::new(&["no"], &[PASSPHRASE]);
+        run_on(
+            &network,
+            &restored,
+            &["contact", "remove", "1", "1"],
+            &mut script,
+        )
+        .unwrap();
+        assert!(
+            script.says("is removed from your contacts"),
+            "{}",
+            script.all()
+        );
+        assert!(!script.says(words::REMOVE_LAST_WAITING));
 
         // The summary stays until it is dismissed.
         let mut script = Script::new(&[], &[PASSPHRASE]);

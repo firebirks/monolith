@@ -564,6 +564,11 @@ pub struct ContactSummary {
     /// is fetched and verified; until then the record goes on with what it
     /// held.
     pub card_waiting: bool,
+    /// The contact waits in a recovery on this device: it was held when the
+    /// identity moved to new keys here, and it was not told yet
+    /// (`docs/STAGE4_1_RECOVERY.md` section 4). Removing or blocking it
+    /// says so first (section 11.2).
+    pub waiting: bool,
 }
 
 /// A recovery sheet that waits for the user, to show it
