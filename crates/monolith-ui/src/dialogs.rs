@@ -128,6 +128,9 @@ const CHECK_BEFORE_ACCEPT: &str = "Before you accept, ask the person to read you
                                    (Settings\u{a0}>\u{a0}Identities), on a call or in person. It \
                                    must match this one.";
 
+/// The line of the details of a contact whose new connection keys wait.
+const NEW_KEYS_WAIT: &str = "New connection keys wait for your confirmation.";
+
 /// How to check the fingerprint of a contact.
 const CHECK_CONTACT: &str = "Ask the person to read you the fingerprint under their identity in \
                              Monolith (Settings\u{a0}>\u{a0}Identities), on a call or in person. \
@@ -1634,11 +1637,14 @@ struct ContactInfo {
     standing: ContactStanding,
     /// How many times their identity moved to new keys, once known.
     key_changes: Option<u64>,
+    /// New connection keys of theirs wait for the user's confirmation.
+    new_keys: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Next {
     Stay,
+    NewKeys,
     Block,
     Remove,
     DeleteMessages,
@@ -1655,6 +1661,7 @@ fn contact_info(app: &App, contact: UiContactId) -> Option<ContactInfo> {
         verified: view.verified,
         standing: view.standing,
         key_changes: view.key_changes,
+        new_keys: view.connection_change.is_some(),
     })
 }
 
@@ -1724,6 +1731,19 @@ fn contact_details(ctx: &Context, app: &mut App) {
             {
                 ui.add_space(theme.space.xs);
                 caption(ui, &theme, &words);
+            }
+            if info.new_keys {
+                ui.add_space(theme.space.xs);
+                ui.horizontal_wrapped(|ui| {
+                    caption(ui, &theme, NEW_KEYS_WAIT);
+                    let review = Button::secondary("Review new keys")
+                        .icon(icons::KEY_ROUND)
+                        .size(Size::Small)
+                        .enabled(!busy);
+                    if ui.add(review).clicked() {
+                        next = Next::NewKeys;
+                    }
+                });
             }
             ui.add_space(theme.space.md);
             let output = TextField::new(("contact-name", contact), name)
@@ -1807,8 +1827,13 @@ fn contact_details(ctx: &Context, app: &mut App) {
     if let Some(value) = verified_change {
         app.model.set_verified(contact, value);
     }
+    if next == Next::NewKeys {
+        app.model.close();
+        app.model.open_connection_change(contact);
+        return;
+    }
     let dialog = match next {
-        Next::Stay => None,
+        Next::Stay | Next::NewKeys => None,
         Next::Block => Some(Dialog::BlockContact {
             contact,
             busy: None,

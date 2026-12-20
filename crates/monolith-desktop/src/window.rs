@@ -639,6 +639,7 @@ mod tests {
                                 last_backup: None,
                                 backup_needed: monolith_ui_model::BackupNeeded::None,
                                 undoable: false,
+                                connection_code: String::new(),
                             })
                             .collect(),
                     ),
@@ -776,6 +777,7 @@ mod tests {
                         last_backup: None,
                         backup_needed: monolith_ui_model::BackupNeeded::None,
                         undoable: false,
+                        connection_code: String::new(),
                     }]),
                     Command::LoadIdentity(asked) => Outcome::Identity(Box::new(IdentitySnapshot {
                         identity: asked,

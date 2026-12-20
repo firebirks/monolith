@@ -4,8 +4,9 @@
 //! ticked and are never the default, a recovery waits for the newest sheet
 //! and stops at a second history, what an identity asks of the user is said
 //! only where something is saved, nothing is sent where the core keeps a
-//! contact closed, a contact's move to new keys is noticed once, and a
-//! backup and a restore ask only for what they need.
+//! contact closed, a contact's move to new keys is noticed once, a backup
+//! and a restore ask only for what they need, and new connection keys of
+//! a contact are confirmed only as shown, with the box ticked.
 
 #![allow(
     clippy::unwrap_used,
@@ -16,10 +17,10 @@
 )]
 
 use monolith_ui_model::{
-    Attention, Command, ContactStanding, ContactView, Dialog, EvidenceView, Failure, Flow,
-    IdentitySnapshot, IdentityStanding, IdentityView, KeyChange, Model, Outcome, Phase,
-    ProfileOnDisk, ReachedView, Recovery, RequestMode, RestoreView, Room, RuntimeEvent, Service,
-    SheetPurpose, SheetStage, SheetView, Step, UiContactId, UiIdentityId, Update,
+    Attention, Command, ConnectionChangeView, ContactStanding, ContactView, Dialog, EvidenceView,
+    Failure, Flow, IdentitySnapshot, IdentityStanding, IdentityView, KeyChange, Model, Outcome,
+    Phase, ProfileOnDisk, ReachedView, Recovery, RequestMode, RestoreView, Room, RuntimeEvent,
+    Service, SheetPurpose, SheetStage, SheetView, Step, UiContactId, UiIdentityId, Update,
 };
 use zeroize::Zeroizing;
 
@@ -48,6 +49,7 @@ fn identity_view(n: u8, recovery: Recovery, standing: IdentityStanding) -> Ident
         last_backup: None,
         backup_needed: monolith_ui_model::BackupNeeded::None,
         undoable: false,
+        connection_code: "K7QM 2XWR 9TPL 4HNB 6ZDC 3FJV".to_owned(),
     }
 }
 
@@ -68,6 +70,7 @@ fn contact_view(
         key_changes,
         card_waiting: false,
         waiting: false,
+        connection_change: None,
     }
 }
 
@@ -784,4 +787,152 @@ fn neither_the_code_nor_the_sheet_is_printed_by_debug() {
     model.confirm();
     let printed = format!("{:?}", model.take_commands());
     assert!(!printed.contains(&CODE[..8]), "{printed}");
+}
+
+/// New connection keys of Carol, with `code`.
+fn new_keys(code: &str) -> ConnectionChangeView {
+    ConnectionChangeView {
+        code: code.to_owned(),
+        from_card: false,
+        new_address: false,
+        key_state: 1,
+        epoch: 1,
+    }
+}
+
+/// The keys the review shows, and whether its box is ticked.
+fn reviewed(model: &Model) -> (Option<ConnectionChangeView>, bool) {
+    match &lifecycle(model).flow {
+        Flow::Connection {
+            shown, understood, ..
+        } => (shown.clone(), *understood),
+        _ => panic!("not the review of new keys"),
+    }
+}
+
+#[test]
+fn new_connection_keys_are_confirmed_only_as_shown_and_only_with_the_box_ticked() {
+    // `docs/PROTOCOL.md` section 11.4, rule 5: never confirmed for the
+    // user, closing is not confirming, and what goes is what was shown.
+    let carol = contact(1, 10);
+    let mut world = World::active();
+    world.contacts[0].connection_change = Some(new_keys("AAAA BBBB CCCC DDDD EEEE FFFF"));
+    world.contacts[0].key_changes = Some(1);
+    let mut model = ready(&world, false);
+    // The row says it with a mark of its own.
+    assert!(
+        model
+            .sidebar_rows()
+            .iter()
+            .any(|row| row.contact == carol && row.new_keys)
+    );
+    // Closing the review sends nothing, and the keys keep waiting.
+    model.open_connection_change(carol);
+    assert_eq!(
+        reviewed(&model),
+        (Some(new_keys("AAAA BBBB CCCC DDDD EEEE FFFF")), false)
+    );
+    model.close();
+    assert!(model.take_commands().is_empty());
+    assert!(model.lifecycle().is_none());
+    // Confirming without the box sends nothing either.
+    model.open_connection_change(carol);
+    model.confirm();
+    assert!(model.take_commands().is_empty());
+    // Other keys read meanwhile are shown, and untick the box.
+    model.set_understood(true);
+    world.contacts[0].connection_change = Some(new_keys("GGGG HHHH JJJJ KKKK MMMM NNNN"));
+    model.apply(Update::Event(RuntimeEvent::IdentityChanged(identity(1))));
+    world.load(&mut model);
+    assert_eq!(
+        reviewed(&model),
+        (Some(new_keys("GGGG HHHH JJJJ KKKK MMMM NNNN")), false)
+    );
+    // Ticked, exactly the keys shown go.
+    model.set_understood(true);
+    model.confirm();
+    let sent = answer_all(&mut model, |command| {
+        matches!(command, Command::ConfirmConnectionChange { .. }).then_some(Outcome::Done)
+    });
+    assert!(sent.contains(&Command::ConfirmConnectionChange {
+        contact: carol,
+        shown: new_keys("GGGG HHHH JJJJ KKKK MMMM NNNN"),
+    }));
+    assert!(model.lifecycle().is_none());
+    let notices = model.take_notices();
+    assert!(
+        notices
+            .iter()
+            .any(|notice| notice.text.plain() == monolith_ui_model::words::NEW_KEYS_DONE)
+    );
+    // The move the confirmation covered is not noticed again.
+    assert!(!model.moved(carol));
+}
+
+#[test]
+fn keys_that_changed_or_went_are_not_confirmed() {
+    let carol = contact(1, 10);
+    let mut world = World::active();
+    world.contacts[0].connection_change = Some(new_keys("AAAA BBBB CCCC DDDD EEEE FFFF"));
+    let mut model = ready(&world, false);
+    // A failure unticks the box and stays in the review.
+    model.open_connection_change(carol);
+    model.set_understood(true);
+    model.confirm();
+    answer_all(&mut model, |command| match command {
+        Command::ConfirmConnectionChange { .. } => {
+            Some(Outcome::Failed(Failure::NotTheChangeShown))
+        }
+        _ => None,
+    });
+    assert_eq!(lifecycle(&model).error, Some(Failure::NotTheChangeShown));
+    assert!(!reviewed(&model).1);
+    // The contacts are read again at once, and the review shows what waits
+    // now: here, other keys.
+    world.contacts[0].connection_change = Some(new_keys("GGGG HHHH JJJJ KKKK MMMM NNNN"));
+    let asked = answer_all(&mut model, |command| world.answer(command));
+    assert!(
+        asked
+            .iter()
+            .any(|command| matches!(command, Command::LoadIdentity(id) if *id == identity(1))),
+        "{asked:?}"
+    );
+    world.load(&mut model);
+    assert_eq!(
+        reviewed(&model).0.map(|shown| shown.code),
+        Some("GGGG HHHH JJJJ KKKK MMMM NNNN".to_owned())
+    );
+    assert!(!reviewed(&model).1);
+    // Keys that no longer wait cannot be ticked or confirmed; the main
+    // action closes.
+    world.contacts[0].connection_change = None;
+    model.apply(Update::Event(RuntimeEvent::IdentityChanged(identity(1))));
+    world.load(&mut model);
+    assert_eq!(reviewed(&model), (None, false));
+    model.set_understood(true);
+    assert!(!reviewed(&model).1);
+    model.confirm();
+    assert!(model.take_commands().is_empty());
+    assert!(model.lifecycle().is_none());
+    // Nothing opens for a contact whose keys do not wait.
+    model.open_connection_change(carol);
+    assert!(model.lifecycle().is_none());
+}
+
+#[test]
+fn a_conflict_is_not_new_keys_to_confirm() {
+    // The two are told apart: a record in conflict shows its evidence and
+    // can only be removed; it never shows keys to confirm.
+    let carol = contact(1, 10);
+    let mut world = World::active();
+    world.contacts[0].standing = ContactStanding::Conflict;
+    let mut model = ready(&world, false);
+    assert!(
+        model
+            .sidebar_rows()
+            .iter()
+            .any(|row| row.contact == carol && !row.new_keys)
+    );
+    model.open_connection_change(carol);
+    assert!(model.lifecycle().is_none());
 }

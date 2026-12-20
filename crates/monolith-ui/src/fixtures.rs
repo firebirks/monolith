@@ -12,13 +12,13 @@ use monolith_ui_model::{
     SheetStanding, UndoneView,
 };
 use monolith_ui_model::{
-    BlockedView, Command, ContactStanding, ContactView, ConversationView, Deferral, Dialog,
-    EvidenceView, Failure, IdentitySnapshot, IdentityStanding, IdentityView, InvitationView,
-    KeyChange, MessageView, Model, Outcome, ProfileOnDisk, ReachedView, Recovery, RequestMode,
-    RequestView, RestoreView, Room, RuntimeEvent, SHARED_CARD_LABEL, Service, SheetPurpose,
-    SheetStage, SheetView, Status, Step, TorCheck, TransferReason, TransferStatus, TransferView,
-    UiBlockedId, UiContactId, UiIdentityId, UiInvitationId, UiMessageId, UiRequestId, UiTransferId,
-    Update,
+    BlockedView, Command, ConnectionChangeView, ContactStanding, ContactView, ConversationView,
+    Deferral, Dialog, EvidenceView, Failure, IdentitySnapshot, IdentityStanding, IdentityView,
+    InvitationView, KeyChange, MessageView, Model, Outcome, ProfileOnDisk, ReachedView, Recovery,
+    RequestMode, RequestView, RestoreView, Room, RuntimeEvent, SHARED_CARD_LABEL, Service,
+    SheetPurpose, SheetStage, SheetView, Status, Step, TorCheck, TransferReason, TransferStatus,
+    TransferView, UiBlockedId, UiContactId, UiIdentityId, UiInvitationId, UiMessageId, UiRequestId,
+    UiTransferId, Update,
 };
 use zeroize::Zeroizing;
 
@@ -158,6 +158,15 @@ pub const NAMES: &[&str] = &[
     "contact-not-kept",
     "contact-moved",
     "contact-details-moved",
+    // New connection keys of a contact (`docs/PROTOCOL.md` section 11.4,
+    // rule 5), and the move and the end that wait for a change of keys.
+    "contact-new-keys",
+    "dialog-new-keys",
+    "dialog-new-keys-card",
+    "dialog-new-keys-changed",
+    "contact-details-new-keys",
+    "settings-changing",
+    "settings-telling",
     "dialog-backup",
     "dialog-backup-saved",
     "dialog-backup-ephemeral",
@@ -363,6 +372,23 @@ fn full(compact: &str) -> String {
     format!("{compact} {rest}")
 }
 
+/// The connection code of the personal identity.
+const OWN_CODE: &str = "K7QM 2XWR 9TPL 4HNB 6ZDC 3FJV";
+/// The connection code of the work identity.
+const WORK_CODE: &str = "R4TN 8MXK 2QWL 7PBZ 5HDC 9VJS";
+
+/// New connection keys of Alice, as a recovery on her new device brings
+/// them; `from_card` and `new_address` as given.
+fn alice_new_keys(from_card: bool, new_address: bool) -> ConnectionChangeView {
+    ConnectionChangeView {
+        code: "M3XQ 7KWT 2RPL 9NZB 4HDV 6CJF".to_owned(),
+        from_card,
+        new_address,
+        key_state: 1,
+        epoch: 1,
+    }
+}
+
 fn contact_view(
     id: UiContactId,
     name: Option<&str>,
@@ -381,6 +407,7 @@ fn contact_view(
         key_changes: None,
         card_waiting: false,
         waiting: false,
+        connection_change: None,
     }
 }
 
@@ -555,8 +582,13 @@ struct Builder {
     alice: ContactStanding,
     /// How many times Alice's identity moved to new keys.
     alice_key_changes: Option<u64>,
+    /// New connection keys of Alice that wait for the user.
+    alice_new_keys: Option<ConnectionChangeView>,
     /// Where a recovery of the personal identity stands.
     restore: RestoreState,
+    /// Where a change of the connection keys of the personal identity
+    /// stands.
+    key_change: KeyChange,
     /// That recovery can still be undone.
     undoable: bool,
     /// An operation that would show its new state waits for the user.
@@ -590,7 +622,9 @@ impl Builder {
             key_changes: 0,
             alice: ContactStanding::Active,
             alice_key_changes: Some(0),
+            alice_new_keys: None,
             restore: RestoreState::None,
+            key_change: KeyChange::None,
             undoable: false,
             confirmation_due: false,
             backup_needed: BackupNeeded::None,
@@ -676,11 +710,12 @@ impl Builder {
                     standing: self.standing,
                     conflict: self.own_conflict,
                     key_changes: self.key_changes,
-                    key_change: KeyChange::None,
+                    key_change: self.key_change,
                     restore: self.restore,
                     last_backup: self.last_backup,
                     backup_needed: self.backup_needed,
                     undoable: self.undoable,
+                    connection_code: OWN_CODE.to_owned(),
                 },
                 IdentityView {
                     id: identity(2),
@@ -696,6 +731,7 @@ impl Builder {
                     last_backup: None,
                     backup_needed: monolith_ui_model::BackupNeeded::None,
                     undoable: false,
+                    connection_code: WORK_CODE.to_owned(),
                 },
             ])),
             Command::LoadIdentity(id) if *id == personal => {
@@ -995,6 +1031,7 @@ impl Builder {
                     standing: self.alice,
                     key_changes: self.alice_key_changes,
                     waiting,
+                    connection_change: self.alice_new_keys.clone(),
                     ..contact_view(alice, Some(alice_name), ALICE_FP, true)
                 },
                 ContactView {
@@ -1828,6 +1865,60 @@ fn lifecycle(name: &str) -> Option<App> {
                 });
             }
             builder.app()
+        }
+        "contact-new-keys"
+        | "dialog-new-keys"
+        | "dialog-new-keys-card"
+        | "dialog-new-keys-changed"
+        | "contact-details-new-keys" => {
+            // Alice recovered on a new device: read once before, and once
+            // after with her new keys waiting, and a message queued for
+            // her meanwhile.
+            let mut builder = Builder::new().started(true);
+            builder.queued_tail = true;
+            let mut builder = builder.ready().open(alice);
+            builder.alice_key_changes = Some(1);
+            builder.alice_new_keys = Some(alice_new_keys(
+                name == "dialog-new-keys-card",
+                name == "dialog-new-keys-card",
+            ));
+            builder
+                .model
+                .apply(Update::Event(RuntimeEvent::IdentityChanged(personal)));
+            builder.settle();
+            match name {
+                "dialog-new-keys" | "dialog-new-keys-card" => {
+                    builder.model.open_connection_change(alice);
+                }
+                "dialog-new-keys-changed" => {
+                    builder.model.open_connection_change(alice);
+                    builder.model.set_understood(true);
+                    builder.model.confirm();
+                    answered(&mut builder, &Outcome::Failed(Failure::NotTheChangeShown));
+                }
+                "contact-details-new-keys" => builder.model.open(Dialog::ContactDetails {
+                    contact: alice,
+                    name: "Alice Martin".to_owned(),
+                    busy: None,
+                    error: None,
+                }),
+                _ => {}
+            }
+            builder.app()
+        }
+        // A change of connection keys under way: after a recovery whose
+        // earlier contacts wait, and after one whose contacts were all
+        // told but have not all connected yet.
+        "settings-changing" | "settings-telling" => {
+            let mut builder = Builder::new().started(true);
+            builder.key_change = KeyChange::Switched;
+            builder.key_changes = 2;
+            builder.restore = if name == "settings-telling" {
+                RestoreState::Telling
+            } else {
+                RestoreState::Told
+            };
+            settings(builder.ready().app(), SettingsPage::Identities)
         }
         "dialog-backup" => {
             let mut builder = Builder::new().started(true).ready().open(alice);

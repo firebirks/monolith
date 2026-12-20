@@ -109,6 +109,31 @@ pub const MOVE_NEEDS: &str = "You need your newest recovery sheet. After the mov
 /// Before the code of a move is typed.
 pub const MOVE_ENTER: &str = "Type the code of your newest recovery sheet.";
 
+/// Why a move to new keys or the end of an identity waits while the
+/// earlier contacts of a recovery on this device wait, and what ends that
+/// (`docs/STAGE4_1_RECOVERY.md` section 4.3, P-2).
+pub const NOT_WHILE_TELLING: &str = "Not now: earlier contacts of your recovery still wait to be \
+                                     told. Stop waiting for them in the recovery details, or \
+                                     wait until each of them is told and has connected again.";
+
+/// Why they wait while the contacts move to new connection keys of the
+/// identity, and what ends that (`docs/DESIGN_QUESTIONS.md` P4-10).
+pub const NOT_WHILE_MOVING: &str = "Not now: your contacts are still being moved to the new \
+                                    connection keys of this identity. This ends once each of \
+                                    them has connected; you can also remove a contact that will \
+                                    not connect again.";
+
+/// Why a move to new keys or the end of an identity waits, while a change
+/// of its connection keys is under way; `telling` while earlier contacts
+/// of a recovery wait.
+pub const fn not_while_changing(telling: bool) -> &'static str {
+    if telling {
+        NOT_WHILE_TELLING
+    } else {
+        NOT_WHILE_MOVING
+    }
+}
+
 /// What ending an identity does (`docs/IDENTITY_LIFECYCLE.md` section 8).
 pub const END: &str = "Ending tells every contact that this identity is over. They can no \
                        longer send it anything, and it can never be used again, not even with a \
@@ -329,9 +354,10 @@ pub const END_WAIT_OFFER: &str = "You can stop waiting for the contacts that sti
 pub const END_WAIT: [&str; 4] = [
     "Monolith will tell these contacts of the recovery without first checking with each of \
      them that the sheet you used was the newest one.",
-    "Each of them will have to accept the change on their own device before you can talk \
-     again, and Monolith can no longer do that for them. Giving them your new card by hand \
-     also works.",
+    "Each of them will then see new connection keys for you, and must confirm them on their \
+     own device before you can talk again; Monolith can no longer do that for them. They can \
+     compare the connection code they are shown with the one this identity shows. Until \
+     then, messages wait on both sides.",
     "If the sheet you used had already been used, for example on the lost device, these \
      contacts may see this identity as in conflict and stop talking to it, and this recovery \
      can then no longer be undone.",
@@ -347,9 +373,67 @@ pub const KEEP_WAITING: &str = "Keep waiting";
 /// Once the wait ended (T9): the end of the wait, of the change and the
 /// erasure, told apart.
 pub const END_WAIT_DONE: &str = "You stopped waiting for your earlier contacts. Each of them \
-                                 must now accept the change on their own device, or get your \
-                                 new card from you. The old connection keys and what was kept \
-                                 to reach them the old way are erased.";
+                                 must now confirm your new connection keys on their own \
+                                 device; they can compare the connection code of this \
+                                 identity. The old connection keys and what was kept to reach \
+                                 them the old way are erased.";
+
+/// Where a contact's new connection keys are reviewed, the title
+/// (`docs/PROTOCOL.md` section 11.4, rule 5).
+pub const NEW_KEYS_TITLE: &str = "New connection keys";
+
+/// What waits, after the contact's name.
+pub const NEW_KEYS: &str = " now connects with new keys. Monolith uses them only once you confirm \
+                            them.";
+
+/// Why new connection keys come.
+pub const NEW_KEYS_WHY: &str = "This happens when your contact recovered their identity on \
+                                another device, or their keys changed while you were away. It \
+                                also happens if someone else got hold of a backup and a \
+                                recovery sheet of theirs.";
+
+/// How to check them, before the code.
+pub const NEW_KEYS_CHECK: &str = "Before you confirm, ask your contact, in person or by phone, \
+                                  for the connection code their Monolith shows for their \
+                                  identity, and compare it with this one:";
+
+/// When they came with a card the user added.
+pub const NEW_KEYS_FROM_CARD: &str = "They came with the card you added for this contact.";
+
+/// When another address comes with them.
+pub const NEW_KEYS_NEW_ADDRESS: &str = "Once you confirm, Monolith also connects to this contact \
+                                        at a new address.";
+
+/// What waits meanwhile, and what confirming changes.
+pub const NEW_KEYS_MEANWHILE: &str = "Until you confirm, nothing is sent either way, and what you \
+                                      send waits on this device. Once you confirm, the \
+                                      conversation goes on where it was, and what waits is \
+                                      sent.";
+
+/// What the user ticks to confirm them.
+pub const NEW_KEYS_UNDERSTOOD: &str = "These are the new keys of my contact";
+
+/// The confirmation.
+pub const NEW_KEYS_CONFIRM: &str = "Confirm new keys";
+
+/// What Not now does.
+pub const NEW_KEYS_LATER: &str = "If you choose Not now, the keys keep waiting, and so does \
+                                  everything you send.";
+
+/// Once they are confirmed.
+pub const NEW_KEYS_DONE: &str = "New keys confirmed. The conversation goes on.";
+
+/// The notice in the conversation, after the contact's name.
+pub const NEW_KEYS_NOTICE: &str = " now connects with new keys, which wait for your \
+                                   confirmation. Until you confirm them, nothing is sent either \
+                                   way.";
+
+/// The mark of a contact whose new keys wait, in words.
+pub const NEW_KEYS_MARK: &str = "new keys to confirm";
+
+/// What the connection code of an identity is for.
+pub const CONNECTION_CODE: &str = "A contact asked to confirm new keys of this identity can \
+                                   compare this code with the one they are shown.";
 
 /// Before a contact that waits is removed or blocked
 /// (`docs/STAGE4_1_RECOVERY.md` section 11.2).

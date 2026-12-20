@@ -11,13 +11,13 @@ use monolith_runtime::api::{
     ServiceState, SheetError, TransferError,
 };
 use monolith_ui_model::{
-    AttemptOutcome, BackupAgainst, BackupChanges, BackupNeeded, BackupStanding, ContactStanding,
-    Deferral, EarlierContact, EarlierStatus, EvidenceView, Failure, FirstRound, HeadAgainst,
-    IdentityCheckView, IdentityStanding, KeyChange, LastBackup, Listed, MaterialCheckView,
-    MessageView, ReachedView, Recovery, RecoveryCounts, RecoveryInfo, RequestMode, RestoreState,
-    RestoreView, Room, RuntimeEvent, Service, SheetCheckView, SheetMade, SheetStanding, SheetView,
-    Status, TorCheck, TransferReason, TransferStatus, TransferView, UiContactId, UiIdentityId,
-    UiMessageId, UiTransferId, UndoneView,
+    AttemptOutcome, BackupAgainst, BackupChanges, BackupNeeded, BackupStanding,
+    ConnectionChangeView, ContactStanding, Deferral, EarlierContact, EarlierStatus, EvidenceView,
+    Failure, FirstRound, HeadAgainst, IdentityCheckView, IdentityStanding, KeyChange, LastBackup,
+    Listed, MaterialCheckView, MessageView, ReachedView, Recovery, RecoveryCounts, RecoveryInfo,
+    RequestMode, RestoreState, RestoreView, Room, RuntimeEvent, Service, SheetCheckView, SheetMade,
+    SheetStanding, SheetView, Status, TorCheck, TransferReason, TransferStatus, TransferView,
+    UiContactId, UiIdentityId, UiMessageId, UiTransferId, UndoneView,
 };
 
 /// The handle of an identity.
@@ -562,7 +562,30 @@ pub(crate) fn command_error(error: CommandError) -> Failure {
         CommandError::ContactEnded => Failure::ContactEndedCard,
         CommandError::NotNow => Failure::NotNow,
         CommandError::ConfirmationDue => Failure::ConfirmationDue,
+        CommandError::NotTheChangeShown => Failure::NotTheChangeShown,
         _ => Failure::Unexpected,
+    }
+}
+
+/// New connection keys of a contact that wait, as the window shows them.
+pub(crate) fn connection_change(change: api::ConnectionChange) -> ConnectionChangeView {
+    ConnectionChangeView {
+        code: change.code,
+        from_card: change.from_card,
+        new_address: change.new_address,
+        key_state: change.key_state,
+        epoch: change.epoch,
+    }
+}
+
+/// The keys the window showed, as the runtime takes them back.
+pub(crate) fn shown_change(shown: ConnectionChangeView) -> api::ConnectionChange {
+    api::ConnectionChange {
+        code: shown.code,
+        from_card: shown.from_card,
+        new_address: shown.new_address,
+        key_state: shown.key_state,
+        epoch: shown.epoch,
     }
 }
 

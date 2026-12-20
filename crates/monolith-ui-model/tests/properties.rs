@@ -366,6 +366,7 @@ fn forged_contact(contact: UiContactId) -> ContactView {
         key_changes: None,
         card_waiting: false,
         waiting: false,
+        connection_change: None,
     }
 }
 
@@ -581,6 +582,7 @@ impl Record {
             key_changes: None,
             card_waiting: false,
             waiting: false,
+            connection_change: None,
         }
     }
 
@@ -650,6 +652,7 @@ impl Identity {
             last_backup: None,
             backup_needed: monolith_ui_model::BackupNeeded::None,
             undoable: false,
+            connection_code: String::new(),
         }
     }
 
@@ -1654,6 +1657,9 @@ impl Env {
             | Command::DismissSummary(_)
             | Command::PostponeBackup(_)
             | Command::CheckBackup { .. } => Outcome::Failed(Failure::Unexpected),
+            // No contact of this runtime has new keys waiting: the runtime
+            // refuses any as not the change shown.
+            Command::ConfirmConnectionChange { .. } => Outcome::Failed(Failure::NotTheChangeShown),
             Command::SaveTransfer {
                 transfer,
                 destination,
@@ -2873,6 +2879,9 @@ fn write_of(command: &Command) -> Option<Write> {
         Command::AskContacts(owner) => ("AskContacts", Target::Identity(*owner)),
         Command::FinishRestore { identity, .. } => ("FinishRestore", Target::Identity(*identity)),
         Command::Conflict(contact) => ("Conflict", Target::Contact(*contact)),
+        Command::ConfirmConnectionChange { contact, .. } => {
+            ("ConfirmConnectionChange", Target::Contact(*contact))
+        }
         Command::BackupPlace => ("BackupPlace", Target::None),
         Command::SaveBackup { .. } => ("SaveBackup", Target::None),
         Command::Recovery(owner) => ("Recovery", Target::Identity(*owner)),

@@ -179,6 +179,9 @@ pub struct SidebarRow {
     pub verified: bool,
     /// What the record of the contact can do.
     pub standing: ContactStanding,
+    /// New connection keys of the contact wait for the user's
+    /// confirmation.
+    pub new_keys: bool,
     /// The newest message, if any.
     pub latest: Option<MessageView>,
     /// The newest message in one line, at most [`present::PREVIEW_CHARS`]
@@ -207,6 +210,7 @@ impl fmt::Debug for SidebarRow {
             .field("state", &self.state)
             .field("waiting", &self.waiting)
             .field("verified", &self.verified)
+            .field("new_keys", &self.new_keys)
             .field("latest", &self.latest)
             .field("unread", &self.unread)
             .field("queued", &self.queued)
@@ -387,6 +391,7 @@ impl Slice {
             waiting: None,
             verified: false,
             standing: ContactStanding::Active,
+            new_keys: false,
             latest: None,
             preview: String::new(),
             unread: 0,
@@ -410,6 +415,7 @@ impl Slice {
             );
             row.verified = contact.verified;
             row.standing = contact.standing;
+            row.new_keys = contact.connection_change.is_some();
             row.named = present::named(contact);
             rows.insert(contact.id, row);
         }
@@ -924,6 +930,11 @@ impl Dialog {
                 lifecycle.busy = None;
                 lifecycle.asked = None;
                 lifecycle.error = Some(failure);
+                // Keys that were not confirmed are confirmed again only
+                // with the box ticked again.
+                if let Flow::Connection { understood, .. } = &mut lifecycle.flow {
+                    *understood = false;
+                }
             }
             Self::TorDetails => {}
         }
@@ -2964,6 +2975,7 @@ impl Model {
                 }
             }
         }
+        self.follow_connection_change(identity);
     }
 
     fn set_window(&mut self, contact: UiContactId, messages: Vec<MessageView>, complete: bool) {
@@ -3145,6 +3157,12 @@ impl Model {
             // section 4.3).
             if let (Failure::ConfirmationDue, Some(owner)) = (failure, owner) {
                 self.ask_confirmation(owner);
+            }
+            // New keys that are not those shown: what waits now is read
+            // again, and the review shows it (`docs/STAGE4_1_RECOVERY.md`
+            // section 4.7).
+            if let (Failure::NotTheChangeShown, Some(owner)) = (failure, owner) {
+                self.mark_identity(owner);
             }
             return;
         }

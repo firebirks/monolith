@@ -53,6 +53,7 @@ fn identity_view(n: u8, name: &str) -> IdentityView {
         last_backup: None,
         backup_needed: monolith_ui_model::BackupNeeded::None,
         undoable: false,
+        connection_code: String::new(),
     }
 }
 
@@ -69,6 +70,7 @@ fn contact_view(id: UiContactId, name: &str, accepted: bool) -> ContactView {
         key_changes: None,
         card_waiting: false,
         waiting: false,
+        connection_change: None,
     }
 }
 

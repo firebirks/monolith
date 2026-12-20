@@ -715,6 +715,7 @@ impl<B: TorBackend + 'static> Running<B> {
                         last_backup: summary.last_backup.map(convert::last_backup),
                         backup_needed: convert::backup_needed(summary.backup_needed),
                         undoable: summary.undoable,
+                        connection_code: summary.connection_code,
                     })
                     .collect(),
             ),
@@ -918,6 +919,17 @@ impl<B: TorBackend + 'static> Running<B> {
                     done(
                         messenger
                             .set_contact_verified(&identity, &record, verified)
+                            .await,
+                    )
+                })
+            }
+            Command::ConfirmConnectionChange { contact, shown } => {
+                let (identity, record) = convert::contact_ids(contact)?;
+                let shown = convert::shown_change(shown);
+                Box::pin(async move {
+                    done(
+                        messenger
+                            .confirm_connection_change(&identity, &record, &shown)
                             .await,
                     )
                 })
@@ -1257,6 +1269,7 @@ impl<B: TorBackend + 'static> Running<B> {
                 key_changes: summary.key_changes,
                 card_waiting: summary.card_waiting,
                 waiting: summary.waiting,
+                connection_change: summary.connection_change.map(convert::connection_change),
             })
             .collect();
         let conversations = messenger

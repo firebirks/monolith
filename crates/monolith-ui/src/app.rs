@@ -703,6 +703,7 @@ mod tests {
                 key_changes: None,
                 card_waiting: false,
                 waiting: false,
+                connection_change: None,
             }],
             conversations: vec![
                 conversation(10, true, queued),
@@ -751,6 +752,7 @@ mod tests {
                                 last_backup: None,
                                 backup_needed: monolith_ui_model::BackupNeeded::None,
                                 undoable: false,
+                                connection_code: String::new(),
                             })
                             .collect(),
                     ),

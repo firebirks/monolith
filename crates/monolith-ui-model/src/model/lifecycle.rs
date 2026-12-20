@@ -2,14 +2,17 @@
 //! sections 5, 6 and 8): the recovery sheet, a move to new keys, the end of
 //! an identity, the end of a restore from a backup, a contact in conflict,
 //! a backup of the profile, the details of a recovery and the end of its
-//! wait, and the check of a backup and a sheet
-//! (`docs/STAGE4_1_RECOVERY.md` sections 4 and 10).
+//! wait, the check of a backup and a sheet
+//! (`docs/STAGE4_1_RECOVERY.md` sections 4 and 10), and the confirmation
+//! of new connection keys of a contact (`docs/PROTOCOL.md` section 11.4,
+//! rule 5).
 //!
 //! One dialog, [`Lifecycle`], holds the step the user is at. The code the
 //! user types back and the sheet shown are wiped when they are no longer
 //! needed, and when the dialog goes. A step that cannot be undone (declining
 //! the sheet, ending the identity) is never the default: it needs its own
-//! step and an explicit confirmation.
+//! step and an explicit confirmation. So does confirming new connection
+//! keys: closing the dialog leaves them waiting.
 
 use core::fmt;
 use std::path::PathBuf;
@@ -18,8 +21,8 @@ use zeroize::{Zeroize, Zeroizing};
 
 use super::{Dialog, Model, NoticeKind, Pending};
 use crate::data::{
-    BackupNeeded, EvidenceView, IdentityStanding, MaterialCheckView, Recovery, RecoveryInfo,
-    RestoreState, RestoreView, SheetView,
+    BackupNeeded, ConnectionChangeView, EvidenceView, IdentityStanding, MaterialCheckView,
+    Recovery, RecoveryInfo, RestoreState, RestoreView, SheetView,
 };
 use crate::failure::Failure;
 use crate::ids::{UiContactId, UiIdentityId};
@@ -130,6 +133,18 @@ pub enum Flow {
         /// The user ticked that they stop waiting for those contacts.
         understood: bool,
     },
+    /// Review the new connection keys of a contact, and confirm them.
+    Connection {
+        /// The record.
+        contact: UiContactId,
+        /// The keys shown: those that wait, as last read; `None` once none
+        /// wait any more.
+        shown: Option<ConnectionChangeView>,
+        /// The user ticked that these are the new keys of the contact.
+        /// Never ticked when the dialog opens, and unticked whenever the
+        /// keys shown change.
+        understood: bool,
+    },
     /// Check a backup, and a sheet if one is typed, against this device.
     Check {
         /// The path of the backup typed.
@@ -174,6 +189,8 @@ pub enum Asked {
     EndWait,
     /// The check of a backup and a sheet.
     Check,
+    /// The confirmation of new connection keys.
+    ConnectionChange,
 }
 
 /// A dialog of the lifecycle of an identity.
@@ -247,6 +264,7 @@ impl fmt::Debug for Lifecycle {
             Flow::Backup { .. } => "Backup".to_owned(),
             Flow::Recovery { ending, .. } => format!("Recovery({ending})"),
             Flow::Check { .. } => "Check".to_owned(),
+            Flow::Connection { contact, .. } => format!("Connection({contact:?})"),
         };
         f.debug_struct("Lifecycle")
             .field("identity", &self.identity)
@@ -359,6 +377,10 @@ impl Model {
                 | Flow::Recovery { understood, .. } => {
                     *understood = value;
                 }
+                // Only keys that are shown can be confirmed.
+                Flow::Connection {
+                    understood, shown, ..
+                } => *understood = value && shown.is_some(),
                 Flow::Finish { newest, .. } => *newest = value,
                 _ => {}
             }
@@ -433,6 +455,57 @@ impl Model {
                 *ending = end_wait && waiting;
                 *understood = false;
                 lifecycle.error = None;
+            }
+        }
+    }
+
+    /// Opens the review of the new connection keys of `contact`, with the
+    /// keys that wait for it as last read. Nothing opens if none wait.
+    pub fn open_connection_change(&mut self, contact: UiContactId) {
+        let Some(shown) = self
+            .contact(contact)
+            .and_then(|view| view.connection_change.clone())
+        else {
+            return;
+        };
+        self.open(Dialog::Lifecycle(Box::new(Lifecycle::new(
+            Some(contact.identity()),
+            Flow::Connection {
+                contact,
+                shown: Some(shown),
+                understood: false,
+            },
+        ))));
+    }
+
+    /// The review of new connection keys that is open shows the keys
+    /// that wait now, after the contacts of `identity` were read: other
+    /// keys untick the box, so what is confirmed is always what is shown.
+    pub(super) fn follow_connection_change(&mut self, identity: UiIdentityId) {
+        let Some(Lifecycle {
+            flow: Flow::Connection { contact, .. },
+            ..
+        }) = self.lifecycle()
+        else {
+            return;
+        };
+        let contact = *contact;
+        if contact.identity() != identity {
+            return;
+        }
+        let now = self
+            .contact(contact)
+            .and_then(|view| view.connection_change.clone());
+        if let Some(Lifecycle {
+            flow: Flow::Connection {
+                shown, understood, ..
+            },
+            ..
+        }) = self.lifecycle_mut()
+        {
+            if *shown != now {
+                *shown = now;
+                *understood = false;
             }
         }
     }
@@ -720,10 +793,26 @@ impl Model {
                     result: Some(_), ..
                 },
                 _,
-            ) => {
+            )
+            | (Flow::Connection { shown: None, .. }, _) => {
                 self.dialog = None;
                 return;
             }
+            // Exactly the keys shown, once the user ticked the box.
+            (
+                Flow::Connection {
+                    contact,
+                    shown: Some(shown),
+                    understood: true,
+                },
+                _,
+            ) => Some((
+                Command::ConfirmConnectionChange {
+                    contact: *contact,
+                    shown: shown.clone(),
+                },
+                Asked::ConnectionChange,
+            )),
             (
                 Flow::Check {
                     place,
@@ -761,6 +850,7 @@ impl Model {
         let mut notice: Option<&'static str> = None;
         let mut reread = false;
         let mut read_recovery = false;
+        let mut confirmed: Option<UiContactId> = None;
         match (asked, outcome) {
             (Some(Asked::Sheet), Outcome::Sheet(shown)) => {
                 if let Flow::Sheet { stage, sheet, .. } = &mut lifecycle.flow {
@@ -874,6 +964,14 @@ impl Model {
                 read_recovery = true;
                 notice = Some("You stopped waiting for your earlier contacts.");
             }
+            (Some(Asked::ConnectionChange), Outcome::Done) => {
+                if let Flow::Connection { contact, .. } = &lifecycle.flow {
+                    confirmed = Some(*contact);
+                }
+                close = true;
+                reread = true;
+                notice = Some(crate::words::NEW_KEYS_DONE);
+            }
             (Some(Asked::Check), Outcome::Checked(found)) => {
                 lifecycle.code.zeroize();
                 if let Flow::Check {
@@ -900,6 +998,11 @@ impl Model {
         }
         if read_recovery {
             self.refresh_recovery();
+        }
+        // The notice that the contact moved says nothing the confirmation
+        // did not.
+        if let Some(contact) = confirmed {
+            self.dismiss_moved(contact);
         }
         if let Some(text) = notice {
             self.notice(NoticeKind::Success, text);

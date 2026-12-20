@@ -9,9 +9,9 @@ use std::path::PathBuf;
 use zeroize::Zeroizing;
 
 use crate::data::{
-    BlockedView, ContactView, ConversationView, EvidenceView, IdentityView, InvitationView,
-    MaterialCheckView, MessageView, RecoveryInfo, RequestMode, RequestView, RestoreView,
-    RuntimeEvent, Service, SheetView, TorCheck, TransferView,
+    BlockedView, ConnectionChangeView, ContactView, ConversationView, EvidenceView, IdentityView,
+    InvitationView, MaterialCheckView, MessageView, RecoveryInfo, RequestMode, RequestView,
+    RestoreView, RuntimeEvent, Service, SheetView, TorCheck, TransferView,
 };
 use crate::failure::Failure;
 use crate::ids::{
@@ -125,6 +125,14 @@ pub enum Command {
         contact: UiContactId,
         /// Verified or not.
         verified: bool,
+    },
+    /// Confirm the new connection keys of a contact, as they were shown
+    /// (`docs/PROTOCOL.md` section 11.4, rule 5).
+    ConfirmConnectionChange {
+        /// The record.
+        contact: UiContactId,
+        /// The keys shown.
+        shown: ConnectionChangeView,
     },
     /// Block a contact.
     BlockContact(UiContactId),
@@ -316,6 +324,9 @@ impl fmt::Debug for Command {
             Self::SetContactName { contact, .. } => write!(f, "SetContactName({contact:?})"),
             Self::SetVerified { contact, verified } => {
                 write!(f, "SetVerified({contact:?}, {verified})")
+            }
+            Self::ConfirmConnectionChange { contact, .. } => {
+                write!(f, "ConfirmConnectionChange({contact:?})")
             }
             Self::BlockContact(contact) => write!(f, "BlockContact({contact:?})"),
             Self::RemoveContact(contact) => write!(f, "RemoveContact({contact:?})"),

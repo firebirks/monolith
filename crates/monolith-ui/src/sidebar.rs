@@ -414,6 +414,9 @@ fn conversations(ui: &mut Ui, app: &mut App, narrow: bool) {
                 }
                 ContactStanding::Active => {}
             }
+            if row.new_keys {
+                statuses.push(RowStatus::NewKeys);
+            }
             if row.queued > 0 {
                 statuses.push(RowStatus::Queued);
             }

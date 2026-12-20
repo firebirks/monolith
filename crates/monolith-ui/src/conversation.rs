@@ -20,7 +20,7 @@ use monolith_ui_kit::{Theme, icons, theme};
 use monolith_ui_model::present::Calendar;
 use monolith_ui_model::{
     ContactStanding, Deferral, Dialog, Failure, MessageView, Model, Prose, Room, Status, Thread,
-    TorIndicator, UiContactId, UiMessageId, Waiting, present,
+    TorIndicator, UiContactId, UiMessageId, Waiting, present, words,
 };
 
 use crate::app::App;
@@ -143,6 +143,7 @@ pub(crate) fn show(ui: &mut Ui, app: &mut App, contact: UiContactId) {
         Some(Asked::TryNow) => app.model.deliver_now(contact),
         Some(Asked::Conflict) => app.model.open_conflict(contact),
         Some(Asked::Moved) => app.model.dismiss_moved(contact),
+        Some(Asked::NewKeys) => app.model.open_connection_change(contact),
         None => {}
     }
     app.toast_area = Some(ui.available_rect_before_wrap());
@@ -307,8 +308,8 @@ const BOTH_OPEN: &str = "Messages can be delivered only while Monolith is open o
 /// While Tor is known not to work nothing can be delivered, whatever the
 /// last attempt said; messages are still queued. Otherwise Tor not opening
 /// a stream to the contact is what an offline contact looks like, and is
-/// said as such. While the contact has not accepted, the notice of the
-/// request says enough.
+/// said as such. While the contact has not accepted, or new connection
+/// keys of theirs wait for the user, the notice of that says enough.
 fn deferral_text(
     reason: Option<Deferral>,
     name: &str,
@@ -370,6 +371,8 @@ enum Asked {
     Conflict,
     /// The notice that the contact moved to new keys goes.
     Moved,
+    /// The review of the new connection keys of the contact.
+    NewKeys,
 }
 
 /// A notice under the bar: its key, its tone, its words, and its action
@@ -384,6 +387,7 @@ fn banners(ui: &mut Ui, app: &App, contact: UiContactId, pad: f32) -> Option<Ask
     let ended = view.is_none();
     let waiting = view.is_some_and(|view| !view.accepted);
     let invited = view.is_some_and(|view| view.invitation);
+    let new_keys = view.is_some_and(|view| view.connection_change.is_some());
     let queued = app
         .model
         .conversation(contact)
@@ -448,7 +452,17 @@ fn banners(ui: &mut Ui, app: &App, contact: UiContactId, pad: f32) -> Option<Ask
         )),
         Some(ContactStanding::Active) | None => {}
     }
-    if app.model.moved(contact) {
+    // Until the user confirms them nothing goes either way: this says
+    // what the notices of a move and of a delivery would not.
+    if new_keys {
+        notices.push((
+            "new-keys",
+            Tone::Warning,
+            Prose::default().name(&name).and(words::NEW_KEYS_NOTICE),
+            Some(("Review", Asked::NewKeys)),
+        ));
+    }
+    if app.model.moved(contact) && !new_keys {
         notices.push((
             "moved",
             Tone::Info,
@@ -510,7 +524,7 @@ fn banners(ui: &mut Ui, app: &App, contact: UiContactId, pad: f32) -> Option<Ask
     }
     if queued && !ended {
         let tor_down = app.model.tor_indicator() == TorIndicator::Unavailable;
-        if let Some(mut text) = deferral_text(deferral, &name, tor_down, waiting) {
+        if let Some(mut text) = deferral_text(deferral, &name, tor_down, waiting || new_keys) {
             // Not while Tor is down: the next try waits for Tor. While one
             // is announced, it can be made now.
             let mut action = None;

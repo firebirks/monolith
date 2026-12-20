@@ -1,7 +1,8 @@
 //! The dialogs of the lifecycle of an identity (`docs/IDENTITY_LIFECYCLE.md`
 //! sections 5, 6 and 8): its recovery sheet, a move to new keys, its end,
-//! the end of a restore from a backup, a contact in conflict, and a backup
-//! of the profile.
+//! the end of a restore from a backup, a contact in conflict, a backup of
+//! the profile, and the new connection keys of a contact
+//! (`docs/PROTOCOL.md` section 11.4, rule 5).
 //!
 //! The recovery sheet is a secret. It is shown only once the user asked to
 //! see it, never selectable and never copied, and its QR code lives in the
@@ -66,6 +67,7 @@ pub(super) fn show(ctx: &Context, app: &mut App) {
         Flow::Backup { .. } => backup(ctx, app),
         Flow::Recovery { .. } => super::recovery::recovery(ctx, app),
         Flow::Check { .. } => super::recovery::check(ctx, app),
+        Flow::Connection { .. } => connection_change(ctx, app),
     }
 }
 
@@ -1045,6 +1047,105 @@ fn conflict(ctx: &Context, app: &mut App) {
             error: None,
         });
     } else if done || out.close_requested {
+        close(app);
+    }
+}
+
+// ---- New connection keys of a contact ----
+
+/// The review of the new connection keys of a contact: what they are, why
+/// they come, the code to compare with the contact's own, and what waits
+/// meanwhile. Confirming needs the box, never ticked for the user, and the
+/// button; Not now has the focus, and closing the dialog is Not now.
+fn connection_change(ctx: &Context, app: &mut App) {
+    let theme = theme::current(ctx);
+    let Some(State { busy, error, .. }) = state(app) else {
+        return;
+    };
+    let Some(Flow::Connection {
+        contact,
+        shown,
+        understood,
+    }) = app.model.lifecycle().map(|lifecycle| &lifecycle.flow)
+    else {
+        return;
+    };
+    let (contact, shown, understood) = (*contact, shown.clone(), *understood);
+    let name = app.model.contact_name(contact);
+    let focus = nothing_focused(ctx);
+    let mut ticked = understood;
+    let (mut main, mut later) = (false, false);
+    let out = Modal::new(("connection-change", contact), words::NEW_KEYS_TITLE)
+        .dismissable(!busy)
+        .show(
+            ctx,
+            |ui| {
+                let Some(shown) = &shown else {
+                    paragraph(
+                        ui,
+                        &theme,
+                        &format!("No new keys of {name} wait for your confirmation any more."),
+                    );
+                    error_line(ui, error);
+                    return;
+                };
+                paragraph(ui, &theme, &format!("{name}{}", words::NEW_KEYS));
+                ui.add_space(theme.space.xs);
+                paragraph(ui, &theme, words::NEW_KEYS_WHY);
+                ui.add_space(theme.space.xs);
+                paragraph(ui, &theme, words::NEW_KEYS_CHECK);
+                ui.add_space(theme.space.xs);
+                field_label(ui, &theme, "Connection code");
+                sunken(ui, &theme, |ui| {
+                    ui.add(
+                        Text::new(&shown.code, &theme.text.mono, theme.color.text).selectable(true),
+                    );
+                });
+                ui.add_space(theme.space.xs);
+                if shown.from_card {
+                    bullet(ui, &theme, words::NEW_KEYS_FROM_CARD);
+                }
+                if shown.new_address {
+                    bullet(ui, &theme, words::NEW_KEYS_NEW_ADDRESS);
+                }
+                bullet(ui, &theme, words::NEW_KEYS_MEANWHILE);
+                bullet(ui, &theme, words::NEW_KEYS_LATER);
+                ui.add_space(theme.space.xs);
+                ui.add(
+                    Checkbox::new(&mut ticked, words::NEW_KEYS_UNDERSTOOD)
+                        .enabled(!busy)
+                        .id_salt(("connection-change-understood", contact)),
+                );
+                error_line(ui, error);
+            },
+            |ui| {
+                if shown.is_some() {
+                    main = ui
+                        .add(
+                            Button::primary(words::NEW_KEYS_CONFIRM)
+                                .busy(busy)
+                                .enabled(understood),
+                        )
+                        .clicked();
+                }
+                let way_out = if shown.is_some() {
+                    words::NOT_NOW
+                } else {
+                    "Close"
+                };
+                let back = ui.add(Button::secondary(way_out).enabled(!busy));
+                if focus {
+                    back.request_focus();
+                }
+                later = back.clicked();
+            },
+        );
+    if ticked != understood {
+        app.model.set_understood(ticked);
+    }
+    if main && understood && !busy {
+        app.model.confirm();
+    } else if later || (out.close_requested && !busy) {
         close(app);
     }
 }

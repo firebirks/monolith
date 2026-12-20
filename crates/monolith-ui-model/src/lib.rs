@@ -19,12 +19,12 @@ pub mod words;
 
 pub use data::{
     AttemptOutcome, BackupAgainst, BackupChanges, BackupNeeded, BackupStanding, BlockedView,
-    ContactStanding, ContactView, ConversationView, Deferral, EarlierContact, EarlierStatus,
-    EvidenceView, FirstRound, HeadAgainst, IdentityCheckView, IdentityStanding, IdentityView,
-    InvitationView, KeyChange, LastBackup, Listed, MaterialCheckView, MessageView, ReachedView,
-    Recovery, RecoveryCounts, RecoveryInfo, RequestMode, RequestView, RestoreState, RestoreView,
-    Room, RuntimeEvent, Service, SheetCheckView, SheetMade, SheetStanding, SheetView, Status,
-    TorCheck, TransferReason, TransferStatus, TransferView, UndoneView,
+    ConnectionChangeView, ContactStanding, ContactView, ConversationView, Deferral, EarlierContact,
+    EarlierStatus, EvidenceView, FirstRound, HeadAgainst, IdentityCheckView, IdentityStanding,
+    IdentityView, InvitationView, KeyChange, LastBackup, Listed, MaterialCheckView, MessageView,
+    ReachedView, Recovery, RecoveryCounts, RecoveryInfo, RequestMode, RequestView, RestoreState,
+    RestoreView, Room, RuntimeEvent, Service, SheetCheckView, SheetMade, SheetStanding, SheetView,
+    Status, TorCheck, TransferReason, TransferStatus, TransferView, UndoneView,
 };
 pub use failure::Failure;
 pub use ids::{

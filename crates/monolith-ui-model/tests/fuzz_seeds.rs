@@ -58,6 +58,8 @@ const RECOVERY_INFO: u8 = 19;
 
 // The failure that asks for the confirmation of a recovery.
 const CONFIRMATION_DUE: u8 = 10;
+// The failure of new keys that are not those shown.
+const NOT_THE_CHANGE_SHOWN: u8 = 11;
 
 type Step = (u8, u8, u8, u8, u8);
 
@@ -176,6 +178,31 @@ fn sequence_seeds() -> Vec<(String, Vec<u8>)> {
         (TAKE_NOTICES, 0, 0, 0, 0),
     ]);
 
+    // Identity 0 read with new connection keys of its contacts: the review
+    // closed, then confirmed without and with the box ticked, refused as
+    // keys that changed, which reads the identity again, and confirmed:
+    // commands 7 and 8 are that read and the second confirmation, in an
+    // order the seed does not rely on.
+    let mut new_keys = ready();
+    new_keys[7] = (ANSWER, 3, IDENTITY, 0x80, 0x47);
+    new_keys.extend([
+        (CHECK, 0, 2, 0, 0),
+        (CLOSE, 0, 0, 0, 0),
+        (CHECK, 0, 2, 0, 0),
+        (CONFIRM, 0, 0, 0, 0),
+        (RECOVERY, 0, 2, 1, 0),
+        (CONFIRM, 0, 0, 0, 0),
+        (TAKE_COMMANDS, 0, 0, 0, 0),
+        (ANSWER, 6, FAILED_AS, NOT_THE_CHANGE_SHOWN, 0),
+        (RECOVERY, 0, 2, 1, 0),
+        (CONFIRM, 0, 0, 0, 0),
+        (TAKE_COMMANDS, 0, 0, 0, 0),
+        (ANSWER, 7, DONE, 0, 0),
+        (ANSWER, 8, DONE, 0, 0),
+        (TAKE_COMMANDS, 0, 0, 0, 0),
+        (TAKE_NOTICES, 0, 0, 0, 0),
+    ]);
+
     // One event of each kind, then the runtime stops.
     let mut events = ready();
     for kind in 0..11_u8 {
@@ -196,6 +223,10 @@ fn sequence_seeds() -> Vec<(String, Vec<u8>)> {
         (
             "ui_model_sequence/recovery.bin".to_owned(),
             bytes(&recovery),
+        ),
+        (
+            "ui_model_sequence/new_keys.bin".to_owned(),
+            bytes(&new_keys),
         ),
     ]
 }

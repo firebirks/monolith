@@ -868,6 +868,7 @@ mod tests {
             key_changes: None,
             card_waiting: false,
             waiting: false,
+            connection_change: None,
         };
         assert_eq!(contact_name(&contact), "Contact ABCD");
         let named = ContactView {

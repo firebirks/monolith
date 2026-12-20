@@ -118,6 +118,9 @@ pub enum Failure {
     /// The card of a contact that opens no connection: it must be removed
     /// before it is added again.
     ContactEndedCard,
+    /// The new connection keys of a contact that wait are not the ones
+    /// shown: others arrived meanwhile, or none wait any more.
+    NotTheChangeShown,
     /// A session that saves nothing has no profile to back up.
     NoProfileToBackUp,
     /// The backup file does not open with this passphrase, or is not a
@@ -278,6 +281,10 @@ impl Failure {
             Self::ContactEndedCard => {
                 "Monolith no longer connects to this contact, and a card does not change that. \
                  To add it again, remove it first."
+            }
+            Self::NotTheChangeShown => {
+                "Not confirmed: the new keys of this contact changed while they were shown. \
+                 Nothing changed. Check what is shown now before you confirm."
             }
             Self::NoProfileToBackUp => {
                 "This session saves nothing, so there is no profile to back up."

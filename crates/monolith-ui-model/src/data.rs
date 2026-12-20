@@ -41,6 +41,10 @@ pub struct IdentityView {
     pub backup_needed: BackupNeeded,
     /// A recovery of it can still be undone.
     pub undoable: bool,
+    /// The connection code of the keys it answers with, in groups of four:
+    /// what a contact asked to confirm new keys of it compares with
+    /// [`ConnectionChangeView::code`].
+    pub connection_code: String,
 }
 
 impl fmt::Debug for IdentityView {
@@ -206,6 +210,31 @@ pub struct ContactView {
     pub card_waiting: bool,
     /// It waits in a recovery on this device: not told of the move yet.
     pub waiting: bool,
+    /// New connection keys of the contact that wait for the user's
+    /// confirmation, if some do.
+    pub connection_change: Option<ConnectionChangeView>,
+}
+
+/// New connection keys of a contact that wait for the user's confirmation
+/// (`docs/PROTOCOL.md` section 11.4, rule 5). Until the user confirms
+/// exactly these, nothing is sent either way, and nothing happens if the
+/// user never does. The whole value goes back with the confirmation: keys
+/// that arrived since it was read are not taken.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ConnectionChangeView {
+    /// Their connection code, 24 characters in groups of four: what the
+    /// contact's own device shows of the keys it answers with
+    /// ([`IdentityView::connection_code`]).
+    pub code: String,
+    /// They came with a card the user added for this contact; otherwise
+    /// the contact presented them when it connected.
+    pub from_card: bool,
+    /// Another address comes with them than the one used now.
+    pub new_address: bool,
+    /// The key state of the contact's identity they belong to.
+    pub key_state: u64,
+    /// Their place among the keys of that key state.
+    pub epoch: u64,
 }
 
 impl fmt::Debug for ContactView {
@@ -218,6 +247,7 @@ impl fmt::Debug for ContactView {
             .field("standing", &self.standing)
             .field("key_changes", &self.key_changes)
             .field("waiting", &self.waiting)
+            .field("connection_change", &self.connection_change.is_some())
             .finish_non_exhaustive()
     }
 }

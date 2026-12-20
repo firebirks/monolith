@@ -26,8 +26,8 @@ use monolith_ui_kit::tor_status::TorStatus;
 use monolith_ui_kit::{Button, Icon, icons};
 use monolith_ui_model::present::identity_name;
 use monolith_ui_model::{
-    Dialog, IdentityStanding, KeyChange, Recovery, RequestMode, SHARED_CARD_LABEL, SheetPurpose,
-    UiBlockedId, UiIdentityId, UiInvitationId,
+    Dialog, IdentityStanding, KeyChange, Recovery, RequestMode, RestoreState, SHARED_CARD_LABEL,
+    SheetPurpose, UiBlockedId, UiIdentityId, UiInvitationId, words,
 };
 
 use crate::app::{App, Effect, SettingsPage, ThemeChoice, View};
@@ -481,6 +481,10 @@ struct IdentityCard {
     standing: IdentityStanding,
     /// A change of its connection keys is under way.
     changing: bool,
+    /// Earlier contacts of a recovery on this device wait to be told.
+    telling: bool,
+    /// The connection code of the keys it answers with.
+    connection_code: String,
     /// A session that saves nothing: no sheet outlives it.
     ephemeral: bool,
 }
@@ -539,6 +543,11 @@ fn identities(ui: &mut Ui, app: &mut App, theme: &Theme) {
                 recovery: identity.recovery,
                 standing: identity.standing,
                 changing: identity.key_change != KeyChange::None,
+                telling: matches!(
+                    identity.restore,
+                    RestoreState::Recovered | RestoreState::Telling
+                ),
+                connection_code: identity.connection_code.clone(),
                 ephemeral: app.model.ephemeral(),
                 blocked: slice.map_or_else(Vec::new, |slice| {
                     slice
@@ -618,6 +627,28 @@ fn identity_card(
             ui.add(Fingerprint::new(&card.fingerprint).color(theme.color.text_secondary));
         });
     });
+    // What a contact asked to confirm new keys of this identity compares
+    // (`docs/PROTOCOL.md` section 11.4, rule 5).
+    if card.standing != IdentityStanding::Ended {
+        ui.add_space(theme.space.xs);
+        ui.horizontal_wrapped(|ui| {
+            text(
+                ui,
+                "Connection code",
+                &theme.text.body_strong,
+                theme.color.text,
+            );
+            ui.add(
+                Text::new(
+                    &card.connection_code,
+                    &theme.text.mono,
+                    theme.color.text_secondary,
+                )
+                .selectable(true),
+            );
+        });
+        caption(ui, theme, words::CONNECTION_CODE);
+    }
     ui.add_space(theme.space.xs);
 
     let mut mode = card.mode.unwrap_or(RequestMode::Invitation);
@@ -819,8 +850,11 @@ fn recovery_rows(ui: &mut Ui, theme: &Theme, card: &IdentityCard, action: &mut O
         let usable =
             card.standing == IdentityStanding::Active && card.recovery != Recovery::Declined;
         if usable {
+            // Both wait for the change of connection keys to end (P-2):
+            // the row says why, and what ends it.
+            let waits = words::not_while_changing(card.telling);
             let description = if card.changing {
-                "Not now: your contacts are still being moved to your last new keys."
+                waits
             } else {
                 "Replace the keys of this identity. Needs your newest recovery sheet."
             };
@@ -835,14 +869,16 @@ fn recovery_rows(ui: &mut Ui, theme: &Theme, card: &IdentityCard, action: &mut O
             }
             let ending = rows.row(
                 SettingsRow::new(("end-identity", id), "End this identity")
-                    .description(
+                    .description(if card.changing {
+                        waits
+                    } else {
                         "Tell your contacts it is over, for good. Needs your newest recovery \
-                         sheet.",
-                    )
+                         sheet."
+                    })
                     .icon(icons::BAN)
                     .danger(),
             );
-            if ending.clicked() {
+            if ending.clicked() && !card.changing {
                 *action = Some(Action::End(id));
             }
         }

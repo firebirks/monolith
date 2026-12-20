@@ -50,6 +50,7 @@ fn identity_view(
         last_backup: None,
         backup_needed,
         undoable: matches!(restore, RestoreState::Recovered),
+        connection_code: String::new(),
     }
 }
 
@@ -66,6 +67,7 @@ fn carol() -> ContactView {
         key_changes: Some(0),
         card_waiting: false,
         waiting: false,
+        connection_change: None,
     }
 }
 

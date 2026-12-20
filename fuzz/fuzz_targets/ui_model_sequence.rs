@@ -3,7 +3,8 @@
 //! conversation, opening, confirming and closing dialogs, drafts and
 //! sends, the steps of a recovery on the device (its details, the end of
 //! the wait, the confirmation before the first show, Later, the
-//! dismissals, the check of a backup), and every kind of update the bridge
+//! dismissals, the check of a backup), the review of new connection keys of
+//! a contact and their confirmation, and every kind of update the bridge
 //! makes (`Started`, `Done` with any command number and many outcomes,
 //! every `RuntimeEvent`, `Stopped`), with `take_commands` and
 //! `take_notices` between them.
@@ -13,7 +14,8 @@
 //! every command taken carries handles of one identity, is numbered above
 //! the commands before it, and uses only handles of the pools below; and
 //! the commands and notices of the whole sequence stay within a constant
-//! times the number of steps. An answer to a number that was never issued,
+//! times the number of steps; a review of new keys has its box ticked
+//! only while keys are shown. An answer to a number that was never issued,
 //! or already answered, changes nothing: everything the public accessors
 //! of the model show (phase, identities, and per identity its contacts,
 //! conversations, requests, invitations, threads with their messages and
@@ -38,10 +40,10 @@ use std::collections::BTreeSet;
 use libfuzzer_sys::fuzz_target;
 use monolith_ui_model::data::{Deferral, Service, Status, TorCheck, TransferStatus, TransferView};
 use monolith_ui_model::{
-    BlockedView, Command, CommandId, ContactView, ConversationView, Dialog, Failure,
-    IdentitySnapshot, IdentityView, InvitationView, MessageView, Model, Outcome, Phase,
-    ProfileOnDisk, RequestMode, RequestView, RuntimeEvent, Selection, SidebarRow, TorIndicator,
-    UiBlockedId, UiContactId, UiIdentityId, UiInvitationId, UiMessageId, UiRequestId,
+    BlockedView, Command, CommandId, ConnectionChangeView, ContactView, ConversationView, Dialog,
+    Failure, Flow, IdentitySnapshot, IdentityView, InvitationView, Lifecycle, MessageView, Model,
+    Outcome, Phase, ProfileOnDisk, RequestMode, RequestView, RuntimeEvent, Selection, SidebarRow,
+    TorIndicator, UiBlockedId, UiContactId, UiIdentityId, UiInvitationId, UiMessageId, UiRequestId,
     UiTransferId, Update,
 };
 use zeroize::Zeroizing;
@@ -104,6 +106,7 @@ fn identity_view(i: u8, flags: u8) -> IdentityView {
             monolith_ui_model::BackupNeeded::Postponed,
         ][usize::from(flags >> 5) % 3],
         undoable: flags & 0x80 != 0,
+        connection_code: String::new(),
     }
 }
 
@@ -120,6 +123,13 @@ fn contact_view(i: u8, k: u8, flags: u8) -> ContactView {
         key_changes: None,
         card_waiting: false,
         waiting: flags & 32 != 0,
+        connection_change: (flags & 64 != 0).then(|| ConnectionChangeView {
+            code: format!("K{}{} AAAA BBBB CCCC DDDD EEEE", i % 2, k % 3),
+            from_card: flags & 1 != 0,
+            new_address: flags & 2 != 0,
+            key_state: u64::from(k % 3),
+            epoch: 1,
+        }),
     }
 }
 
@@ -267,7 +277,8 @@ fn failure(n: u8) -> Failure {
         Failure::NoSuchTransfer,
         Failure::FileExists,
         Failure::ConfirmationDue,
-    ][usize::from(n) % 11]
+        Failure::NotTheChangeShown,
+    ][usize::from(n) % 12]
 }
 
 /// The details of a recovery: some contacts waiting, maybe.
@@ -564,6 +575,7 @@ fn identities_of(command: &Command) -> Vec<UiIdentityId> {
         | Command::RemoveContact(contact)
         | Command::DeleteConversation(contact)
         | Command::DeliverNow(contact)
+        | Command::ConfirmConnectionChange { contact, .. }
         | Command::Conflict(contact) => vec![contact.identity()],
         Command::InvitationCard(invitation)
         | Command::RevokeInvitation { invitation, .. } => vec![invitation.identity()],
@@ -749,6 +761,15 @@ fn observe(model: &Model) -> Observed {
 
 /// What must hold after any step.
 fn check(model: &Model) {
+    if let Some(Lifecycle {
+        flow: Flow::Connection {
+            shown, understood, ..
+        },
+        ..
+    }) = model.lifecycle()
+    {
+        assert!(!understood || shown.is_some(), "keys ticked that are not shown");
+    }
     if let Some(current) = model.current() {
         assert!(
             model.identities().iter().any(|view| view.id == current),
@@ -951,6 +972,7 @@ fuzz_target!(|data: &[u8]| {
                     *passphrase = Zeroizing::new(["", "pass"][usize::from(c) % 2].to_owned());
                 }
             }
+            _ if action == 26 && b & 2 != 0 => model.open_connection_change(contact(a, c)),
             _ => model.shut_down(),
         }
         check(&model);

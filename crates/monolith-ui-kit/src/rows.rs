@@ -182,6 +182,9 @@ pub enum RowStatus {
     /// The contact's identity ended, or its history cannot be followed:
     /// nothing can be sent to it.
     Closed,
+    /// New connection keys of the contact wait for the user's
+    /// confirmation: nothing goes either way until then.
+    NewKeys,
 }
 
 impl RowStatus {
@@ -194,6 +197,7 @@ impl RowStatus {
             Self::Queued => icons::CLOCK,
             Self::Conflict => icons::TRIANGLE_ALERT,
             Self::Closed => icons::BAN,
+            Self::NewKeys => icons::KEY_ROUND,
         }
     }
 
@@ -207,6 +211,7 @@ impl RowStatus {
             Self::Queued => "messages queued",
             Self::Conflict => "two versions of their identity",
             Self::Closed => "nothing can be sent",
+            Self::NewKeys => "new keys to confirm",
         }
     }
 

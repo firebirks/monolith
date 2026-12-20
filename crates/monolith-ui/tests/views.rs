@@ -1458,7 +1458,8 @@ fn the_invitation_of_the_shared_card_is_listed_first_as_that_card() {
 
 #[test]
 fn an_identity_that_blocked_nobody_says_so_in_one_line() {
-    let window = Window::new("settings-identities", Vec2::new(1180.0, 2000.0));
+    // Tall enough for both identities with their connection codes.
+    let window = Window::new("settings-identities", Vec2::new(1180.0, 2400.0));
     assert_eq!(window.count("Nobody is blocked."), 2);
     assert!(!window.shows(BLOCKED));
     assert!(!window.shows("Unblock"));
@@ -1572,8 +1573,9 @@ const UNTIL_REVOKED: &str = "can send you a request until you revoke it";
 
 #[test]
 fn under_nobody_no_text_says_that_an_invitation_brings_a_request() {
-    // The personal identity is set to Nobody; Work is not.
-    let mut window = Window::new("settings-nobody", Vec2::new(1180.0, 2000.0));
+    // The personal identity is set to Nobody; Work is not. Tall enough for
+    // both identities with their connection codes.
+    let mut window = Window::new("settings-nobody", Vec2::new(1180.0, 2400.0));
     assert_eq!(
         window.count_part(NOBODY_INVITATIONS),
         1,
@@ -2932,5 +2934,102 @@ fn every_lifecycle_screen_fits_the_smallest_window_without_losing_its_actions() 
     ] {
         let window = Window::new(name, SMALLEST);
         assert!(window.shows(action), "{name}: {:#?}", window.shown());
+    }
+}
+
+#[test]
+fn new_connection_keys_of_a_contact_are_said_in_words_and_confirmed_only_once_ticked() {
+    // P-4 (`docs/STAGE4_1_RECOVERY.md` section 4.7, criterion 29): the
+    // conversation and the details say in words that new keys wait, and
+    // the list marks the row with its own icon; the review shows the code
+    // to compare; "Confirm new keys" does nothing until the box is ticked;
+    // the focus, and with it Enter, is on "Not now", which confirms
+    // nothing; ticked, exactly the change shown is confirmed.
+    let window = Window::new("contact-new-keys", WIDE);
+    assert!(
+        window.shows_part(words::NEW_KEYS_NOTICE.trim_start()),
+        "{:#?}",
+        window.shown()
+    );
+    assert!(window.shows(&icons::KEY_ROUND.char().to_string()));
+    assert!(!window.shows_part("moved to new keys"));
+    let window = Window::new("contact-details-new-keys", WIDE);
+    assert!(
+        window.shows("New connection keys wait for your confirmation."),
+        "{:#?}",
+        window.shown()
+    );
+
+    let mut window = Window::new("dialog-new-keys", WIDE);
+    let _ = window.answer(|_| None);
+    assert!(
+        window.shows("M3XQ 7KWT 2RPL 9NZB 4HDV 6CJF"),
+        "{:#?}",
+        window.shown()
+    );
+    assert!(window.shows_part(words::NEW_KEYS_MEANWHILE));
+    assert!(!window.shows_part(words::NEW_KEYS_FROM_CARD));
+    window.click(words::NEW_KEYS_CONFIRM);
+    assert!(window.answer(|_| None).is_empty());
+    window.press(Key::Enter);
+    assert!(window.answer(|_| None).is_empty());
+    assert!(
+        !window.shows(words::NEW_KEYS_CONFIRM),
+        "{:#?}",
+        window.shown()
+    );
+    assert!(window.shows_part(words::NEW_KEYS_NOTICE.trim_start()));
+
+    let mut window = Window::new("dialog-new-keys", WIDE);
+    let _ = window.answer(|_| None);
+    window.click(words::NEW_KEYS_UNDERSTOOD);
+    window.click(words::NEW_KEYS_CONFIRM);
+    let asked = window.answer(|_| Some(Outcome::Done));
+    assert!(
+        asked.iter().any(|command| matches!(
+            command,
+            Command::ConfirmConnectionChange { contact, shown }
+                if *contact == alice() && shown.code == "M3XQ 7KWT 2RPL 9NZB 4HDV 6CJF"
+        )),
+        "{asked:?}"
+    );
+
+    // With a card, and a change that went while it was shown.
+    let window = Window::new("dialog-new-keys-card", WIDE);
+    assert!(
+        window.shows_part(words::NEW_KEYS_FROM_CARD),
+        "{:#?}",
+        window.shown()
+    );
+    assert!(window.shows_part(words::NEW_KEYS_NEW_ADDRESS));
+    let window = Window::new("dialog-new-keys-changed", WIDE);
+    assert!(
+        window.shows_part("the new keys of this contact changed while they were shown"),
+        "{:#?}",
+        window.shown()
+    );
+}
+
+#[test]
+fn the_mark_of_new_keys_says_the_words_of_the_model() {
+    assert_eq!(
+        monolith_ui_kit::rows::RowStatus::NewKeys.label(),
+        words::NEW_KEYS_MARK
+    );
+}
+
+#[test]
+fn a_move_or_the_end_says_why_it_waits_while_the_connection_keys_change() {
+    // P-2 (criterion 30): the rows of the settings say why, and the end is
+    // not offered.
+    for (name, said) in [
+        ("settings-telling", words::NOT_WHILE_TELLING),
+        ("settings-changing", words::NOT_WHILE_MOVING),
+    ] {
+        let mut window = Window::new(name, Vec2::new(1180.0, 2400.0));
+        assert!(window.shows_part(said), "{name}: {:#?}", window.shown());
+        assert!(window.shows("Connection code"), "{name}");
+        window.click("End this identity");
+        assert!(window.app.model.lifecycle().is_none(), "{name}");
     }
 }

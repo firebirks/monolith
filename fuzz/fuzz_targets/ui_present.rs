@@ -119,6 +119,7 @@ fn check_names(name: &str, fingerprint: &str, no_name: bool) {
         key_changes: None,
         card_waiting: false,
         waiting: false,
+        connection_change: None,
     };
     let shown = contact_name(&contact);
     match &local {
@@ -140,6 +141,7 @@ fn check_names(name: &str, fingerprint: &str, no_name: bool) {
         last_backup: None,
         backup_needed: monolith_ui_model::BackupNeeded::None,
         undoable: false,
+        connection_code: String::new(),
     };
     let shown = identity_name(&identity);
     match &local {
