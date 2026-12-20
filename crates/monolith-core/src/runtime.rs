@@ -674,6 +674,9 @@ impl<B: TorBackend + 'static> Inner<B> {
             }
         }
         self.schedule_transfers(&runtime);
+        // A change of connection keys whose condition came to hold with no
+        // session to see it, such as a contact that ended, goes on.
+        self.advance_change(&identity);
         let inner = self.clone();
         let watched = runtime;
         self.spawn(async move { inner.follow_closing(watched).await });
@@ -2283,7 +2286,8 @@ impl<B: TorBackend + 'static> Runtime<B> {
     }
 
     /// Blocks or deletes the contact of the record `contact`, and closes
-    /// its sessions, which also ends its scheduler.
+    /// its sessions, which also ends its scheduler. A change of connection
+    /// keys then waits for it no more.
     async fn end_record(
         &self,
         identity: &IdentityId,
@@ -2311,6 +2315,10 @@ impl<B: TorBackend + 'static> Runtime<B> {
                 // Its transfers stop: cancelled for a block, gone with a
                 // deletion, without a word to the peer.
                 inner.contact_transfers_ended(&held, contact, !block).await;
+                // A change of connection keys no longer waits for it: it
+                // may go on now (`docs/DESIGN_QUESTIONS.md` P4-10), and no
+                // later session of another contact would say so.
+                inner.advance_change(&held.identity);
                 Ok(())
             })
             .await

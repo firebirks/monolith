@@ -1281,6 +1281,152 @@ fn new_keys_of_a_change_ended_without_a_recovery_are_confirmed_the_same_way() {
 }
 
 #[test]
+fn a_change_of_keys_goes_on_once_the_contact_it_waits_for_is_removed() {
+    // `docs/DESIGN_QUESTIONS.md` P4-10: a change of connection keys
+    // switches once every accepted contact was sent the new keys, and ends
+    // once every one connected with them. Carol never comes back; once the
+    // user removes her, nothing more is waited for, and the change goes on
+    // and ends with Bob alone: the identity can then end or move again
+    // (`docs/STAGE4_1_IMPLEMENTATION.md`, P-2).
+    run_paused(async {
+        let network = MockNetwork::new();
+        let alice = Peer::new(&network).await;
+        let bob = Peer::new(&network).await;
+        let carol = Peer::new(&network).await;
+        let (at_bob, bob_at_alice) = befriend_runtimes(&alice, &bob).await;
+        let (at_carol, _) = befriend_runtimes(&alice, &carol).await;
+        carol.runtime.shutdown(Duration::from_secs(5)).await;
+        alice
+            .runtime
+            .local_identity(&alice.id)
+            .unwrap()
+            .begin_change()
+            .await
+            .unwrap();
+        // Bob is sent the new keys; Carol cannot be.
+        let _ = alice.runtime.close_sessions(&alice.id, &at_bob);
+        alice.runtime.connect(&alice.id, &at_bob).unwrap();
+        tokio::time::sleep(Duration::from_secs(1200)).await;
+        assert_eq!(alice.summary().key_change, KeyChange::Announcing);
+        alice
+            .runtime
+            .delete_contact(&alice.id, &at_carol)
+            .await
+            .unwrap();
+        let _ = alice.runtime.close_sessions(&alice.id, &at_bob);
+        let _ = alice.runtime.connect(&alice.id, &at_bob);
+        until(|| alice.summary().key_change == KeyChange::Switched).await;
+        // Bob then connects with the new keys, and the change ends.
+        let _ = alice.runtime.close_sessions(&alice.id, &at_bob);
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        bob.runtime.connect(&bob.id, &bob_at_alice).unwrap();
+        until(|| alice.summary().key_change == KeyChange::None).await;
+        bob.runtime.shutdown(Duration::from_secs(5)).await;
+        alice.runtime.shutdown(Duration::from_secs(5)).await;
+    });
+}
+
+#[test]
+fn a_switched_change_of_keys_ends_once_the_contact_it_waits_for_is_removed() {
+    // As above, once the change switched: Bob and Carol were both sent the
+    // new keys, Bob connected with them, Carol never comes back. Removing
+    // her leaves nothing to wait for.
+    run_paused(async {
+        let network = MockNetwork::new();
+        let alice = Peer::new(&network).await;
+        let bob = Peer::new(&network).await;
+        let carol = Peer::new(&network).await;
+        let (at_bob, bob_at_alice) = befriend_runtimes(&alice, &bob).await;
+        let (at_carol, _) = befriend_runtimes(&alice, &carol).await;
+        let local = alice.runtime.local_identity(&alice.id).unwrap();
+        let bob_identity = *bob.runtime.local_identity(&bob.id).unwrap().identity();
+        local.begin_change().await.unwrap();
+        for contact in [&at_bob, &at_carol] {
+            let _ = alice.runtime.close_sessions(&alice.id, contact);
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            alice.runtime.connect(&alice.id, contact).unwrap();
+            tokio::time::sleep(Duration::from_secs(600)).await;
+        }
+        until(|| alice.summary().key_change == KeyChange::Switched).await;
+        carol.runtime.shutdown(Duration::from_secs(5)).await;
+        let _ = alice.runtime.close_sessions(&alice.id, &at_bob);
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        bob.runtime.connect(&bob.id, &bob_at_alice).unwrap();
+        until(|| {
+            local
+                .contact(&bob_identity)
+                .is_some_and(|view| view.successor_promoted)
+        })
+        .await;
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        assert_eq!(alice.summary().key_change, KeyChange::Switched);
+        alice
+            .runtime
+            .delete_contact(&alice.id, &at_carol)
+            .await
+            .unwrap();
+        // No session is needed for that.
+        until(|| alice.summary().key_change == KeyChange::None).await;
+        bob.runtime.shutdown(Duration::from_secs(5)).await;
+        alice.runtime.shutdown(Duration::from_secs(5)).await;
+    });
+}
+
+#[test]
+fn a_change_of_keys_due_while_nothing_watched_ends_when_the_profile_opens() {
+    // The condition of a change can come to hold with no session to see
+    // it. A runtime that takes no step on its own leaves the change
+    // switched, with Bob, its only contact, sent and using the new keys;
+    // the profile opened again ends it at once, with no session.
+    run_paused(async {
+        let network = MockNetwork::new();
+        let dir = MemoryDir::new();
+        let installation =
+            Installation::create(Box::new(dir.clone()), &passphrase(), KdfParams::FLOOR).unwrap();
+        let by_hand = RuntimeOptions {
+            key_changes_by_hand: true,
+            ..options()
+        };
+        let runtime = Runtime::start(installation, network.backend(), Budgets::new(), by_hand);
+        let id = runtime.create_identity(None).await.unwrap();
+        until(|| runtime.service_state(&id) == Ok(ServiceState::Available)).await;
+        let alice = Peer { runtime, id };
+        let bob = Peer::new(&network).await;
+        let (at_bob, bob_at_alice) = befriend_runtimes(&alice, &bob).await;
+        let local = alice.runtime.local_identity(&alice.id).unwrap();
+        let bob_identity = *bob.runtime.local_identity(&bob.id).unwrap().identity();
+        local.begin_change().await.unwrap();
+        let _ = alice.runtime.close_sessions(&alice.id, &at_bob);
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        alice.runtime.connect(&alice.id, &at_bob).unwrap();
+        until(|| {
+            local
+                .contact(&bob_identity)
+                .is_some_and(|view| view.successor_announced)
+        })
+        .await;
+        let change = local.change_id().unwrap();
+        assert!(local.switch_change(change, false).await.unwrap());
+        let _ = alice.runtime.close_sessions(&alice.id, &at_bob);
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        bob.runtime.connect(&bob.id, &bob_at_alice).unwrap();
+        until(|| {
+            local
+                .contact(&bob_identity)
+                .is_some_and(|view| view.successor_promoted)
+        })
+        .await;
+        drop(local);
+        assert_eq!(alice.summary().key_change, KeyChange::Switched);
+        bob.runtime.shutdown(Duration::from_secs(5)).await;
+        let id = close(alice).await;
+        let (alice, _) = open(&network, &dir, id).await;
+        until(|| alice.summary().key_change == KeyChange::None).await;
+        alice.runtime.shutdown(Duration::from_secs(5)).await;
+    });
+}
+
+#[test]
 fn the_last_backup_is_described_against_the_state_now() {
     // `docs/STAGE4_1_RECOVERY.md` section 10 and RD6: no record of a
     // backup, then one that matches; a contact added and a move to new
