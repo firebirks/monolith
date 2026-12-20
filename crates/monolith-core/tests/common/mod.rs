@@ -344,7 +344,7 @@ pub async fn node_signing(network: &MockNetwork, seed: u8, transport: u8, epoch:
         declined: Vec::new(),
     };
     let dir = MemoryDir::new();
-    let passphrase = Passphrase::new("signing node").unwrap();
+    let passphrase = Passphrase::new(SIGNING_PASSPHRASE).unwrap();
     let contents = Contents {
         identities: vec![stored],
     };
@@ -363,6 +363,43 @@ pub async fn node_signing(network: &MockNetwork, seed: u8, transport: u8, epoch:
         .publish_onion(KeySource::Existing {
             secret: monolith_tor::OnionServiceSecret::from_bytes(&[seed; 64]),
             expected: endpoint,
+        })
+        .await
+        .unwrap();
+    Node {
+        installation,
+        identity,
+        tor,
+        service,
+        budgets: Budgets::new(),
+    }
+}
+
+/// The passphrase of the vault of a node made by [`node_signing`].
+pub const SIGNING_PASSPHRASE: &str = "signing node";
+
+/// A copy of the vault of `node`, made by [`node_signing`]: a backup of its
+/// profile as it is now.
+pub fn backup_of(node: &Node) -> Vec<u8> {
+    node.installation.backup().unwrap().unwrap()
+}
+
+/// The node of `seed` restored from `backup`, a copy of the vault of a node
+/// of the same seed made by [`node_signing`] ([`backup_of`]), on another
+/// device: its identity is restoring, with the contacts the copy holds,
+/// and answers at the fixed endpoint of `seed`. The node the copy was made
+/// from must no longer answer there.
+pub async fn node_from_backup(network: &MockNetwork, seed: u8, backup: &[u8]) -> Node {
+    let passphrase = Passphrase::new(SIGNING_PASSPHRASE).unwrap();
+    let (installation, _) =
+        Installation::restore_backup(Box::new(MemoryDir::new()), backup, &passphrase).unwrap();
+    let identity = installation.identities()[0].clone();
+    assert!(identity.is_restoring());
+    let tor = network.backend();
+    let service = tor
+        .publish_onion(KeySource::Existing {
+            secret: monolith_tor::OnionServiceSecret::from_bytes(&[seed; 64]),
+            expected: fixed_endpoint(seed),
         })
         .await
         .unwrap();

@@ -197,6 +197,11 @@ struct ContactRecord {
     /// The local change of transport keys whose new keys this contact
     /// confirmed a session with. It counts only for that change.
     promoted: Option<ChangeId>,
+    /// The record was made while the local identity was restored from a
+    /// backup: it holds only what this device gave it, so its admission of
+    /// the backup's credential shows no head (`docs/PROTOCOL.md` section
+    /// 19.3, RD3).
+    since_restore: bool,
 }
 
 /// Which step of a local change of transport keys a contact made.
@@ -428,6 +433,9 @@ pub(crate) struct ContactStore {
     owner: Arc<Owner>,
     /// The number of the next contact record this store makes.
     instances: AtomicU64,
+    /// The local identity was restored from a backup and has not finished
+    /// its recovery: a record made now is made since the restore.
+    restored: AtomicBool,
     /// Steps a test runs at named points, with the identity of the slot
     /// at hand, until one returns true: to place another operation exactly
     /// there.
@@ -452,6 +460,7 @@ impl ContactStore {
             quota,
             closed: AtomicBool::new(false),
             instances: AtomicU64::new(0),
+            restored: AtomicBool::new(false),
             owner: Arc::new(Owner),
             #[cfg(test)]
             hooks: Mutex::new(HashMap::new()),
@@ -542,6 +551,32 @@ impl ContactStore {
     /// deleted, blocked or made again, or on a session withdrawn meanwhile,
     /// counts for nothing. The caller holds the keys of the identity, with
     /// `change` in progress.
+    /// Whether records made from now on are made since a restore of the
+    /// local identity: while it restores.
+    pub(crate) fn set_restored(&self, restored: bool) {
+        self.restored.store(restored, Ordering::SeqCst);
+    }
+
+    /// Every record held now is one of the backup the local identity was
+    /// restored from: the user says that it was (`mark_restoring`).
+    pub(crate) fn all_of_the_backup(&self) {
+        for slot in lock(&self.slots).values() {
+            if let Record::Contact(contact) = &mut lock(&slot.0).record {
+                contact.since_restore = false;
+            }
+        }
+    }
+
+    /// Returns true if `identity` is a contact of the backup the local
+    /// identity was restored from: a contact whose record was not made
+    /// since the restore.
+    pub(crate) fn of_the_backup(&self, identity: &Identity) -> bool {
+        let slot = lock(&self.slots).get(identity).cloned();
+        slot.is_some_and(|slot| {
+            matches!(&lock(&slot.0).record, Record::Contact(contact) if !contact.since_restore)
+        })
+    }
+
     pub(crate) fn mark_announced_on(
         &self,
         credential: &VerifiedCredential,
@@ -655,6 +690,7 @@ impl ContactStore {
                         // with them, read back with it.
                         announced: change.filter(|_| stored.announced),
                         promoted: change.filter(|_| stored.promoted),
+                        since_restore: false,
                     })),
                 )?;
                 counts.contacts = counts.contacts.saturating_add(1);
@@ -1143,6 +1179,7 @@ impl ContactStore {
                         alias: None,
                         announced: None,
                         promoted: None,
+                        since_restore: self.restored.load(Ordering::SeqCst),
                     }));
                     if !self.replace_record(&mut entry.record, next, By::Peer) {
                         return Err(StoreError::Full);
@@ -1397,6 +1434,7 @@ impl ContactStore {
                 alias: None,
                 announced: None,
                 promoted: None,
+                since_restore: self.restored.load(Ordering::SeqCst),
             }));
             if !self.replace_record(&mut entry.record, next, By::Peer) {
                 return Err(StoreError::Full);

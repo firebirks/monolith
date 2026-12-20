@@ -15,8 +15,8 @@
 mod common;
 
 use common::{
-    befriend, confirm_both, connect, fixed_endpoint, history, node, node_fixed, node_in,
-    node_signing, run, step,
+    backup_of, befriend, confirm_both, connect, fixed_endpoint, history, node, node_fixed,
+    node_from_backup, node_in, node_signing, run, step,
 };
 use monolith_core::contacts::StoreError;
 use monolith_core::identity::{ChangeState, Installation, KitStanding, ReadKit};
@@ -186,8 +186,9 @@ fn a_restored_identity_learns_its_head_from_a_contact_and_rotates_with_the_last_
         let (at_alice, at_bob) = connect(&alice, &mut bob).await;
         drop((at_alice.unwrap(), at_bob.unwrap()));
         let head = alice.identity.log();
-        // The device is lost. A backup from before the rotation is restored
-        // on another one, with Bob in it.
+        // The device is lost. A backup from before the rotation, which holds
+        // no contact, is restored on another one, and Bob is added again
+        // from his card (case 16 of `docs/STAGE4_1_RECOVERY.md`).
         drop(alice);
         let backup = node_fixed(
             Installation::ephemeral(),
@@ -223,6 +224,7 @@ fn a_restored_identity_learns_its_head_from_a_contact_and_rotates_with_the_last_
         }
         assert_eq!(pages, 1);
         assert_eq!(backup.identity.log(), head);
+        // Pages show a head, from any contact: they hold the signed events.
         assert_eq!(backup.identity.restore_progress(), vec![(bob.id(), 2)]);
         assert!(backup.identity.is_restoring());
         // The kit of the inception was used by the rotation Bob showed.
@@ -253,6 +255,83 @@ fn a_restored_identity_learns_its_head_from_a_contact_and_rotates_with_the_last_
             backup.identity.credential().transport_commitment()
         );
         assert_eq!(backup.identity.kit(), KitStanding::Waiting);
+    });
+}
+
+#[test]
+fn a_session_a_contact_opened_shows_no_head_to_a_restored_identity() {
+    // Observation O2 of `docs/STAGE4_FRONTENDS.md` section 23.3 (case 8 of
+    // `docs/STAGE4_1_RECOVERY.md`): a contact of the backup that opens the
+    // session itself admits nothing of the device's, and shows nothing of
+    // what it holds (`docs/PROTOCOL.md` section 4.7). The same contact,
+    // admitting a session the device opened with the backup's credential,
+    // shows the head of the backup.
+    run(async {
+        let network = MockNetwork::new();
+        let alice = node_signing(&network, 1, 1, 1).await;
+        let mut carol = node(&network, 3).await;
+        befriend(&alice, &mut carol).await;
+        let copy = backup_of(&alice);
+        drop(alice);
+        let mut backup = node_from_backup(&network, 1, &copy).await;
+        let (at_carol, at_backup) = confirm_both(&carol, &mut backup).await;
+        drop((at_carol, at_backup));
+        assert!(backup.identity.restore_progress().is_empty());
+        let refused = backup.identity.finish_restoring(&first_kit(1)).await;
+        assert!(matches!(refused, Err(StoreError::NotNow)), "{refused:?}");
+        let (at_backup, at_carol) = confirm_both(&backup, &mut carol).await;
+        drop((at_backup, at_carol));
+        assert_eq!(backup.identity.restore_progress(), vec![(carol.id(), 1)]);
+        backup
+            .identity
+            .finish_restoring(&first_kit(1))
+            .await
+            .unwrap();
+        assert!(!backup.identity.is_restoring());
+    });
+}
+
+#[test]
+fn a_contact_added_since_the_restore_shows_no_head_by_its_admission() {
+    // Observation O1 (cases 1 and 14): a contact added while the identity
+    // restores holds only what the device gave it. Its admission of a
+    // session the device opened shows no head, and the recovery is not
+    // finished on its strength.
+    run(async {
+        let network = MockNetwork::new();
+        let alice = node_signing(&network, 1, 1, 1).await;
+        let copy = backup_of(&alice);
+        drop(alice);
+        let backup = node_from_backup(&network, 1, &copy).await;
+        let mut dave = node(&network, 4).await;
+        befriend(&backup, &mut dave).await;
+        let (at_backup, at_dave) = confirm_both(&backup, &mut dave).await;
+        drop((at_backup, at_dave));
+        assert!(backup.identity.restore_progress().is_empty());
+        let refused = backup.identity.finish_restoring(&first_kit(1)).await;
+        assert!(matches!(refused, Err(StoreError::NotNow)), "{refused:?}");
+        assert!(backup.identity.is_restoring());
+    });
+}
+
+#[test]
+fn the_contacts_held_when_the_user_marks_a_restore_are_those_of_the_backup() {
+    // The user says that the identity was restored from a backup
+    // (`docs/IDENTITY_LIFECYCLE.md` section 6.2, step 1): the contacts it
+    // holds then came with the backup, and their admission shows its head;
+    // a contact added afterwards does not.
+    run(async {
+        let network = MockNetwork::new();
+        let alice = node_signing(&network, 1, 1, 1).await;
+        let mut carol = node(&network, 3).await;
+        befriend(&alice, &mut carol).await;
+        alice.identity.mark_restoring().await.unwrap();
+        let mut dave = node(&network, 4).await;
+        befriend(&alice, &mut dave).await;
+        assert!(alice.identity.restore_progress().is_empty());
+        let (at_alice, at_carol) = confirm_both(&alice, &mut carol).await;
+        drop((at_alice, at_carol));
+        assert_eq!(alice.identity.restore_progress(), vec![(carol.id(), 1)]);
     });
 }
 
@@ -306,6 +385,8 @@ fn a_second_history_marks_the_contact_in_conflict_for_good_and_ends_its_sessions
         befriend(&alice, &mut bob).await;
         befriend(&alice, &mut carol).await;
         let id = alice.id();
+        // A copy of her profile, with both contacts in it.
+        let copy = backup_of(&alice);
         // Alice rotates and tells Bob; a session under her new head stays
         // open.
         alice.identity.rotate(&first_kit(1)).await.unwrap();
@@ -315,18 +396,10 @@ fn a_second_history_marks_the_contact_in_conflict_for_good_and_ends_its_sessions
         assert_eq!(held.log().unwrap().count(), 2);
         assert!(!at_bob.link.is_withdrawn());
         drop(alice);
-        // The backup learns from Carol a log of one event, and rotates with
-        // the kit of the inception: another event 1.
-        let backup = node_fixed(
-            Installation::ephemeral(),
-            &network,
-            1,
-            1,
-            1,
-            fixed_endpoint(1),
-        )
-        .await;
-        backup.identity.import(&carol.card()).await.unwrap();
+        // The backup learns from Carol, a contact it holds, a log of one
+        // event on a session it opened, and rotates with the kit of the
+        // inception: another event 1.
+        let backup = node_from_backup(&network, 1, &copy).await;
         let (backup_link, carol_link) = confirm_both(&backup, &mut carol).await;
         drop((backup_link, carol_link));
         assert_eq!(backup.identity.restore_progress(), vec![(carol.id(), 1)]);
@@ -338,7 +411,6 @@ fn a_second_history_marks_the_contact_in_conflict_for_good_and_ends_its_sessions
         assert_eq!(backup.identity.log().count(), 2);
         // It dials Bob: its pages show the other event 1. Bob marks the
         // identity, admits nothing, and the session he had with it ends.
-        backup.identity.import(&bob.card()).await.unwrap();
         let (_, at_bob_again) = connect(&backup, &mut bob).await;
         assert!(at_bob_again.is_err());
         let held = bob.identity.contact(&id).unwrap().held.unwrap();

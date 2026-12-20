@@ -30,6 +30,7 @@ use monolith_protocol::ProtocolError;
 use monolith_protocol::body::MessageId;
 use monolith_protocol::card::InvitationCapability;
 use monolith_protocol::contact::RequestMode;
+use monolith_protocol::duplicate::Initiator;
 use monolith_protocol::limits::{
     INVITATION_CAPABILITY_LEN, MAX_CONTACT_SESSIONS, MAX_INBOUND_HANDSHAKES, MAX_LOCAL_IDENTITIES,
     MAX_UNKNOWN_SESSIONS,
@@ -556,6 +557,9 @@ pub struct SessionRef<'a> {
     pub(crate) local: &'a Card,
     /// The withdrawal of its link.
     pub(crate) withdrawal: &'a Withdrawal,
+    /// Which side opened it: only a session this device opened shows what
+    /// the contact holds (`docs/PROTOCOL.md` sections 4.7 and 19.3).
+    pub(crate) initiator: Initiator,
 }
 
 /// What to do to reach a contact: the card to fetch the credential with,
@@ -656,6 +660,7 @@ impl LocalIdentity {
             contacts,
             invitations,
         } = parts;
+        contacts.set_restored(keys.restoring);
         Self {
             identity: keys.log.identity(),
             id,
@@ -1132,18 +1137,20 @@ impl LocalIdentity {
             // other. It is made in the step that finds the session standing
             // for the contact it was admitted for.
             let mut keys = lock(&self.keys);
-            if keys.restoring {
-                // A contact admitted the backup's credential: it holds the
-                // log up to the state of that credential (section 19.3,
-                // condition 2).
-                let count = keys
-                    .parties()
-                    .find(|party| party.card() == *session.local)
-                    .map(|party| party.log().count());
-                if let Some(count) = count {
-                    let shown = keys.reached.entry(*session.peer.identity()).or_insert(0);
-                    *shown = (*shown).max(count);
-                }
+            if keys.restoring
+                && session.initiator == Initiator::Local
+                && keys.party.card() == *session.local
+                && self.contacts.of_the_backup(session.peer.identity())
+            {
+                // A contact of the backup admitted a session this device
+                // opened with the backup's credential: it holds the log up to
+                // the state of that credential (section 19.3, condition 2).
+                // A session the contact opened shows nothing of what it
+                // holds (section 4.7), and a contact added since the restore
+                // holds only what this device gave it.
+                let count = keys.party.log().count();
+                let shown = keys.reached.entry(*session.peer.identity()).or_insert(0);
+                *shown = (*shown).max(count);
             }
             if let Some(change) = keys
                 .change
@@ -2265,6 +2272,10 @@ impl LocalIdentity {
             keys.reached.clear();
             keys.change = None;
             keys.party = party;
+            // The contacts held now are those of the backup; one added
+            // from now on holds only what this device gives it.
+            self.contacts.all_of_the_backup();
+            self.contacts.set_restored(true);
             self.durability.bump()
         };
         self.commit(generation).await
@@ -2382,6 +2393,7 @@ impl LocalIdentity {
                 };
                 keys.restoring = false;
                 keys.reached.clear();
+                self.contacts.set_restored(false);
                 let generation = self.durability.bump();
                 keys.before = Some((previous, generation));
                 Ok((generation, credential))
@@ -4346,6 +4358,7 @@ mod tests {
             log: None,
             update: None,
             withdrawal,
+            initiator: Initiator::Local,
             applied: core::sync::atomic::AtomicBool::new(false),
         };
         let applied = run(identity.apply(&arrived)).unwrap();
@@ -4396,6 +4409,7 @@ mod tests {
                 log: None,
                 update: None,
                 withdrawal: withdrawal.clone(),
+                initiator: Initiator::Local,
                 applied: core::sync::atomic::AtomicBool::new(false),
             };
             // The link is dropped.

@@ -66,6 +66,7 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::time::Instant;
 
 use monolith_identity::v1::{Identity, KeyLog};
+use monolith_protocol::duplicate::Initiator;
 use monolith_protocol::limits::FRAME_WRITE_TIMEOUT;
 use monolith_protocol::v1::body::{EndpointUpdate, Message};
 use monolith_protocol::v1::limits::MAX_STORED_EVENTS_PER_CONTACT;
@@ -218,6 +219,8 @@ pub struct Arrived {
     /// held, and that waited for this answer (section 8.8).
     pub(crate) update: Option<EndpointUpdate>,
     pub(crate) withdrawal: Withdrawal,
+    /// Which side opened the session.
+    pub(crate) initiator: Initiator,
     /// Set by the first application.
     pub(crate) applied: AtomicBool,
 }
@@ -234,6 +237,7 @@ impl Arrived {
             peer: &self.peer,
             local: &self.local,
             withdrawal: &self.withdrawal,
+            initiator: self.initiator,
         }
     }
 
@@ -1247,6 +1251,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Link<S> {
             peer: self.session.peer_credential(),
             local: self.session.local_card(),
             withdrawal: &self.withdrawal,
+            initiator: self.session.initiator(),
         }
     }
 
@@ -1495,6 +1500,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Link<S> {
             log: self.session.peer_log().cloned(),
             update,
             withdrawal: self.withdrawal.clone(),
+            initiator: self.session.initiator(),
             applied: AtomicBool::new(false),
         })
     }

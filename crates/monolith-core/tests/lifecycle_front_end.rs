@@ -24,7 +24,7 @@ use std::io::Cursor;
 use std::path::PathBuf;
 
 use common::{
-    befriend, confirm_both, connect, fixed_endpoint, history, node, node_fixed, node_in,
+    backup_of, befriend, confirm_both, connect, history, node, node_from_backup, node_in,
     node_signing, run, run_paused,
 };
 use monolith_core::api::{
@@ -419,27 +419,18 @@ fn a_contact_in_conflict_shows_the_two_events_and_can_only_be_removed() {
         befriend(&alice, &mut bob).await;
         befriend(&alice, &mut carol).await;
         let id = alice.id();
+        let copy = backup_of(&alice);
         let first = || ReadKit::Typed(RecoveryKit::from_secret(history(1).kit.secret()).unwrap());
         alice.identity.rotate(&first()).await.unwrap();
         let (at_alice, at_bob) = connect(&alice, &mut bob).await;
         drop((at_alice.unwrap(), at_bob.unwrap()));
         let held_digest = alice.identity.log().events()[1].digest();
         drop(alice);
-        let backup = node_fixed(
-            Installation::ephemeral(),
-            &network,
-            1,
-            1,
-            1,
-            fixed_endpoint(1),
-        )
-        .await;
-        backup.identity.import(&carol.card()).await.unwrap();
+        let backup = node_from_backup(&network, 1, &copy).await;
         let (backup_link, carol_link) = confirm_both(&backup, &mut carol).await;
         drop((backup_link, carol_link));
         backup.identity.finish_restoring(&first()).await.unwrap();
         let other_digest = backup.identity.log().events()[1].digest();
-        backup.identity.import(&bob.card()).await.unwrap();
         let (_, at_bob) = connect(&backup, &mut bob).await;
         assert!(at_bob.is_err());
         let card = backup.identity.card().to_text().to_string();
