@@ -838,3 +838,79 @@ fn the_confirmation_is_kept_across_a_restart() {
         assert_eq!(again.identity.pending_contacts(), vec![bob.id()]);
     });
 }
+
+#[test]
+fn the_change_of_keys_never_ends_by_itself_while_a_contact_is_pending() {
+    // `docs/STAGE4_1_RECOVERY.md` section 4.5: the wait ends only when the
+    // user says so. Bob, the only accepted contact, is told and confirms
+    // the new keys; Dave, a requested contact, is still pending: the end
+    // of the change is not due.
+    run(async {
+        let network = MockNetwork::new();
+        let alice = node_signing(&network, 1, 1, 1).await;
+        let mut bob = node(&network, 2).await;
+        befriend(&alice, &mut bob).await;
+        let dave = node(&network, 4).await;
+        alice.identity.import(&dave.card()).await.unwrap();
+        let copy = backup_of(&alice);
+        drop(alice);
+        let mut backup = node_from_backup(&network, 1, &copy).await;
+        backup
+            .identity
+            .finish_restoring(&first_kit(1))
+            .await
+            .unwrap();
+        assert_eq!(backup.identity.pending_contacts().len(), 2);
+        backup.identity.begin_round().await.unwrap();
+        backup.identity.count_attempt(&bob.id()).await.unwrap();
+        backup.identity.count_attempt(&dave.id()).await.unwrap();
+        assert!(show(&backup, &mut bob).await);
+        // Bob dials the new keys and confirms them on the session.
+        let links = confirm_both(&bob, &mut backup).await;
+        drop(links);
+        assert!(
+            backup
+                .identity
+                .contact(&bob.id())
+                .unwrap()
+                .successor_promoted
+        );
+        assert_eq!(backup.identity.pending_contacts(), vec![dave.id()]);
+        let change = backup.identity.change_id().unwrap();
+        assert!(!backup.identity.finish_change(change, false).await.unwrap());
+        assert_eq!(backup.identity.change(), ChangeState::Switched);
+        // The user ends the wait: Dave is no longer waited for.
+        assert!(backup.identity.finish_change(change, true).await.unwrap());
+        assert_eq!(
+            backup.identity.recovery_records().summary,
+            Some(RecoverySummary {
+                told: 1,
+                removed: 0,
+                not_waited: 1
+            })
+        );
+    });
+}
+
+#[test]
+fn the_wait_cannot_be_ended_while_the_identity_is_in_conflict_with_itself() {
+    // T6b shows nothing more to a pending contact; ending the wait would.
+    run(async {
+        let network = MockNetwork::new();
+        let (backup, mut bob, mut carol, _) = recovered_with_a_used_kit(&network).await;
+        backup.identity.begin_round().await.unwrap();
+        backup.identity.count_attempt(&bob.id()).await.unwrap();
+        backup.identity.count_attempt(&carol.id()).await.unwrap();
+        assert!(show(&backup, &mut carol).await);
+        pages(&backup, &mut bob).await;
+        assert!(backup.identity.own_conflict().is_some());
+        let change = backup.identity.change_id().unwrap();
+        let refused = backup.identity.finish_change(change, true).await;
+        assert!(matches!(refused, Err(StoreError::NotNow)), "{refused:?}");
+        assert_eq!(backup.identity.pending_contacts(), vec![bob.id()]);
+        // Deleting the pending contact ends the recovery; the change can
+        // then end.
+        backup.identity.delete(&bob.id()).await.unwrap();
+        assert!(backup.identity.finish_change(change, true).await.unwrap());
+    });
+}

@@ -2757,6 +2757,13 @@ impl LocalIdentity {
     /// could lose. The holder of a card of the old keys can still fetch the
     /// credential (section 18.2). The condition is read with the keys
     /// held. Returns false if it is not due yet.
+    ///
+    /// While contacts are pending after a recovery on this device, only the
+    /// user ends the change, and with it the wait for them (T9,
+    /// `docs/STAGE4_1_RECOVERY.md` section 4.5): never when every accepted
+    /// contact confirmed, and never while the identity is in conflict with
+    /// itself, which shows nothing more to a pending contact; that is
+    /// refused with [`StoreError::NotNow`].
     pub async fn finish_change(&self, change: ChangeId, force: bool) -> Result<bool, StoreError> {
         self.check_open()?;
         let named = change;
@@ -2770,7 +2777,12 @@ impl LocalIdentity {
             if change.id != named {
                 return Ok(false);
             }
-            let due = force || self.contacts.every_accepted(change.id, Progress::Promoted);
+            let recovering = keys.records.open.is_some();
+            if force && recovering && keys.conflict.is_some() {
+                return Err(StoreError::NotNow);
+            }
+            let due = force
+                || (!recovering && self.contacts.every_accepted(change.id, Progress::Promoted));
             if !due || !change.switched_by(durable) {
                 return Ok(false);
             }

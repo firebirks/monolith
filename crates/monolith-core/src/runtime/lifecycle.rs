@@ -354,14 +354,27 @@ impl<B: TorBackend + 'static> Runtime<B> {
     /// that was not sent the new keys, or never confirmed a session with
     /// them, no longer reaches the identity until it fetches its card's
     /// credential again. Nothing happens when no change is in progress.
+    ///
+    /// While earlier contacts are pending after a recovery on this device,
+    /// this is the end of the wait for them (T9,
+    /// `docs/STAGE4_1_RECOVERY.md` section 4.5), which the front end
+    /// confirms first with the list of [`Self::pending_contacts`]: they
+    /// are no longer pending, what was kept to reach them the old way is
+    /// erased, and they are dialed with the new keys, which their users
+    /// confirm (`docs/PROTOCOL.md` section 11.4, rule 5). Refused with
+    /// [`CommandError::NotNow`] while the identity is in conflict with
+    /// itself.
     pub async fn finish_key_change(&self, identity: &IdentityId) -> Result<(), CommandError> {
         let held = self.held(identity)?;
+        let asking = self.clone();
+        let id = *identity;
         self.inner
             .detached(async move {
                 let local = &held.identity;
                 let Some(change) = local.change_id() else {
                     return Ok(());
                 };
+                let waited = !local.pending_contacts().is_empty();
                 local
                     .switch_change(change, true)
                     .await
@@ -370,11 +383,30 @@ impl<B: TorBackend + 'static> Runtime<B> {
                 local
                     .finish_change(change, true)
                     .await
-                    .map(drop)
-                    .map_err(store_error)
+                    .map_err(store_error)?;
+                // The contacts that were pending are reached with the new
+                // keys now, as any contact that missed the switch.
+                if waited {
+                    let _ = asking.ask_contacts(&id);
+                }
+                Ok(())
             })
             .await
             .unwrap_or(Err(CommandError::ShuttingDown))
+    }
+
+    /// The earlier contacts of `identity` that are pending after a
+    /// recovery on this device (`docs/STAGE4_1_RECOVERY.md` section 4.5),
+    /// by their records: the list the confirmation of the end of the wait
+    /// shows. Empty when none is.
+    pub fn pending_contacts(&self, identity: &IdentityId) -> Result<Vec<ContactId>, CommandError> {
+        let held = self.held(identity)?;
+        Ok(held
+            .identity
+            .pending_contacts()
+            .iter()
+            .filter_map(|peer| held.identity.contact_id(peer))
+            .collect())
     }
 
     /// The two events that put the record `contact` of `identity` in
