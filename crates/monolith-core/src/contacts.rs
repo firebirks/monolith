@@ -128,6 +128,11 @@ pub enum StoreError {
     /// identity committed to: the event that left that state used it, and
     /// it signs nothing more (`docs/PROTOCOL.md` section 19.3).
     UsedKit,
+    /// The identity was recovered on this device, contacts are pending,
+    /// and nothing signed since the restore was shown: the operation would
+    /// show the new state, and waits for the user's confirmation
+    /// (`docs/STAGE4_1_RECOVERY.md` section 4.3). Nothing changed.
+    ConfirmationDue,
 }
 
 impl fmt::Display for StoreError {
@@ -148,6 +153,7 @@ impl fmt::Display for StoreError {
             Self::NotNow => f.write_str("not possible for this identity now"),
             Self::WrongKit => f.write_str("not the recovery kit of this identity"),
             Self::UsedKit => f.write_str("a recovery kit used already"),
+            Self::ConfirmationDue => f.write_str("waits for the confirmation of the recovery"),
         }
     }
 }

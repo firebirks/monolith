@@ -338,6 +338,7 @@ fn store_error(error: StoreError) -> CommandError {
             | monolith_protocol::v1::V1Error::NotKept,
         ) => CommandError::ContactEnded,
         StoreError::NotNow => CommandError::NotNow,
+        StoreError::ConfirmationDue => CommandError::ConfirmationDue,
         _ => CommandError::Storage,
     }
 }
@@ -1991,14 +1992,38 @@ impl<B: TorBackend + 'static> Runtime<B> {
     }
 
     /// The card of `identity` in its text form, without a capability.
+    /// Fails with [`CommandError::ConfirmationDue`] while the identity,
+    /// recovered on this device, waits for the user's confirmation before
+    /// it shows its new state (`docs/STAGE4_1_RECOVERY.md` section 4.3).
     pub fn own_card(&self, identity: &IdentityId) -> Result<String, CommandError> {
         Ok(self
             .held(identity)?
             .identity
-            .card()
+            .card_to_show()
+            .map_err(store_error)?
             .to_text()
             .as_str()
             .to_owned())
+    }
+
+    /// Returns true while `identity`, recovered on this device, waits for
+    /// the user's confirmation before an operation shows its new state
+    /// (`docs/STAGE4_1_RECOVERY.md` section 4.3): showing, saving, copying
+    /// or printing its card or an invitation, adding a contact by its card,
+    /// accepting a request.
+    pub fn confirmation_due(&self, identity: &IdentityId) -> Result<bool, CommandError> {
+        Ok(self.held(identity)?.identity.confirmation_due())
+    }
+
+    /// The user confirmed that the new state of `identity` may be shown
+    /// (`docs/STAGE4_1_RECOVERY.md` section 4.3): no later operation of
+    /// this recovery asks again. Durable when this returns.
+    pub async fn confirm_recovery(&self, identity: &IdentityId) -> Result<(), CommandError> {
+        let held = self.held(identity)?;
+        self.inner
+            .detached(async move { held.identity.confirm_recovery().await.map_err(store_error) })
+            .await
+            .unwrap_or(Err(CommandError::ShuttingDown))
     }
 
     /// Imports a contact card given in its text form. Returns the contact

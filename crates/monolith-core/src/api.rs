@@ -270,9 +270,8 @@ pub enum SheetError {
     Used,
     /// The identity cannot do this now: no sheet waits (to check or
     /// decline one), it restores or it does not (to move to new keys, to
-    /// end it, to finish a recovery), it ended, it is in conflict, no
-    /// contact showed it its log yet, or a change of its connection keys
-    /// is in progress.
+    /// end it, to finish a recovery), it ended, it is in conflict, or a
+    /// change of its connection keys is in progress.
     NotNow,
     /// The profile has no room for it.
     Full,
@@ -439,6 +438,11 @@ pub enum CommandError {
     ContactEnded,
     /// The local identity cannot do this now (it ended, or restores).
     NotNow,
+    /// The identity was recovered on this device and its earlier contacts
+    /// are not told yet: the operation would show its new state, and the
+    /// user has to confirm that first (`docs/STAGE4_1_RECOVERY.md` section
+    /// 4.3). Nothing changed.
+    ConfirmationDue,
 }
 
 impl fmt::Display for CommandError {
@@ -459,6 +463,7 @@ impl fmt::Display for CommandError {
             Self::NotBlocked => "not blocked",
             Self::ContactEnded => "the contact opens no session",
             Self::NotNow => "not now",
+            Self::ConfirmationDue => "the recovery waits for the user's confirmation",
         })
     }
 }

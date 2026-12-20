@@ -17,7 +17,7 @@ mod common;
 
 use common::{
     Node, backup_of, befriend, confirm_both, connect, history, node, node_from_backup,
-    node_from_backup_in, node_reopened, node_signing, run, step,
+    node_from_backup_in, node_reopened, node_signing, request, request_of, run, step,
 };
 use monolith_core::contacts::StoreError;
 use monolith_core::identity::{ChangeState, KitStanding, ReadKit};
@@ -389,8 +389,10 @@ fn a_pending_contact_removed_while_another_waits_leaves_only_a_digest_and_is_pen
                 .removed
                 .is_empty()
         );
-        // A contact that never was pending is not made pending.
+        // A contact that never was pending is not made pending; adding it
+        // waits for the confirmation of section 4.3.
         let dave = node(&network, 4).await;
+        backup.identity.confirm_recovery().await.unwrap();
         backup.identity.import(&dave.card()).await.unwrap();
         assert_eq!(backup.identity.pending_contacts().len(), 2);
     });
@@ -681,5 +683,158 @@ fn a_restart_while_contacts_are_pending_keeps_the_fetch_rule() {
         let _ = connect(&dave, &mut again).await;
         assert_eq!(active_credential_of(&dave, &again), None);
         assert!(learned_by(&dave, &again).is_none());
+    });
+}
+
+#[test]
+fn an_operation_that_would_show_the_new_state_waits_for_the_confirmation() {
+    // RD2 (`docs/STAGE4_1_RECOVERY.md` section 4.3): while contacts are
+    // pending and nothing was shown, showing the card or an invitation,
+    // adding a contact by its card and accepting a request are refused
+    // until the user confirms, with nothing changed; adding a contact whose
+    // digest is kept asks nothing.
+    run(async {
+        let network = MockNetwork::new();
+        let (mut backup, contacts) = restored_with(&network, &[2, 3]).await;
+        let carol = &contacts[1];
+        // Dave asks for contact while the identity restores; it considers
+        // requests from strangers.
+        backup
+            .identity
+            .set_request_mode(monolith_protocol::contact::RequestMode::Open)
+            .await
+            .unwrap();
+        let dave = node(&network, 4).await;
+        dave.identity.import(&backup.card()).await.unwrap();
+        let (at_dave, at_backup) = connect(&dave, &mut backup).await;
+        let (mut at_dave, mut at_backup) = (at_dave.unwrap(), at_backup.unwrap());
+        at_dave
+            .link
+            .send(&request(&dave.card(), None))
+            .await
+            .unwrap();
+        let received = at_backup.link.receive().await.unwrap();
+        let applied = backup.identity.apply(&received).await.unwrap();
+        assert_eq!(applied.request, Some(Ok(())));
+        drop((at_dave, at_backup));
+        backup
+            .identity
+            .finish_restoring(&first_kit(1))
+            .await
+            .unwrap();
+        assert!(backup.identity.confirmation_due());
+        let refused = backup.identity.card_to_show();
+        assert!(
+            matches!(refused, Err(StoreError::ConfirmationDue)),
+            "{refused:?}"
+        );
+        let refused = backup.identity.create_invitation(None).await;
+        assert!(
+            matches!(refused, Err(StoreError::ConfirmationDue)),
+            "{refused:?}"
+        );
+        assert!(backup.identity.invitations().is_empty());
+        let erin = node(&network, 5).await;
+        let refused = backup.identity.import(&erin.card()).await;
+        assert!(
+            matches!(refused, Err(StoreError::ConfirmationDue)),
+            "{refused:?}"
+        );
+        assert!(backup.identity.contact(&erin.id()).is_none());
+        let request = request_of(&backup.identity, &dave.id());
+        let refused = backup.identity.accept_request(request).await;
+        assert!(
+            matches!(refused, Err(StoreError::ConfirmationDue)),
+            "{refused:?}"
+        );
+        assert_eq!(backup.identity.requests().len(), 1);
+        // A contact removed while another is pending, added again, asks
+        // nothing: it is pending again and is shown nothing new.
+        backup.identity.delete(&carol.id()).await.unwrap();
+        backup.identity.import(&carol.card()).await.unwrap();
+        assert!(backup.identity.confirmation_due());
+        assert!(!backup.identity.recovery_records().open.unwrap().shown);
+        // Confirmed: `shown` is written, the operations go on, and nothing
+        // asks again.
+        backup.identity.confirm_recovery().await.unwrap();
+        assert!(!backup.identity.confirmation_due());
+        assert!(backup.identity.recovery_records().open.unwrap().shown);
+        assert_eq!(backup.identity.pending_contacts().len(), 2);
+        assert_eq!(backup.identity.card_to_show().unwrap(), backup.card());
+        backup.identity.create_invitation(None).await.unwrap();
+        backup.identity.import(&erin.card()).await.unwrap();
+        backup.identity.accept_request(request).await.unwrap();
+        backup.identity.confirm_recovery().await.unwrap();
+    });
+}
+
+#[test]
+fn no_confirmation_is_due_without_a_contact_pending_or_once_one_was_shown() {
+    run(async {
+        let network = MockNetwork::new();
+        let (backup, _) = restored_with(&network, &[]).await;
+        assert!(!backup.identity.confirmation_due());
+        backup
+            .identity
+            .finish_restoring(&first_kit(1))
+            .await
+            .unwrap();
+        assert!(!backup.identity.confirmation_due());
+        backup.identity.card_to_show().unwrap();
+        drop(backup);
+        let network = MockNetwork::new();
+        let (backup, mut contacts) = restored_with(&network, &[2]).await;
+        // A restoring identity shows only the backup's state.
+        assert!(!backup.identity.confirmation_due());
+        backup
+            .identity
+            .finish_restoring(&first_kit(1))
+            .await
+            .unwrap();
+        backup.identity.begin_round().await.unwrap();
+        backup
+            .identity
+            .count_attempt(&contacts[0].id())
+            .await
+            .unwrap();
+        // A show sets `shown`: nothing asks afterwards.
+        let mut bob = contacts.remove(0);
+        let (a_link, _b_link) = confirm_both(&backup, &mut bob).await;
+        assert!(
+            backup
+                .identity
+                .begin_show(a_link.session_ref())
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(!backup.identity.confirmation_due());
+    });
+}
+
+#[test]
+fn the_confirmation_is_kept_across_a_restart() {
+    run(async {
+        let network = MockNetwork::new();
+        let alice = node_signing(&network, 1, 1, 1).await;
+        let mut bob = node(&network, 2).await;
+        befriend(&alice, &mut bob).await;
+        let copy = backup_of(&alice);
+        drop(alice);
+        let dir = MemoryDir::new();
+        let backup = node_from_backup_in(&network, 1, &copy, dir.clone()).await;
+        backup
+            .identity
+            .finish_restoring(&first_kit(1))
+            .await
+            .unwrap();
+        drop(backup);
+        let again = node_reopened(&network, 1, dir.clone()).await;
+        assert!(again.identity.confirmation_due());
+        again.identity.confirm_recovery().await.unwrap();
+        drop(again);
+        let again = node_reopened(&network, 1, dir).await;
+        assert!(!again.identity.confirmation_due());
+        assert_eq!(again.identity.pending_contacts(), vec![bob.id()]);
     });
 }

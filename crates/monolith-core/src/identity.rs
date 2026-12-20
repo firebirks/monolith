@@ -410,6 +410,34 @@ impl Keys {
             && durable >= self.telling.shown_at
     }
 
+    /// The user's confirmation is due before anything shows the new state
+    /// (`docs/STAGE4_1_RECOVERY.md` section 4.3): the identity was
+    /// recovered on this device, contacts are pending (a record of the
+    /// recovery is open only while one is), and nothing signed since the
+    /// restore was shown.
+    fn confirmation_due(&self) -> bool {
+        !self.restoring && self.records.open.as_ref().is_some_and(|open| !open.shown)
+    }
+
+    /// The digest of `identity` is kept: a pending contact the user removed
+    /// while another was pending (`docs/STAGE4_1_RECOVERY.md` section 11.2).
+    fn digest_kept(&self, identity: &Identity) -> bool {
+        self.records.open.as_ref().is_some_and(|open| {
+            let digest = open.digest_of(identity.as_bytes());
+            open.removed.contains(&digest)
+        })
+    }
+
+    /// Refuses an operation that would show the new state while the
+    /// confirmation is due.
+    fn refuse_unconfirmed(&self) -> Result<(), StoreError> {
+        if self.confirmation_due() {
+            Err(StoreError::ConfirmationDue)
+        } else {
+            Ok(())
+        }
+    }
+
     /// Signs nothing: the identity is restoring, abandoned, or its
     /// authority keys are gone.
     fn signs_nothing(&self) -> bool {
@@ -805,6 +833,43 @@ impl LocalIdentity {
         lock(&self.keys).answering(durable).card()
     }
 
+    /// [`Self::card`], for the user to show, save, copy or print. Refused
+    /// with [`StoreError::ConfirmationDue`] while the identity, recovered
+    /// on this device, waits for the user's confirmation before it shows
+    /// its new state (`docs/STAGE4_1_RECOVERY.md` section 4.3).
+    pub fn card_to_show(&self) -> Result<Card, StoreError> {
+        let durable = self.durability.durable();
+        let keys = lock(&self.keys);
+        keys.refuse_unconfirmed()?;
+        Ok(keys.answering(durable).card())
+    }
+
+    /// Returns true while the identity, recovered on this device, waits for
+    /// the user's confirmation before an operation shows its new state:
+    /// contacts are pending and nothing signed since the restore was shown
+    /// (`docs/STAGE4_1_RECOVERY.md` section 4.3).
+    pub fn confirmation_due(&self) -> bool {
+        lock(&self.keys).confirmation_due()
+    }
+
+    /// The user confirmed that the new state may be shown
+    /// (`docs/STAGE4_1_RECOVERY.md` section 4.3): `shown` is written, and no
+    /// later operation of this recovery asks again, since a later event
+    /// found can then no longer undo it (T6b instead of T6a). Nothing else
+    /// changes: no contact is told by this. Durable when this returns; a
+    /// confirmation that is not due changes nothing.
+    pub async fn confirm_recovery(&self) -> Result<(), StoreError> {
+        self.check_open()?;
+        let generation = {
+            let mut keys = lock(&self.keys);
+            if !keys.confirmation_due() {
+                return Ok(());
+            }
+            self.mark_shown(&mut keys)
+        };
+        self.commit(generation).await
+    }
+
     /// The credential the identity answers with.
     pub fn credential(&self) -> VerifiedCredential {
         let durable = self.durability.durable();
@@ -1002,6 +1067,17 @@ impl LocalIdentity {
             // yet; one that ends leaves none to match.
             let recovering = lock(&self.keys).records.open.is_some();
             let mut keys = recovering.then(|| lock(&self.keys));
+            // A new contact would be given the new state: the confirmation
+            // of section 4.3 comes first. A contact held already, or one
+            // whose digest is kept (R), is shown nothing new.
+            if let Some(keys) = keys.as_ref() {
+                if keys.confirmation_due()
+                    && self.contacts.contact_id(card.identity()).is_none()
+                    && !keys.digest_kept(card.identity())
+                {
+                    return Err(StoreError::ConfirmationDue);
+                }
+            }
             // The queue is locked across the change of the record and the
             // removal of the sender's request, so that a request queued
             // after this, for a record changed again, is not taken out.
@@ -2158,6 +2234,11 @@ impl LocalIdentity {
     /// returns.
     pub async fn accept_request(&self, request: RequestId) -> Result<(), StoreError> {
         let generation = self.answer_request(request, |pending, keys| {
+            // The new contact would be given the new state, unless its
+            // digest is kept (R): the confirmation of section 4.3 first.
+            if keys.confirmation_due() && !keys.digest_kept(pending.identity()) {
+                return Err(StoreError::ConfirmationDue);
+            }
             let generation = self
                 .contacts
                 .accept_request(&pending.credential, &pending.log)?;
@@ -2226,6 +2307,9 @@ impl LocalIdentity {
         reuse: bool,
     ) -> Result<(InvitationId, Card), StoreError> {
         self.check_open()?;
+        // Its card carries the new state: the confirmation of section 4.3
+        // comes first, before anything is written.
+        lock(&self.keys).refuse_unconfirmed()?;
         let capability = InvitationCapability::from_bytes(*random::<INVITATION_CAPABILITY_LEN>()?);
         let (id, generation) = {
             let mut invitations = lock(&self.invitations);
@@ -2259,6 +2343,7 @@ impl LocalIdentity {
         if self.is_closed() {
             return Err(StoreError::Failed);
         }
+        lock(&self.keys).refuse_unconfirmed()?;
         let durable = self.durability.durable();
         let capability = lock(&self.invitations)
             .capability(id, durable)
