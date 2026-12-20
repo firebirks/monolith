@@ -1281,6 +1281,88 @@ fn new_keys_of_a_change_ended_without_a_recovery_are_confirmed_the_same_way() {
 }
 
 #[test]
+fn new_keys_from_a_card_imported_for_an_accepted_contact_are_confirmed_the_same_way() {
+    // `docs/PROTOCOL.md` section 11.4, rule 5, case 36 of
+    // `docs/STAGE4_1_RECOVERY.md`: Bob missed a change of Alice's keys and
+    // imports her new card into the record he holds. The import confirms
+    // nothing: the keys wait as keys from a card, and nothing is
+    // delivered. Confirmed as shown, the same record and conversation go
+    // on.
+    run_paused(async {
+        let network = MockNetwork::new();
+        let alice = Peer::new(&network).await;
+        let (bob, bob_dir) = persistent(&network).await;
+        let (at_alice, at_bob) = befriend_runtimes(&alice, &bob).await;
+        let bob_id = close(bob).await;
+        alice
+            .runtime
+            .local_identity(&alice.id)
+            .unwrap()
+            .begin_change()
+            .await
+            .unwrap();
+        alice.runtime.finish_key_change(&alice.id).await.unwrap();
+        alice
+            .runtime
+            .send_message(&alice.id, &at_alice, "from my new keys")
+            .await
+            .unwrap();
+        let new_card = alice.runtime.own_card(&alice.id).unwrap();
+
+        let (bob, _) = open(&network, &bob_dir, bob_id).await;
+        bob.runtime.add_contact(&bob.id, &new_card).await.unwrap();
+        assert_eq!(bob.runtime.contacts(&bob.id).unwrap().len(), 1);
+        let _ = bob.runtime.connect(&bob.id, &at_bob);
+        until(|| {
+            contact(&bob.runtime, &bob.id, &at_bob)
+                .connection_change
+                .is_some_and(|keys| keys.from_card)
+        })
+        .await;
+        let shown = contact(&bob.runtime, &bob.id, &at_bob)
+            .connection_change
+            .unwrap();
+        assert_eq!(shown.code, alice.summary().connection_code);
+        assert!(!shown.new_address);
+        tokio::time::sleep(Duration::from_secs(1200)).await;
+        assert_eq!(
+            status_of(&alice.runtime, &alice.id, &at_alice, "from my new keys"),
+            Some(MessageStatus::Queued)
+        );
+        // The same keys, shown as not from a card, are not the change shown.
+        let mut other = shown.clone();
+        other.from_card = false;
+        assert_eq!(
+            bob.runtime
+                .confirm_connection_change(&bob.id, &at_bob, &other)
+                .await,
+            Err(CommandError::NotTheChangeShown)
+        );
+
+        bob.runtime
+            .confirm_connection_change(&bob.id, &at_bob, &shown)
+            .await
+            .unwrap();
+        assert_eq!(
+            contact(&bob.runtime, &bob.id, &at_bob).connection_change,
+            None
+        );
+        until(|| {
+            status_of(&bob.runtime, &bob.id, &at_bob, "from my new keys")
+                == Some(MessageStatus::Received)
+        })
+        .await;
+        assert_eq!(bob.runtime.contacts(&bob.id).unwrap().len(), 1);
+        assert_eq!(
+            texts_of(&bob.runtime, &bob.id, &at_bob),
+            ["hello", "from my new keys"]
+        );
+        bob.runtime.shutdown(Duration::from_secs(5)).await;
+        alice.runtime.shutdown(Duration::from_secs(5)).await;
+    });
+}
+
+#[test]
 fn a_change_of_keys_goes_on_once_the_contact_it_waits_for_is_removed() {
     // `docs/DESIGN_QUESTIONS.md` P4-10: a change of connection keys
     // switches once every accepted contact was sent the new keys, and ends
