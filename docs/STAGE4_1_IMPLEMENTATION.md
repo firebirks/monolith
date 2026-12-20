@@ -540,8 +540,10 @@ phases were not run in this stage.
 
 Rendered with `cargo run -p monolith-ui --features fixtures --example
 screens -- <dir>`: every scene at 1180 by 760, 820 by 600 and 760 by
-520, light and dark, 798 pictures, in the review archive. Twelve scenes
-are new (72 pictures):
+520, light and dark, 798 pictures. The review archive holds those of
+the 65 scenes of the lifecycle and of the recovery, 390 pictures; the
+command above makes the rest. Twelve scenes are new (72 pictures, all in
+the archive):
 
 | Scene | What it shows |
 | --- | --- |
@@ -823,11 +825,12 @@ ADR 0021 is in the scope of PQ-2 (`THREAT_MODEL.md` section 12.2, item
 ## 19. Review archive
 
 Outside the repository, `monolith-stage4_1-review-<commit>.zip`, where
-`<commit>` is the last commit of the stage. It holds this report, ADR 0021
-and every document the stage changed, the diff from e723e49 and the diff
-of phase B from f11c851, the history of the stage, the logs of section
-14 with local paths replaced, the screens at the three sizes in both
-themes, the QR material with its procedure and checklist, the regression
-table, the results of the mutation, and `MANIFEST.sha256`, the SHA-256
-of every other file, checked against the archive once it was written.
+`<commit>` is the last commit of the stage. It holds this report, ADR
+0021 and every document the stage changed, the diff from e723e49 and the
+diff of phase B from f11c851, the history of the stage, the logs of
+section 14 with local paths replaced, the screens of the lifecycle and
+of the recovery at the three sizes in both themes (section 12), the QR
+material with its procedure and checklist, the regression table, the
+results of the mutation, and `MANIFEST.sha256`, the SHA-256 of every
+other file, checked against the archive once it was written.
 Every identity, card, sheet, name and message in it is synthetic.
