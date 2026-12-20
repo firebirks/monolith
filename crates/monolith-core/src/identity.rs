@@ -6278,6 +6278,61 @@ mod tests {
     }
 
     #[test]
+    fn a_full_vault_refuses_the_recovery_with_nothing_signed() {
+        // Criterion 18 (`docs/STAGE4_1_RECOVERY.md` section 15): with no
+        // room left for the user's changes, finishing a restore on the
+        // device is refused before anything is signed. The vault and the
+        // kits file are byte for byte the same, the identity restores, and
+        // the kit is not used: with room again, it finishes the restore.
+        run(async {
+            use monolith_storage::dir::{KITS, MemoryDir, VAULT, VaultDir};
+            let dir = MemoryDir::new();
+            let passphrase = Passphrase::new("a full vault").unwrap();
+            let installation =
+                Installation::create(Box::new(dir.clone()), &passphrase, KdfParams::FLOOR).unwrap();
+            let identity = installation
+                .create_identity(
+                    endpoint(1),
+                    Some(&OnionServiceSecret::from_bytes(&[1; ONION_SECRET_LEN])),
+                    None,
+                )
+                .await
+                .unwrap();
+            let sheet = identity.kit_sheet().unwrap();
+            identity.confirm_kit(sheet.kit()).await.unwrap();
+            let kit = ReadKit::Sheet(sheet);
+            let backup = installation.backup().unwrap().unwrap();
+            drop(identity);
+            drop(installation);
+            let restored_dir = MemoryDir::new();
+            let (restored, _) =
+                Installation::restore_backup(Box::new(restored_dir.clone()), &backup, &passphrase)
+                    .unwrap();
+            let identity = restored.identities()[0].clone();
+            assert!(identity.is_restoring());
+            let files = || {
+                (
+                    restored_dir.read(VAULT, u64::MAX).unwrap(),
+                    restored_dir.read(KITS, u64::MAX).unwrap(),
+                )
+            };
+            let left = monolith_storage::v1::MAX_PAYLOAD_LEN - restored.shared.quota.counted();
+            assert!(restored.shared.quota.change(0, left, By::User));
+            let before = files();
+            let refused = identity.finish_restoring(&kit).await;
+            assert!(matches!(refused, Err(StoreError::Full)), "{refused:?}");
+            assert!(identity.is_restoring());
+            assert_eq!(identity.log().count(), 1);
+            assert!(identity.recovery_records().open.is_none());
+            assert_eq!(files(), before);
+            assert!(restored.shared.quota.change(left, 0, By::User));
+            identity.finish_restoring(&kit).await.unwrap();
+            assert!(!identity.is_restoring());
+            assert_eq!(identity.log().count(), 2);
+        });
+    }
+
+    #[test]
     fn a_device_shown_a_second_history_of_itself_signs_no_event_there() {
         // S77 and section 19.3, condition 3: a contact showed an event of
         // the identity at the next sequence number that is not its own. The

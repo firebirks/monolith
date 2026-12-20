@@ -540,6 +540,38 @@ fn the_largest_payload_and_every_ceiling_hold() {
 }
 
 #[test]
+fn the_lists_of_a_recovery_keep_the_most_recent_and_count_the_others() {
+    // Criterion 25 (`docs/STAGE4_1_RECOVERY.md` section 15, point 3.3):
+    // 17 sheets and 33 backups, all at one time. The 16 and 32 most recent
+    // are kept and the earlier ones counted, and the times strictly
+    // increase. A sheet whose number is not above the last adds nothing.
+    let mut sheets = Sheets::default();
+    for number in 2..=18 {
+        sheets.push(number, 1_000);
+    }
+    assert_eq!(sheets.listed.len(), LISTED_SHEETS);
+    assert_eq!(sheets.earlier, 1);
+    assert_eq!(sheets.listed[0].0, 3);
+    assert!(
+        sheets
+            .listed
+            .windows(2)
+            .all(|pair| pair[0].0 < pair[1].0 && pair[0].1 < pair[1].1)
+    );
+    let before = sheets.clone();
+    sheets.push(18, 5_000);
+    sheets.push(4, 5_000);
+    assert_eq!(sheets, before);
+    let mut backups = Backups::default();
+    for _ in 0..33 {
+        backups.push(1_000);
+    }
+    assert_eq!(backups.listed.len(), LISTED_BACKUPS);
+    assert_eq!(backups.earlier, 1);
+    assert!(backups.listed.windows(2).all(|pair| pair[0] < pair[1]));
+}
+
+#[test]
 fn the_state_of_a_recovery_is_read_back_as_it_was_written() {
     let contents = recovered();
     let payload = encoded(&contents);

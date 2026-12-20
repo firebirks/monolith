@@ -638,7 +638,7 @@ pub async fn befriend(a: &Node, b: &mut Node) {
 /// Everything durable an installation holds, as its public interface
 /// shows it. Session counts are left out: sessions do not survive a
 /// restart.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct State {
     pub identities: Vec<IdentityState>,
 }
