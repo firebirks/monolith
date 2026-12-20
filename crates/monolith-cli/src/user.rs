@@ -111,6 +111,7 @@ pub(crate) enum Order {
     Verify(usize, usize, bool),
     Remove(usize, usize),
     Block(usize, usize),
+    Keys(usize, usize),
 }
 
 /// The usage of the user commands.
@@ -145,6 +146,8 @@ Contacts of identity n, named by their number in contact list:
                                  a contact in conflict
   contact verify <n> <c>         Mark as verified after comparing fingerprints
   contact unverify <n> <c>       Mark as not verified
+  contact keys <n> <c>           Review new connection keys of a contact, and
+                                 confirm them
   contact remove <n> <c>         Remove a contact
   contact block <n> <c>          Block a contact
 The passphrase and recovery codes are typed when asked, never given as
@@ -196,6 +199,7 @@ pub(crate) fn parse(words: &[&str]) -> Option<Order> {
         ["contact", "unverify", n, c] => Order::Verify(number(n)?, number(c)?, false),
         ["contact", "remove", n, c] => Order::Remove(number(n)?, number(c)?),
         ["contact", "block", n, c] => Order::Block(number(n)?, number(c)?),
+        ["contact", "keys", n, c] => Order::Keys(number(n)?, number(c)?),
         _ => return None,
     })
 }
@@ -376,6 +380,7 @@ async fn act<B: TorBackend + 'static>(
         Order::Verify(n, c, verified) => cli.verify(console, n, c, verified).await,
         Order::Remove(n, c) => cli.remove(console, n, c, false).await,
         Order::Block(n, c) => cli.remove(console, n, c, true).await,
+        Order::Keys(n, c) => cli.keys(console, n, c).await,
     }
 }
 
@@ -533,6 +538,22 @@ impl<B: TorBackend + 'static> Cli<'_, B> {
                 ));
                 quiet = false;
             }
+            let new_keys = contacts
+                .iter()
+                .filter(|contact| contact.connection_change.is_some())
+                .count();
+            if new_keys > 0 {
+                console.say(&format!(
+                    "   New connection keys of {} wait for your confirmation; see contact list \
+                     {n}.",
+                    if new_keys == 1 {
+                        "1 contact".to_owned()
+                    } else {
+                        format!("{new_keys} contacts")
+                    }
+                ));
+                quiet = false;
+            }
             if quiet {
                 console.say("   Nothing needs you.");
             }
@@ -593,6 +614,10 @@ impl<B: TorBackend + 'static> Cli<'_, B> {
             console.say(&format!("    {line}"));
         }
         console.say(&format!("Short form: {}", identity.fingerprint));
+        if identity.standing != IdentityStanding::Ended {
+            console.say(&format!("Connection code: {}", identity.connection_code));
+            console.say(words::CONNECTION_CODE);
+        }
         console.say(&format!(
             "Recovery sheet: {}",
             words::recovery(
@@ -812,6 +837,7 @@ impl<B: TorBackend + 'static> Cli<'_, B> {
     /// section 6.1), then shows its new sheet.
     async fn move_keys(&self, console: &mut dyn Console, n: usize) -> Done {
         let identity = self.identity(console, n)?;
+        waits_for_change(console, &identity)?;
         console.say(words::MOVE);
         for line in [words::MOVE_CONTACTS, words::MOVE_NEEDS] {
             console.say(&format!("- {line}"));
@@ -838,6 +864,7 @@ impl<B: TorBackend + 'static> Cli<'_, B> {
     /// Ends identity `n` for good (`docs/IDENTITY_LIFECYCLE.md` section 8).
     async fn end(&self, console: &mut dyn Console, n: usize) -> Done {
         let identity = self.identity(console, n)?;
+        waits_for_change(console, &identity)?;
         console.say(words::END);
         for line in [words::END_COPIES, words::END_DELETE, words::END_REMOVE] {
             console.say(&format!("- {line}"));
@@ -1010,6 +1037,11 @@ impl<B: TorBackend + 'static> Cli<'_, B> {
             console.say(&format!("{c}  {}", contact_name(contact)));
             console.say(&format!("   Fingerprint: {}", contact.fingerprint));
             console.say(&format!("   {}", contact_state(contact)));
+            if contact.connection_change.is_some() {
+                console.say(&format!(
+                    "   New connection keys wait for your confirmation: contact keys {n} {c}"
+                ));
+            }
         }
         Ok(())
     }
@@ -1085,6 +1117,60 @@ impl<B: TorBackend + 'static> Cli<'_, B> {
             Standing::NotKept(Room::Profile) => console.say(words::NOT_KEPT_PROFILE),
             _ => {}
         }
+        if contact.connection_change.is_some() {
+            console.say(&format!(
+                "{}{}",
+                contact_name(&contact),
+                words::NEW_KEYS_NOTICE
+            ));
+            self.next(
+                console,
+                "Review them, and confirm them:",
+                &format!("contact keys {n} {c}"),
+            );
+        }
+        Ok(())
+    }
+
+    /// The new connection keys of contact `c` of identity `n`, shown, and
+    /// confirmed only if `confirm` is typed (`docs/PROTOCOL.md` section
+    /// 11.4, rule 5). Anything else, an empty line or the end of the input
+    /// leaves them waiting. Exactly the keys shown are confirmed: if others
+    /// arrived meanwhile, nothing is.
+    async fn keys(&self, console: &mut dyn Console, n: usize, c: usize) -> Done {
+        let (identity, contact) = self.contact(console, n, c)?;
+        let Some(shown) = contact.connection_change.clone() else {
+            console.say("No new connection keys of this contact wait for your confirmation.");
+            return Ok(());
+        };
+        console.say(&format!("{}{}", contact_name(&contact), words::NEW_KEYS));
+        console.say(words::NEW_KEYS_WHY);
+        console.say(words::NEW_KEYS_CHECK);
+        console.say(&format!("    {}", shown.code));
+        if shown.from_card {
+            console.say(&format!("- {}", words::NEW_KEYS_FROM_CARD));
+        }
+        if shown.new_address {
+            console.say(&format!("- {}", words::NEW_KEYS_NEW_ADDRESS));
+        }
+        console.say(&format!("- {}", words::NEW_KEYS_MEANWHILE));
+        if console
+            .ask(
+                "Type confirm if these are the new keys of your contact, or anything else to \
+                 leave them waiting: ",
+            )
+            .as_deref()
+            != Some("confirm")
+        {
+            console
+                .say("Not confirmed. The new keys keep waiting, and so does everything you send.");
+            return Ok(());
+        }
+        self.messenger
+            .confirm_connection_change(&identity.identity, &contact.contact, &shown)
+            .await
+            .map_err(|error| fail(console, command_error(error)))?;
+        console.say(words::NEW_KEYS_DONE);
         Ok(())
     }
 
@@ -1437,8 +1523,25 @@ const fn command_error(error: CommandError) -> Failure {
         CommandError::ContactEnded => Failure::ContactEndedCard,
         CommandError::NotNow => Failure::NotNow,
         CommandError::ConfirmationDue => Failure::ConfirmationDue,
+        CommandError::NotTheChangeShown => Failure::NotTheChangeShown,
         _ => Failure::Unexpected,
     }
+}
+
+/// Refuses, saying why and what ends it, while a change of the connection
+/// keys of `identity` is under way: a move to new keys and the end of the
+/// identity wait for it (P-2). The sheet is not asked for.
+fn waits_for_change(console: &mut dyn Console, identity: &IdentitySummary) -> Done {
+    if identity.standing != IdentityStanding::Active || identity.key_change == api::KeyChange::None
+    {
+        return Ok(());
+    }
+    let telling = matches!(
+        identity.restore,
+        api::RestoreState::Recovered | api::RestoreState::Telling
+    );
+    console.say(words::not_while_changing(telling));
+    Err(Said)
 }
 
 #[cfg(test)]
@@ -2013,6 +2116,173 @@ mod tests {
         let mut script = Script::new(&[], &[PASSPHRASE]);
         run_on(&network, &restored, &["status"], &mut script).unwrap();
         assert!(!script.says("no longer waited for"), "{}", script.all());
+        for dir in [ours, theirs, place, restored] {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// Waits, in real time, until `condition` holds, for up to a minute.
+    async fn until(condition: impl Fn() -> bool) {
+        for _ in 0..1200 {
+            if condition() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the condition did not come about");
+    }
+
+    /// The runtime of a test that drives two profiles at once.
+    fn block_on<F: core::future::Future>(future: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(future)
+    }
+
+    #[test]
+    fn new_connection_keys_are_reviewed_and_confirmed_only_when_typed() {
+        // P-4 through the user commands (`docs/PROTOCOL.md` section 11.4,
+        // rule 5): Alice and Bob are contacts; Alice recovers on a new
+        // device while Bob is offline and stops waiting for him. Bob comes
+        // back: his list, his status and the contact say that new keys
+        // wait; anything but confirm leaves them waiting; confirm takes
+        // exactly them, with the code Alice's identity shows.
+        let network = MockNetwork::new();
+        let (alice, bob) = (scratch("keys-alice"), scratch("keys-bob"));
+        let code = profile_with_checked_sheet(&network, &alice);
+        let _ = profile_with_checked_sheet(&network, &bob);
+        block_on(async {
+            let a = Messenger::open(&alice, PASSPHRASE, network.backend()).unwrap();
+            let b = Messenger::open(&bob, PASSPHRASE, network.backend()).unwrap();
+            let a_id = a.identities()[0].identity;
+            let b_id = b.identities()[0].identity;
+            b.set_request_mode(&b_id, api::RequestMode::Open)
+                .await
+                .unwrap();
+            let card = b.own_card(&b_id).unwrap();
+            let at_b = a.add_contact(&a_id, &card).await.unwrap().contact;
+            a.send_message(&a_id, &at_b, "hello").await.unwrap();
+            until(|| !b.requests(&b_id).unwrap().is_empty()).await;
+            let request = b.requests(&b_id).unwrap().remove(0);
+            b.accept_request(&request.request).await.unwrap();
+            until(|| {
+                a.messages(&a_id, &at_b, None, 10).unwrap()[0].status
+                    == api::MessageStatus::Delivered
+            })
+            .await;
+            a.shutdown(SHUTDOWN).await;
+            b.shutdown(SHUTDOWN).await;
+        });
+        let (place, file) = backup_of(&network, &alice, "keys-file");
+        let restored = scratch("keys-restored");
+        let mut script = Script::new(&[], &[PASSPHRASE]);
+        let words = ["profile", "restore", file];
+        run_on(&network, &restored, &words, &mut script).unwrap();
+        // Bob offline: Alice finishes the recovery and stops waiting.
+        let mut script = Script::new(&["newest", "later"], &[PASSPHRASE, &code]);
+        let words = ["identity", "recover", "1", "--now"];
+        run_on(&network, &restored, &words, &mut script).unwrap();
+        let mut script = Script::new(&["yes"], &[PASSPHRASE]);
+        let words = ["identity", "recover", "1", "--stop-waiting"];
+        run_on(&network, &restored, &words, &mut script).unwrap();
+        assert!(script.says(words::END_WAIT_DONE), "{}", script.all());
+        let mut script = Script::new(&[], &[PASSPHRASE]);
+        run_on(&network, &restored, &["identity", "show", "1"], &mut script).unwrap();
+        let alice_code = script
+            .said
+            .iter()
+            .find_map(|line| line.strip_prefix("Connection code: "))
+            .unwrap()
+            .to_owned();
+        // Both online: Alice reaches Bob with her new keys.
+        block_on(async {
+            let a = Messenger::open(&restored, PASSPHRASE, network.backend()).unwrap();
+            let b = Messenger::open(&bob, PASSPHRASE, network.backend()).unwrap();
+            let a_id = a.identities()[0].identity;
+            let b_id = b.identities()[0].identity;
+            until(|| a.service_state(&a_id) == Ok(api::ServiceState::Available)).await;
+            until(|| b.service_state(&b_id) == Ok(api::ServiceState::Available)).await;
+            let _ = a.ask_contacts(&a_id);
+            until(|| {
+                b.contacts(&b_id)
+                    .unwrap()
+                    .iter()
+                    .any(|contact| contact.connection_change.is_some())
+            })
+            .await;
+            a.shutdown(SHUTDOWN).await;
+            b.shutdown(SHUTDOWN).await;
+        });
+
+        let mut script = Script::new(&[], &[PASSPHRASE]);
+        run_on(&network, &bob, &["status"], &mut script).unwrap();
+        assert!(
+            script.says("New connection keys of 1 contact wait for your confirmation"),
+            "{}",
+            script.all()
+        );
+        let mut script = Script::new(&[], &[PASSPHRASE]);
+        run_on(&network, &bob, &["contact", "list", "1"], &mut script).unwrap();
+        assert!(script.says("contact keys 1 1"), "{}", script.all());
+        let mut script = Script::new(&[], &[PASSPHRASE]);
+        run_on(&network, &bob, &["contact", "show", "1", "1"], &mut script).unwrap();
+        assert!(script.says(words::NEW_KEYS_NOTICE), "{}", script.all());
+        // Anything but confirm, an empty line or the end of the input
+        // leaves them waiting.
+        for answers in [&["yes"][..], &[""], &[]] {
+            let mut script = Script::new(answers, &[PASSPHRASE]);
+            run_on(&network, &bob, &["contact", "keys", "1", "1"], &mut script).unwrap();
+            assert!(script.says(words::NEW_KEYS_CHECK), "{}", script.all());
+            assert!(
+                script.says(&format!("    {alice_code}")),
+                "{}",
+                script.all()
+            );
+            assert!(script.says(words::NEW_KEYS_MEANWHILE));
+            assert!(script.says("Not confirmed."));
+        }
+        let mut script = Script::new(&["confirm"], &[PASSPHRASE]);
+        run_on(&network, &bob, &["contact", "keys", "1", "1"], &mut script).unwrap();
+        assert!(script.says(words::NEW_KEYS_DONE), "{}", script.all());
+        let mut script = Script::new(&[], &[PASSPHRASE]);
+        run_on(&network, &bob, &["contact", "list", "1"], &mut script).unwrap();
+        assert!(!script.says("contact keys"), "{}", script.all());
+        let mut script = Script::new(&[], &[PASSPHRASE]);
+        run_on(&network, &bob, &["contact", "keys", "1", "1"], &mut script).unwrap();
+        assert!(script.says("No new connection keys of this contact wait"));
+        for dir in [alice, bob, place, restored] {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn moving_or_ending_waits_for_a_change_of_keys_and_says_what_ends_it() {
+        // P-2: while earlier contacts of a recovery wait, neither asks for
+        // the sheet; each says why and what to do.
+        let network = MockNetwork::new();
+        let (ours, theirs) = (scratch("p2-ours"), scratch("p2-theirs"));
+        let code = profile_with_checked_sheet(&network, &ours);
+        let _ = profile_with_checked_sheet(&network, &theirs);
+        let card = card_of(&network, &theirs);
+        let mut script = Script::new(&[card], &[PASSPHRASE]);
+        run_on(&network, &ours, &["contact", "add", "1"], &mut script).unwrap();
+        let (place, file) = backup_of(&network, &ours, "p2-file");
+        let restored = scratch("p2-restored");
+        let mut script = Script::new(&[], &[PASSPHRASE]);
+        let words = ["profile", "restore", file];
+        run_on(&network, &restored, &words, &mut script).unwrap();
+        let mut script = Script::new(&["newest", "later"], &[PASSPHRASE, &code]);
+        let words = ["identity", "recover", "1", "--now"];
+        run_on(&network, &restored, &words, &mut script).unwrap();
+        for verb in ["move", "end"] {
+            let mut script = Script::new(&[verb], &[PASSPHRASE, SHOWN_CODE]);
+            let done = run_on(&network, &restored, &["identity", verb, "1"], &mut script);
+            assert!(done.is_err());
+            assert!(script.says(words::NOT_WHILE_TELLING), "{}", script.all());
+            assert!(!script.says("Recovery code:"));
+        }
         for dir in [ours, theirs, place, restored] {
             let _ = std::fs::remove_dir_all(&dir);
         }
