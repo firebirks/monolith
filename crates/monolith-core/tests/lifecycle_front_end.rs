@@ -430,6 +430,10 @@ fn a_contact_in_conflict_shows_the_two_events_and_can_only_be_removed() {
         let (backup_link, carol_link) = confirm_both(&backup, &mut carol).await;
         drop((backup_link, carol_link));
         backup.identity.finish_restoring(&first()).await.unwrap();
+        // The user ends the wait for the pending contacts (T9): Bob is then
+        // dialed with the new keys, and shown the other event 1.
+        let change = backup.identity.change_id().unwrap();
+        assert!(backup.identity.finish_change(change, true).await.unwrap());
         let other_digest = backup.identity.log().events()[1].digest();
         let (_, at_bob) = connect(&backup, &mut bob).await;
         assert!(at_bob.is_err());
@@ -554,11 +558,7 @@ fn a_backup_restores_a_restoring_profile_that_recovers_with_the_last_sheet() {
         assert_eq!(summary.recovery, Recovery::WaitingElsewhere);
         assert_eq!(summary.key_changes, 0);
         assert_eq!(summary.fingerprint, identity.fingerprint);
-        // Nothing is signed before a contact showed the log.
-        assert_eq!(
-            runtime.finish_restoring(&id, &last).await,
-            Err(SheetError::NotNow)
-        );
+        // A restoring identity rotates only to end its restore.
         assert_eq!(runtime.rotate(&id, &last).await, Err(SheetError::NotNow));
         assert_eq!(runtime.restore_progress(&id).unwrap().held, 1);
         assert!(runtime.restore_progress(&id).unwrap().reached.is_empty());
@@ -595,12 +595,20 @@ fn a_backup_restores_a_restoring_profile_that_recovers_with_the_last_sheet() {
         assert_eq!(summary.recovery, Recovery::Waiting);
         assert!(runtime.restore_progress(&id).unwrap().reached.is_empty());
 
-        // Bob follows, and is sent the new connection keys on the session
-        // of the old ones: from then on the identity answers with the new
-        // keys. The change ends once Bob confirmed a session made with
-        // them, which the next one is.
-        until(|| contact(&bob.runtime, &bob.id, &at_bob).key_changes == Some(2)).await;
-        until(|| self::summary(&runtime, &id).key_change == KeyChange::Switched).await;
+        // The identity answers with the new keys at once. Bob, pending, is
+        // checked once in the first round, and shown the move at a check
+        // after it, with the new connection keys
+        // (`docs/STAGE4_1_RECOVERY.md` section 4). The change ends once
+        // Bob confirmed a session made with them.
+        assert_eq!(summary.key_change, KeyChange::Switched);
+        for _ in 0..10 {
+            if contact(&bob.runtime, &bob.id, &at_bob).key_changes == Some(2) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            let _ = runtime.ask_contacts(&id);
+        }
+        assert_eq!(contact(&bob.runtime, &bob.id, &at_bob).key_changes, Some(2));
         // A session made once the switch is durable is made with the new
         // keys.
         for _ in 0..10 {

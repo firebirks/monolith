@@ -204,9 +204,7 @@ fn a_restored_identity_learns_its_head_from_a_contact_and_rotates_with_the_last_
         assert!(backup.identity.is_restoring());
         assert_eq!(backup.identity.log().count(), 1);
         backup.identity.import(&bob.card()).await.unwrap();
-        // Nothing is signed before a contact showed the log.
-        let refused = backup.identity.finish_restoring(&first_kit(1)).await;
-        assert!(matches!(refused, Err(StoreError::NotNow)), "{refused:?}");
+        // A restoring identity rotates only to end its restore.
         let refused = backup.identity.rotate(&first_kit(1)).await;
         assert!(matches!(refused, Err(StoreError::NotNow)), "{refused:?}");
         // Bob holds more than the backup's credential names: he gives the
@@ -232,7 +230,9 @@ fn a_restored_identity_learns_its_head_from_a_contact_and_rotates_with_the_last_
         // The kit of the inception was used by the rotation Bob showed.
         let refused = backup.identity.finish_restoring(&first_kit(1)).await;
         assert!(matches!(refused, Err(StoreError::UsedKit)), "{refused:?}");
-        // The last kit rotates, and a change to new transport keys begins.
+        // The last kit rotates, and the change to new transport keys is
+        // switched at once (`docs/STAGE4_1_RECOVERY.md` section 8).
+        let restored = backup.identity.credential();
         let sheet = KitSheet::decode(&last).unwrap();
         let successor = backup
             .identity
@@ -250,12 +250,15 @@ fn a_restored_identity_learns_its_head_from_a_contact_and_rotates_with_the_last_
         assert_eq!(digests(&log.events()[..2]), digests(head.events()));
         assert!(!backup.identity.is_restoring());
         assert!(backup.identity.restore_progress().is_empty());
-        assert_eq!(backup.identity.change(), ChangeState::Announcing);
+        assert_eq!(backup.identity.change(), ChangeState::Switched);
         assert_eq!(successor.key_state(), log.head().head());
+        assert_eq!(backup.identity.credential(), successor);
         assert_ne!(
             successor.transport_commitment(),
-            backup.identity.credential().transport_commitment()
+            restored.transport_commitment()
         );
+        // Bob, held when it rotated, is pending.
+        assert_eq!(backup.identity.pending_contacts(), vec![bob.id()]);
         assert_eq!(backup.identity.kit(), KitStanding::Waiting);
     });
 }
@@ -279,8 +282,6 @@ fn a_session_a_contact_opened_shows_no_head_to_a_restored_identity() {
         let (at_carol, at_backup) = confirm_both(&carol, &mut backup).await;
         drop((at_carol, at_backup));
         assert!(backup.identity.restore_progress().is_empty());
-        let refused = backup.identity.finish_restoring(&first_kit(1)).await;
-        assert!(matches!(refused, Err(StoreError::NotNow)), "{refused:?}");
         let (at_backup, at_carol) = confirm_both(&backup, &mut carol).await;
         drop((at_backup, at_carol));
         assert_eq!(backup.identity.restore_progress(), vec![(carol.id(), 1)]);
@@ -297,8 +298,7 @@ fn a_session_a_contact_opened_shows_no_head_to_a_restored_identity() {
 fn a_contact_added_since_the_restore_shows_no_head_by_its_admission() {
     // Observation O1 (cases 1 and 14): a contact added while the identity
     // restores holds only what the device gave it. Its admission of a
-    // session the device opened shows no head, and the recovery is not
-    // finished on its strength.
+    // session the device opened shows no head.
     run(async {
         let network = MockNetwork::new();
         let alice = node_signing(&network, 1, 1, 1).await;
@@ -310,8 +310,6 @@ fn a_contact_added_since_the_restore_shows_no_head_by_its_admission() {
         let (at_backup, at_dave) = confirm_both(&backup, &mut dave).await;
         drop((at_backup, at_dave));
         assert!(backup.identity.restore_progress().is_empty());
-        let refused = backup.identity.finish_restoring(&first_kit(1)).await;
-        assert!(matches!(refused, Err(StoreError::NotNow)), "{refused:?}");
         assert!(backup.identity.is_restoring());
     });
 }
@@ -396,17 +394,29 @@ fn the_marks_of_a_restore_are_kept_across_a_restart_and_go_when_it_ends() {
         let (at_backup, at_dave) = confirm_both(&backup, &mut dave).await;
         drop((at_backup, at_dave));
         assert_eq!(backup.identity.restore_progress(), vec![(carol.id(), 1)]);
-        // The end of the restore leaves no mark of it.
+        // The end of the restore forgets the heads shown; every contact is
+        // pending until it is told of the recovery, and one added since the
+        // restore stays marked while the recovery is open.
         backup
             .identity
             .finish_restoring(&first_kit(1))
             .await
             .unwrap();
         drop(backup);
-        assert!(
-            marks_in(&dir)
-                .iter()
-                .all(|(_, marks)| *marks == ContactRecovery::default())
+        let marks = marks_in(&dir);
+        let of = |id| marks.iter().find(|(held, _)| *held == id).unwrap().1;
+        let pending = ContactRecovery {
+            pending: true,
+            earlier: true,
+            ..ContactRecovery::default()
+        };
+        assert_eq!(of(carol.id()), pending);
+        assert_eq!(
+            of(dave.id()),
+            ContactRecovery {
+                since_restore: true,
+                ..pending
+            }
         );
     });
 }
@@ -485,8 +495,12 @@ fn a_second_history_marks_the_contact_in_conflict_for_good_and_ends_its_sessions
             .await
             .unwrap();
         assert_eq!(backup.identity.log().count(), 2);
-        // It dials Bob: its pages show the other event 1. Bob marks the
+        // Bob, pending, would be shown nothing but at a check of him. The
+        // user ends the wait (T9): the device then dials him with its new
+        // keys, and its pages show the other event 1. Bob marks the
         // identity, admits nothing, and the session he had with it ends.
+        let change = backup.identity.change_id().unwrap();
+        assert!(backup.identity.finish_change(change, true).await.unwrap());
         let (_, at_bob_again) = connect(&backup, &mut bob).await;
         assert!(at_bob_again.is_err());
         let held = bob.identity.contact(&id).unwrap().held.unwrap();

@@ -1,0 +1,458 @@
+//! The recovery of an identity on the device that restored its backup
+//! (`docs/STAGE4_1_RECOVERY.md`, `docs/PROTOCOL.md` section 19.3): the end
+//! of the restore with no contact needed, the contacts pending until a
+//! check of each shows them the rotation, the first round, and what a
+//! deletion keeps.
+
+// Test code builds its own inputs.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+
+mod common;
+
+use common::{
+    Node, backup_of, befriend, confirm_both, connect, history, node, node_from_backup,
+    node_signing, run, step,
+};
+use monolith_core::identity::{ChangeState, ReadKit};
+use monolith_core::link::LinkError;
+use monolith_identity::v1::{KitSheet, RecoveryKit};
+use monolith_protocol::v1::body::Message;
+use monolith_storage::v1::{RecoverySummary, Round};
+use monolith_tor::MockNetwork;
+
+/// The kit the inception of the identity of `seed` commits to, typed.
+fn first_kit(seed: u8) -> ReadKit {
+    ReadKit::Typed(RecoveryKit::from_secret(history(seed).kit.secret()).unwrap())
+}
+
+/// `a`, recovered on its device, opens a check of the pending contact `b`
+/// that `b` admits, and shows it the rotation there if that is due, as a
+/// node does: the new state on the check, which `b` then withdraws, and
+/// the successor on the session `a` opens right after. Returns whether the
+/// show was made; `b` is then no longer pending at `a`.
+async fn show(a: &Node, b: &mut Node) -> bool {
+    let (mut a_link, mut b_link) = confirm_both(a, b).await;
+    let Some(update) = a.identity.begin_show(a_link.session_ref()).await.unwrap() else {
+        return false;
+    };
+    a_link
+        .send(&Message::EndpointUpdate(Box::new(update)))
+        .await
+        .unwrap();
+    step(&mut b_link, &b.identity).await.unwrap();
+    assert!(a.identity.announcement_for(a_link.session_ref()).is_none());
+    drop((a_link, b_link));
+    assert!(a.identity.agreed(&b.id()));
+    let (mut a_link, mut b_link) = confirm_both(a, b).await;
+    let announcement = a
+        .identity
+        .announcement_for(a_link.session_ref())
+        .expect("the successor is due at the show");
+    let sent = a_link.announce(announcement).await.unwrap();
+    step(&mut b_link, &b.identity).await.unwrap();
+    a.identity.mark_announced(&sent).await.unwrap()
+}
+
+/// What `node` holds of the identity of `of`: the count of its log, and
+/// the transport commitment of its active credential.
+fn held_by(node: &Node, of: &Node) -> (u64, [u8; 32]) {
+    let held = node.identity.contact(&of.id()).unwrap().held.unwrap();
+    (
+        held.log().unwrap().count(),
+        *held.credentials().active().transport_commitment(),
+    )
+}
+
+/// `backup` dials `bob`, who holds more of its log than it presents: Bob
+/// sends the pages that follow, admits nothing and closes; the device
+/// takes them.
+async fn pages(backup: &Node, bob: &mut Node) {
+    let (at_backup, at_bob) = connect(backup, bob).await;
+    assert!(
+        matches!(at_bob, Err(LinkError::Behind)),
+        "{:?}",
+        at_bob.err()
+    );
+    let mut at_backup = at_backup.unwrap();
+    while step(&mut at_backup.link, &backup.identity).await.is_ok() {}
+}
+
+/// Alice with the contacts of `seeds`, a copy of her profile, and the
+/// device restored from it, Alice's own device being gone.
+async fn restored_with(network: &MockNetwork, seeds: &[u8]) -> (Node, Vec<Node>) {
+    let alice = node_signing(network, 1, 1, 1).await;
+    let mut contacts = Vec::new();
+    for seed in seeds {
+        let mut contact = node(network, *seed).await;
+        befriend(&alice, &mut contact).await;
+        contacts.push(contact);
+    }
+    let copy = backup_of(&alice);
+    drop(alice);
+    (node_from_backup(network, 1, &copy).await, contacts)
+}
+
+#[test]
+fn a_backup_restored_with_no_contact_reached_is_finished_on_the_device() {
+    // Condition 2 of section 19.3, as amended: no contact is needed. The
+    // rotation, the change switched at once, the pending marks and the
+    // record of the recovery are made in one write (T4).
+    run(async {
+        let network = MockNetwork::new();
+        let (backup, contacts) = restored_with(&network, &[2, 3]).await;
+        let backup_credential = backup.identity.credential();
+        assert!(backup.identity.restore_progress().is_empty());
+        let successor = backup
+            .identity
+            .finish_restoring(&first_kit(1))
+            .await
+            .unwrap();
+        assert!(!backup.identity.is_restoring());
+        assert_eq!(backup.identity.log().count(), 2);
+        assert_eq!(backup.identity.change(), ChangeState::Switched);
+        // It answers with the new transport keys at once.
+        assert_eq!(backup.identity.credential(), successor);
+        assert_ne!(
+            successor.transport_commitment(),
+            backup_credential.transport_commitment()
+        );
+        let mut pending = backup.identity.pending_contacts();
+        pending.sort_by_key(|identity| *identity.as_bytes());
+        let mut expected: Vec<_> = contacts.iter().map(Node::id).collect();
+        expected.sort_by_key(|identity| *identity.as_bytes());
+        assert_eq!(pending, expected);
+        assert_eq!(backup.identity.round(), Some(Round::NotBegun));
+        let records = backup.identity.recovery_records();
+        let open = records.open.unwrap();
+        assert_eq!(open.backup, backup_credential);
+        assert_eq!(open.rotated_from, 1);
+        assert!(!open.shown);
+        assert!(open.removed.is_empty());
+        assert_eq!(open.sheets.listed.len(), 1);
+        assert_eq!(open.sheets.listed[0].0, 2);
+        assert!(open.backups.listed.is_empty());
+    });
+}
+
+#[test]
+fn a_restored_identity_with_no_contact_is_active_at_once() {
+    run(async {
+        let network = MockNetwork::new();
+        let (backup, _) = restored_with(&network, &[]).await;
+        backup
+            .identity
+            .finish_restoring(&first_kit(1))
+            .await
+            .unwrap();
+        assert_eq!(backup.identity.round(), None);
+        assert!(backup.identity.pending_contacts().is_empty());
+        let records = backup.identity.recovery_records();
+        assert!(records.open.is_none());
+        assert!(records.summary.is_none());
+        // The change goes on as any: with no contact, its end is due.
+        let change = backup.identity.change_id().unwrap();
+        assert!(backup.identity.finish_change(change, false).await.unwrap());
+        assert_eq!(backup.identity.change(), ChangeState::None);
+    });
+}
+
+#[test]
+fn a_pending_contact_is_given_the_backup_party_and_nothing_newer() {
+    run(async {
+        let network = MockNetwork::new();
+        let (mut backup, mut contacts) = restored_with(&network, &[3]).await;
+        let mut carol = contacts.remove(0);
+        let before = held_by(&carol, &backup);
+        backup
+            .identity
+            .finish_restoring(&first_kit(1))
+            .await
+            .unwrap();
+        // A check: Carol admits the backup's credential, and is given
+        // nothing newer; no show before the first round.
+        let (a_link, _b_link) = confirm_both(&backup, &mut carol).await;
+        assert!(
+            backup
+                .identity
+                .announcement_for(a_link.session_ref())
+                .is_none()
+        );
+        assert!(
+            backup
+                .identity
+                .begin_show(a_link.session_ref())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            backup
+                .identity
+                .presented_log(a_link.session_ref())
+                .unwrap()
+                .count(),
+            1
+        );
+        drop(a_link);
+        assert_eq!(held_by(&carol, &backup), before);
+        assert!(!backup.identity.recovery_records().open.unwrap().shown);
+        // Carol, dialing the old keys, reaches nobody: the device answers
+        // only with the new ones.
+        let (dialed, _) = connect(&carol, &mut backup).await;
+        assert!(dialed.is_err());
+        assert_eq!(held_by(&carol, &backup), before);
+    });
+}
+
+#[test]
+fn the_rotation_is_shown_to_a_pending_contact_only_at_a_check_after_the_first_round() {
+    run(async {
+        let network = MockNetwork::new();
+        let (backup, mut contacts) = restored_with(&network, &[2, 3]).await;
+        let mut carol = contacts.remove(1);
+        let bob = contacts.remove(0);
+        backup
+            .identity
+            .finish_restoring(&first_kit(1))
+            .await
+            .unwrap();
+        assert!(backup.identity.begin_round().await.unwrap());
+        assert_eq!(backup.identity.round(), Some(Round::Begun));
+        backup.identity.count_attempt(&carol.id()).await.unwrap();
+        // Bob has had no attempt: the round is not over, and nothing is
+        // shown.
+        assert_eq!(backup.identity.round(), Some(Round::Begun));
+        assert!(!show(&backup, &mut carol).await);
+        // An attempt for a contact that is not pending counts for nothing.
+        let stranger = node(&network, 9).await;
+        backup.identity.count_attempt(&stranger.id()).await.unwrap();
+        assert_eq!(backup.identity.round(), Some(Round::Begun));
+        backup.identity.count_attempt(&bob.id()).await.unwrap();
+        assert_eq!(backup.identity.round(), Some(Round::Over));
+        // A check of its own, after the round: Carol is shown the rotation
+        // and given the successor.
+        assert!(show(&backup, &mut carol).await);
+        let (count, transport) = held_by(&carol, &backup);
+        assert_eq!(count, 2);
+        let carol_view = carol.identity.contact(&backup.id()).unwrap().held.unwrap();
+        assert_eq!(
+            carol_view
+                .credentials()
+                .authorized_successor()
+                .map(|credential| *credential.transport_commitment()),
+            Some(*backup.identity.credential().transport_commitment())
+        );
+        assert_ne!(
+            transport,
+            *backup.identity.credential().transport_commitment()
+        );
+        assert_eq!(backup.identity.pending_contacts(), vec![bob.id()]);
+        assert!(backup.identity.recovery_records().open.unwrap().shown);
+    });
+}
+
+#[test]
+fn pages_that_agree_with_the_log_lead_to_the_show_on_the_session_right_after() {
+    // Bob holds a rotation of Alice that the backup lacks; the device
+    // learns it from him, and finishes with the newest kit. Bob, pending,
+    // sends pages at each check: they agree with the log. After the first
+    // round the session the device opens right after them, with the old
+    // transport keys and the new key state, is his show.
+    run(async {
+        let network = MockNetwork::new();
+        let alice = node_signing(&network, 1, 1, 1).await;
+        let mut bob = node(&network, 2).await;
+        befriend(&alice, &mut bob).await;
+        let copy = backup_of(&alice);
+        alice.identity.rotate(&first_kit(1)).await.unwrap();
+        let last = *alice.identity.kit_sheet().unwrap().encode();
+        let (at_alice, at_bob) = connect(&alice, &mut bob).await;
+        drop((at_alice.unwrap(), at_bob.unwrap()));
+        drop(alice);
+        let backup = node_from_backup(&network, 1, &copy).await;
+        pages(&backup, &mut bob).await;
+        assert_eq!(backup.identity.log().count(), 2);
+        backup
+            .identity
+            .finish_restoring(&ReadKit::Sheet(KitSheet::decode(&last).unwrap()))
+            .await
+            .unwrap();
+        assert_eq!(backup.identity.log().count(), 3);
+        assert_eq!(backup.identity.pending_contacts(), vec![bob.id()]);
+        // During the round the pages agree and show nothing.
+        backup.identity.begin_round().await.unwrap();
+        pages(&backup, &mut bob).await;
+        assert!(!backup.identity.agreed(&bob.id()));
+        backup.identity.count_attempt(&bob.id()).await.unwrap();
+        assert_eq!(backup.identity.round(), Some(Round::Over));
+        assert!(!backup.identity.recovery_records().open.unwrap().shown);
+        // After it, a check of its own: `shown` is written before the next
+        // session presents anything.
+        pages(&backup, &mut bob).await;
+        assert!(backup.identity.agreed(&bob.id()));
+        assert!(backup.identity.recovery_records().open.unwrap().shown);
+        let (mut a_link, mut b_link) = confirm_both(&backup, &mut bob).await;
+        let announcement = backup
+            .identity
+            .announcement_for(a_link.session_ref())
+            .expect("the successor is due at the show");
+        let sent = a_link.announce(announcement).await.unwrap();
+        step(&mut b_link, &bob.identity).await.unwrap();
+        assert!(backup.identity.mark_announced(&sent).await.unwrap());
+        assert_eq!(held_by(&bob, &backup).0, 3);
+        // No contact is pending any more: the recovery ends (T8).
+        assert!(backup.identity.pending_contacts().is_empty());
+        let records = backup.identity.recovery_records();
+        assert!(records.open.is_none());
+        assert_eq!(
+            records.summary,
+            Some(RecoverySummary {
+                told: 1,
+                removed: 0,
+                not_waited: 0
+            })
+        );
+    });
+}
+
+#[test]
+fn a_pending_contact_removed_while_another_waits_leaves_only_a_digest_and_is_pending_again() {
+    // RD11 (`docs/STAGE4_1_RECOVERY.md` section 11.2): deleted or blocked
+    // while another contact is pending, a pending contact leaves the
+    // digest of its identity and nothing else; added again, by its card,
+    // it is pending again and the digest goes.
+    run(async {
+        let network = MockNetwork::new();
+        let (backup, contacts) = restored_with(&network, &[2, 3]).await;
+        let (bob, carol) = (&contacts[0], &contacts[1]);
+        backup
+            .identity
+            .finish_restoring(&first_kit(1))
+            .await
+            .unwrap();
+        backup.identity.delete(&carol.id()).await.unwrap();
+        assert_eq!(backup.identity.pending_contacts(), vec![bob.id()]);
+        assert_eq!(
+            backup
+                .identity
+                .recovery_records()
+                .open
+                .unwrap()
+                .removed
+                .len(),
+            1
+        );
+        backup.identity.import(&carol.card()).await.unwrap();
+        let mut pending = backup.identity.pending_contacts();
+        pending.sort_by_key(|identity| *identity.as_bytes());
+        let mut expected = vec![bob.id(), carol.id()];
+        expected.sort_by_key(|identity| *identity.as_bytes());
+        assert_eq!(pending, expected);
+        assert!(
+            backup
+                .identity
+                .recovery_records()
+                .open
+                .unwrap()
+                .removed
+                .is_empty()
+        );
+        // The same through a block.
+        backup.identity.block(&carol.id()).await.unwrap();
+        assert_eq!(
+            backup
+                .identity
+                .recovery_records()
+                .open
+                .unwrap()
+                .removed
+                .len(),
+            1
+        );
+        backup.identity.unblock(&carol.id()).await.unwrap();
+        backup.identity.import(&carol.card()).await.unwrap();
+        assert_eq!(backup.identity.pending_contacts().len(), 2);
+        assert!(
+            backup
+                .identity
+                .recovery_records()
+                .open
+                .unwrap()
+                .removed
+                .is_empty()
+        );
+        // A contact that never was pending is not made pending.
+        let dave = node(&network, 4).await;
+        backup.identity.import(&dave.card()).await.unwrap();
+        assert_eq!(backup.identity.pending_contacts().len(), 2);
+    });
+}
+
+#[test]
+fn the_deletion_of_the_last_pending_contact_ends_the_recovery() {
+    run(async {
+        let network = MockNetwork::new();
+        let (backup, contacts) = restored_with(&network, &[2, 3]).await;
+        let (bob, carol) = (&contacts[0], &contacts[1]);
+        backup
+            .identity
+            .finish_restoring(&first_kit(1))
+            .await
+            .unwrap();
+        backup.identity.block(&carol.id()).await.unwrap();
+        backup.identity.delete(&bob.id()).await.unwrap();
+        assert!(backup.identity.pending_contacts().is_empty());
+        assert_eq!(backup.identity.round(), None);
+        let records = backup.identity.recovery_records();
+        assert!(records.open.is_none());
+        assert_eq!(
+            records.summary,
+            Some(RecoverySummary {
+                told: 0,
+                removed: 2,
+                not_waited: 0
+            })
+        );
+        // Carol, unblocked and added again, is a contact added after the
+        // rotation: nothing is kept to recognize her.
+        backup.identity.unblock(&carol.id()).await.unwrap();
+        backup.identity.import(&carol.card()).await.unwrap();
+        assert!(backup.identity.pending_contacts().is_empty());
+    });
+}
+
+#[test]
+fn the_user_who_ends_the_change_of_keys_ends_the_wait() {
+    // T9 in the core: dropping the old transport keys while contacts are
+    // pending ends the wait for them in one write.
+    run(async {
+        let network = MockNetwork::new();
+        let (backup, _contacts) = restored_with(&network, &[2, 3]).await;
+        backup
+            .identity
+            .finish_restoring(&first_kit(1))
+            .await
+            .unwrap();
+        let change = backup.identity.change_id().unwrap();
+        assert!(!backup.identity.finish_change(change, false).await.unwrap());
+        assert!(backup.identity.finish_change(change, true).await.unwrap());
+        assert_eq!(backup.identity.change(), ChangeState::None);
+        assert!(backup.identity.pending_contacts().is_empty());
+        let records = backup.identity.recovery_records();
+        assert!(records.open.is_none());
+        assert_eq!(
+            records.summary,
+            Some(RecoverySummary {
+                told: 0,
+                removed: 0,
+                not_waited: 2
+            })
+        );
+    });
+}

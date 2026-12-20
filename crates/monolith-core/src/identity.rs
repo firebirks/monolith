@@ -18,7 +18,7 @@
 //! installation ([`crate::persist`]).
 
 use core::fmt;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
@@ -53,12 +53,13 @@ use monolith_storage::messages::MessageFile;
 use monolith_storage::record::{ContactId, IdentityId, ONION_SECRET_LEN};
 use monolith_storage::transfers::TransferFile;
 use monolith_storage::v1::{
-    Contents, KitState, RecoveryRecords, StoredChange, StoredIdentity, identity_accounted_len,
+    Backups, Contents, DIGEST_LEN, KitState, RecoveryRecords, RecoverySummary, Round, Sheets,
+    StoredChange, StoredIdentity, StoredRecovery, identity_accounted_len,
 };
 use monolith_storage::vault::{KdfParams, Passphrase, Recovery, Vault};
 use monolith_tor::{IsolationGroup, OnionServiceSecret, TorError};
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, watch};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::blobs::{Blobs, DiskLock};
 use crate::contacts::{Announced, ContactStore, ContactView, ImportOutcome, Progress, StoreError};
@@ -144,12 +145,12 @@ fn presented(
     KeyLog::new(&log.identity(), events).map_err(|_| invalid_key())
 }
 
-/// Whether the identity may rotate now: restoring as `restoring` says
-/// (with a contact reached), not abandoned, not in conflict, and not
-/// changing its transport keys.
+/// Whether the identity may rotate now: restoring as `restoring` says,
+/// not abandoned, not in conflict, and not changing its transport keys. A
+/// restoring identity needs no contact reached (`docs/PROTOCOL.md` section
+/// 19.3, condition 2).
 fn rotates(keys: &Keys, restoring: bool) -> bool {
     keys.restoring == restoring
-        && (!restoring || !keys.reached.is_empty())
         && keys.conflict.is_none()
         && keys.change.is_none()
         && !keys.log.head().is_abandoned()
@@ -302,6 +303,53 @@ struct Keys {
     /// readiness for one, in the vault (`docs/STAGE4_1_RECOVERY.md`
     /// section 11).
     records: RecoveryRecords,
+    /// What it holds in memory of a recovery while contacts are pending.
+    telling: Telling,
+}
+
+/// What an identity recovered on this device holds in memory while
+/// contacts are pending (`docs/STAGE4_1_RECOVERY.md` section 4.1): what a
+/// restart forgets, and starts again.
+#[derive(Default)]
+struct Telling {
+    /// The backup party: the backup's credential, with the transport keys
+    /// the identity held from the backup and its log up to the key state
+    /// of that credential. What a pending contact is given.
+    backup: Option<Arc<LocalParty>>,
+    /// The generation that makes `shown` durable: 0 for a record read from
+    /// the vault, `u64::MAX` while it is being stamped.
+    shown_at: u64,
+    /// Pending contacts whose last check sent pages that agree with the
+    /// log, after the first round: the session the device opens to each
+    /// right after is its show, with the old-keys party. One session each;
+    /// a later show needs a check of its own.
+    agreed: BTreeSet<Identity>,
+    /// Pending contacts being shown the rotation on a check they admitted:
+    /// what they ask of the log there is the whole log.
+    showing: BTreeSet<Identity>,
+    /// The pending contacts with a counted attempt in the first round that
+    /// runs. A start finds the round begun, and begins it again.
+    attempted: BTreeSet<Identity>,
+    /// The checks of pending contacts under way, and whether the first
+    /// round was over when each began: only such a check shows the
+    /// rotation (`docs/STAGE4_1_RECOVERY.md` section 4.4).
+    checks: BTreeMap<Identity, bool>,
+}
+
+impl Telling {
+    /// Forgets what is held of `peer`, which is no longer pending.
+    fn forget(&mut self, peer: &Identity) {
+        self.agreed.remove(peer);
+        self.showing.remove(peer);
+        self.attempted.remove(peer);
+        self.checks.remove(peer);
+    }
+
+    /// Returns true if the check of `peer` under way began after the first
+    /// round was over.
+    fn after_round(&self, peer: &Identity) -> bool {
+        self.checks.get(peer).copied().unwrap_or(false)
+    }
 }
 
 impl Keys {
@@ -344,6 +392,22 @@ impl Keys {
         core::iter::once(&self.party)
             .chain(self.change.as_ref().map(|change| &change.party))
             .chain(self.before.as_ref().map(|(party, _)| party))
+            .chain(self.telling.backup.as_ref())
+    }
+
+    /// Returns true if `local` is the card of the backup party.
+    fn is_backup(&self, local: &Card) -> bool {
+        self.telling
+            .backup
+            .as_ref()
+            .is_some_and(|party| party.card() == *local)
+    }
+
+    /// Something signed since the restore was shown, and that is durable,
+    /// with `durable` the generation on disk.
+    fn shown_by(&self, durable: u64) -> bool {
+        self.records.open.as_ref().is_some_and(|open| open.shown)
+            && durable >= self.telling.shown_at
     }
 
     /// Signs nothing: the identity is restoring, abandoned, or its
@@ -545,6 +609,10 @@ pub enum OwnLog {
     Conflict,
     /// The log did not fit the vault and was not kept.
     NotKept,
+    /// The pages of a check of a pending contact agree with the log, after
+    /// the first round: the session the device opens to it right after is
+    /// its show (`docs/PROTOCOL.md` section 19.3).
+    Agreed,
 }
 
 /// What the store needs to know about one session, to announce a successor
@@ -665,7 +733,7 @@ impl LocalIdentity {
             contacts,
             invitations,
         } = parts;
-        contacts.set_restored(keys.restoring);
+        contacts.set_restored(keys.restoring || keys.records.open.is_some());
         Self {
             identity: keys.log.identity(),
             id,
@@ -915,14 +983,25 @@ impl LocalIdentity {
     /// The user imported `card`. Durable when this returns.
     pub async fn import(&self, card: &Card) -> Result<ImportOutcome, StoreError> {
         let (outcome, generation) = {
+            // The keys are held for a contact that may be pending again
+            // (R), while a recovery is open, and before the queue, as
+            // everywhere. A recovery that opens meanwhile has kept no digest
+            // yet; one that ends leaves none to match.
+            let recovering = lock(&self.keys).records.open.is_some();
+            let mut keys = recovering.then(|| lock(&self.keys));
             // The queue is locked across the change of the record and the
             // removal of the sender's request, so that a request queued
             // after this, for a record changed again, is not taken out.
             let mut requests = lock(&self.requests);
-            let imported = self.contacts.import(card)?;
+            let (outcome, mut generation) = self.contacts.import(card)?;
+            if let Some(keys) = keys.as_mut() {
+                if outcome == ImportOutcome::Created && self.pending_again(keys, card.identity()) {
+                    generation = generation.max(self.durability.bump());
+                }
+            }
             self.hook("forgetting");
             requests.forget(card.identity());
-            imported
+            (outcome, generation)
         };
         self.commit(generation).await?;
         Ok(outcome)
@@ -951,8 +1030,11 @@ impl LocalIdentity {
     pub async fn block(&self, identity: &Identity) -> Result<(), StoreError> {
         let generation = {
             // As for an import: one step with the queue locked.
+            let mut keys = lock(&self.keys);
             let mut requests = lock(&self.requests);
-            let generation = self.contacts.block(identity)?;
+            let generation = self.removing(&mut keys, identity, |kept| {
+                self.contacts.block_keeping(identity, kept)
+            })?;
             self.hook("forgetting");
             requests.forget(identity);
             generation
@@ -974,8 +1056,147 @@ impl LocalIdentity {
     /// Deletes the contact `identity`. Its sessions are withdrawn at once;
     /// durable when this returns.
     pub async fn delete(&self, identity: &Identity) -> Result<(), StoreError> {
-        let generation = self.contacts.delete(identity)?;
+        let generation = {
+            let mut keys = lock(&self.keys);
+            self.removing(&mut keys, identity, |kept| {
+                self.contacts.delete_keeping(identity, kept)
+            })?
+        };
         self.commit(generation).await
+    }
+
+    /// Removes the record of `identity` with `remove`, which counts the
+    /// bytes it is given besides the record it leaves (D,
+    /// `docs/STAGE4_1_RECOVERY.md` section 11.2): a pending contact removed
+    /// while another stays pending leaves the digest of its identity, and
+    /// nothing else of it; the last one leaves no contact pending, and the
+    /// recovery ends in the same write (T8). The caller holds the keys.
+    fn removing(
+        &self,
+        keys: &mut Keys,
+        identity: &Identity,
+        remove: impl FnOnce(usize) -> Result<u64, StoreError>,
+    ) -> Result<u64, StoreError> {
+        if keys.records.open.is_none() || !self.contacts.is_pending(identity) {
+            return remove(0);
+        }
+        let others = self
+            .contacts
+            .pending()
+            .iter()
+            .any(|pending| pending != identity);
+        if !others {
+            let generation = remove(0)?;
+            return Ok(generation.max(self.pending_ended(keys, identity, true)));
+        }
+        let generation = remove(DIGEST_LEN)?;
+        if let Some(open) = keys.records.open.as_mut() {
+            let digest = open.digest_of(identity.as_bytes());
+            if open.removed.contains(&digest) {
+                // Counted once: the record kept nothing new.
+                self.quota.change(DIGEST_LEN, 0, By::User);
+            } else {
+                open.removed.push(digest);
+            }
+        }
+        Ok(generation.max(self.pending_ended(keys, identity, false)))
+    }
+
+    /// Makes the record of `identity`, made now, pending again if the
+    /// digest of its identity is kept (R, `docs/STAGE4_1_RECOVERY.md`
+    /// section 11.2): it is given the backup party, nothing new, and joins
+    /// the first round if that is not over. The digest goes in the same
+    /// write. Returns true if the vault has to be written. The caller holds
+    /// the keys.
+    fn pending_again(&self, keys: &mut Keys, identity: &Identity) -> bool {
+        let Some(open) = keys.records.open.as_mut() else {
+            return false;
+        };
+        let digest = open.digest_of(identity.as_bytes());
+        let Some(at) = open.removed.iter().position(|held| *held == digest) else {
+            return false;
+        };
+        if !self.contacts.mark_pending(identity) {
+            return false;
+        }
+        open.removed.remove(at);
+        self.quota.change(DIGEST_LEN, 0, By::User);
+        true
+    }
+
+    /// What follows the end of the pending mark of `peer`: if no contact
+    /// is pending any more, the recovery ends (T8); otherwise the first
+    /// round may be over. `removed` says that the mark ended because the
+    /// user removed the contact. The caller holds the keys; returns the
+    /// generation of the write.
+    fn pending_ended(&self, keys: &mut Keys, peer: &Identity, removed: bool) -> u64 {
+        keys.telling.forget(peer);
+        if self.contacts.pending().is_empty() {
+            self.end_telling(keys, u16::from(removed), 0);
+        } else {
+            Self::round_over(keys, &self.contacts.pending());
+        }
+        self.durability.bump()
+    }
+
+    /// No contact is pending any more (T8), or the user ended the wait
+    /// (T9): the record of the recovery, its salt, the digests and the
+    /// backup party are erased, and the summary of the recovery is kept
+    /// until the user dismisses it. `removed` contacts were removed in the
+    /// same write besides the digests; `not_waited` were still pending.
+    /// The caller holds the keys, and writes the vault.
+    fn end_telling(&self, keys: &mut Keys, removed: u16, not_waited: u16) {
+        let Some(mut open) = keys.records.open.take() else {
+            return;
+        };
+        let digests = open.removed.len();
+        self.quota
+            .change(digests.saturating_mul(DIGEST_LEN), 0, By::User);
+        let count = |value: usize| u16::try_from(value).unwrap_or(u16::MAX);
+        keys.records.summary = Some(RecoverySummary {
+            told: count(self.contacts.told()),
+            removed: count(digests).saturating_add(removed),
+            not_waited,
+        });
+        open.salt.zeroize();
+        open.removed.zeroize();
+        self.contacts.end_recovery();
+        self.contacts.end_restore();
+        keys.telling = Telling::default();
+    }
+
+    /// Ends the first round if every contact still pending had a counted
+    /// attempt in it (`docs/STAGE4_1_RECOVERY.md` section 4.4). Returns
+    /// true if it ended. The caller holds the keys, and writes the vault.
+    fn round_over(keys: &mut Keys, pending: &[Identity]) -> bool {
+        let Some(open) = keys.records.open.as_mut() else {
+            return false;
+        };
+        if open.round != Round::Begun
+            || !pending
+                .iter()
+                .all(|peer| keys.telling.attempted.contains(peer))
+        {
+            return false;
+        }
+        open.round = Round::Over;
+        keys.telling.attempted.clear();
+        true
+    }
+
+    /// Sets `shown` (T5, T7), if it is not set, and returns the generation
+    /// that makes it durable. The caller holds the keys.
+    fn mark_shown(&self, keys: &mut Keys) -> u64 {
+        match keys.records.open.as_mut() {
+            Some(open) if !open.shown => {
+                open.shown = true;
+                keys.telling.shown_at = u64::MAX;
+                let generation = self.durability.bump();
+                keys.telling.shown_at = generation;
+                generation
+            }
+            _ => self.durability.applied(),
+        }
     }
 
     /// Marks the verification of a contact. Durable when this returns.
@@ -1054,7 +1275,7 @@ impl LocalIdentity {
     /// [`crate::link::dial`] alone.
     pub(crate) fn dial_party(&self, identity: &Identity) -> Option<(Arc<LocalParty>, Plan)> {
         let durable = self.durability.durable();
-        let keys = lock(&self.keys);
+        let mut keys = lock(&self.keys);
         if self.is_closed() {
             return None;
         }
@@ -1064,11 +1285,42 @@ impl LocalIdentity {
         // keys as the announced successor is dialed with them once the
         // identity has switched, durably; any other contact with the old
         // keys, on whose session the successor is announced.
-        let local = match &keys.change {
-            Some(change) if change.switched_by(durable) && view.successor_announced => {
-                change.party.clone()
+        //
+        // While contacts are pending (`docs/PROTOCOL.md` section 19.3), a
+        // pending contact is dialed with the backup party, for a check, and
+        // with the old-keys party only on the session right after a check
+        // whose pages agreed, once `shown` is durable: that session is its
+        // show. A contact that was not held when the identity rotated is
+        // dialed with the new keys, once the switch and `shown` are
+        // durable: it never held the old ones.
+        let local = if keys.records.open.is_some() && self.contacts.is_pending(identity) {
+            if keys.telling.agreed.contains(identity) && keys.shown_by(durable) {
+                keys.presenting(durable)
+            } else {
+                // A check: whether it began after the first round decides
+                // whether it may show the rotation.
+                let after = keys
+                    .records
+                    .open
+                    .as_ref()
+                    .is_some_and(|open| open.round == Round::Over);
+                keys.telling.checks.insert(*identity, after);
+                keys.telling.backup.clone()?
             }
-            _ => keys.presenting(durable),
+        } else if keys.records.open.is_some() && !self.contacts.is_earlier(identity) {
+            match &keys.change {
+                Some(change) if change.switched_by(durable) && keys.shown_by(durable) => {
+                    change.party.clone()
+                }
+                _ => return None,
+            }
+        } else {
+            match &keys.change {
+                Some(change) if change.switched_by(durable) && view.successor_announced => {
+                    change.party.clone()
+                }
+                _ => keys.presenting(durable),
+            }
         };
         Some((local, plan))
     }
@@ -1162,20 +1414,29 @@ impl LocalIdentity {
                 .change
                 .as_ref()
                 .filter(|change| change.party.card() == *session.local)
+                .map(|change| change.id)
             {
                 self.hook("confirming");
                 if let Some(depends) =
                     self.contacts
-                        .mark_promoted_on(session.peer, session.withdrawal, change.id)?
+                        .mark_promoted_on(session.peer, session.withdrawal, change)?
                 {
                     generation = depends;
                     applied.promoted_successor = true;
+                    // A pending contact that authenticated a session with
+                    // the new transport keys holds a card of the new state
+                    // the user gave it: it is no longer pending, and is
+                    // sent nothing it does not hold (T5b).
+                    let peer = session.peer.identity();
+                    if keys.records.open.is_some() && self.contacts.end_pending(peer) {
+                        generation = generation.max(self.pending_ended(&mut keys, peer, false));
+                    }
                 }
             }
         }
         if received.actions.contains(&Action::Restore) {
             if let Message::LogPage(page) = &received.message {
-                let (restored, depends) = self.take_own_page(page, session.peer.identity())?;
+                let (restored, depends) = self.take_own_page(page, session)?;
                 applied.restored = Some(restored);
                 generation = generation.max(depends);
             }
@@ -1189,10 +1450,19 @@ impl LocalIdentity {
     /// (section 17.2), from the log it holds. A longer log is taken, in
     /// the room the user's own changes may use; a second history marks the
     /// identity in conflict, and it rotates nothing until the user decides.
-    fn take_own_page(&self, page: &LogPage, peer: &Identity) -> Result<(OwnLog, u64), StoreError> {
+    fn take_own_page(
+        &self,
+        page: &LogPage,
+        session: SessionRef<'_>,
+    ) -> Result<(OwnLog, u64), StoreError> {
+        let peer = session.peer.identity();
         let mut keys = lock(&self.keys);
-        if !keys.restoring || self.is_closed() {
+        if self.is_closed() {
             return Ok((OwnLog::Held, self.durability.applied()));
+        }
+        if !keys.restoring {
+            let outcome = self.checked_pages(&mut keys, page, session)?;
+            return Ok((outcome, self.durability.applied()));
         }
         // What this contact holds of the identity's log, for condition 2 of
         // section 19.3.
@@ -1239,6 +1509,69 @@ impl LocalIdentity {
             }
         };
         Ok((outcome, self.durability.applied()))
+    }
+
+    /// The pages a pending contact sent on a check (`docs/PROTOCOL.md`
+    /// section 19.3): on a session this device opened with the backup
+    /// party. Pages that agree with the log (they stop at or before the
+    /// head the device rotated from, or hold its rotation) make the session
+    /// the device opens to the contact right after its show, once the
+    /// first round is over; `shown` is then written before that session
+    /// presents anything. Pages that end before the contact's count and
+    /// before the rotation prove neither, and show nothing. An event after
+    /// the head rotated from that is not the rotation is a second history:
+    /// the identity is in conflict with itself, and shows nothing more to
+    /// any pending contact. Any other page on any other session changes
+    /// nothing. The caller holds the keys, and writes the vault.
+    fn checked_pages(
+        &self,
+        keys: &mut Keys,
+        page: &LogPage,
+        session: SessionRef<'_>,
+    ) -> Result<OwnLog, StoreError> {
+        let peer = session.peer.identity();
+        let Some(open) = keys.records.open.as_ref() else {
+            return Ok(OwnLog::Held);
+        };
+        if session.initiator != Initiator::Local
+            || !keys.is_backup(session.local)
+            || !self.contacts.is_pending(peer)
+        {
+            return Ok(OwnLog::Held);
+        }
+        let (rotated_from, round) = (open.rotated_from, open.round);
+        let offer = keys
+            .log
+            .offer(page.events())
+            .map_err(|_| StoreError::Protocol(ProtocolError::InvalidValue))?;
+        let taken = u64::try_from(page.events().len()).unwrap_or(u64::MAX);
+        let end = page.first_sequence().saturating_add(taken);
+        Ok(match offer {
+            Offer::SecondHistory(evidence) => {
+                if keys.conflict.is_none() {
+                    keys.conflict = Some(evidence);
+                    self.durability.bump();
+                }
+                OwnLog::Conflict
+            }
+            Offer::Ask(_) => OwnLog::Ask,
+            Offer::Held | Offer::Longer(_) => {
+                // The events held agree; they prove what the contact holds
+                // if they reach its count, or hold the rotation.
+                if end < page.count() && end <= rotated_from {
+                    OwnLog::Ask
+                } else if round == Round::Over
+                    && keys.telling.after_round(peer)
+                    && keys.conflict.is_none()
+                {
+                    keys.telling.agreed.insert(*peer);
+                    self.mark_shown(keys);
+                    OwnLog::Agreed
+                } else {
+                    OwnLog::Held
+                }
+            }
+        })
     }
 
     /// Keeps that `peer` showed the restoring identity a log of `count`
@@ -1665,13 +1998,15 @@ impl LocalIdentity {
     fn answer_request(
         &self,
         request: RequestId,
-        answer: impl FnOnce(&PendingRequest) -> Result<u64, StoreError>,
+        answer: impl FnOnce(&PendingRequest, &mut Keys) -> Result<u64, StoreError>,
     ) -> Result<u64, StoreError> {
         self.check_open()?;
+        // The keys before the queue, as everywhere.
+        let mut keys = lock(&self.keys);
         let mut requests = lock(&self.requests);
         let pending = requests.get(request).ok_or(StoreError::NotFound)?;
         let sender = *pending.identity();
-        let generation = answer(pending)?;
+        let generation = answer(pending, &mut keys)?;
         requests.forget(&sender);
         Ok(generation)
     }
@@ -1682,17 +2017,24 @@ impl LocalIdentity {
     /// another since, is [`StoreError::NotFound`]. Durable when this
     /// returns.
     pub async fn accept_request(&self, request: RequestId) -> Result<(), StoreError> {
-        let generation = self.answer_request(request, |pending| {
-            self.contacts
-                .accept_request(&pending.credential, &pending.log)
+        let generation = self.answer_request(request, |pending, keys| {
+            let generation = self
+                .contacts
+                .accept_request(&pending.credential, &pending.log)?;
+            Ok(if self.pending_again(keys, pending.identity()) {
+                generation.max(self.durability.bump())
+            } else {
+                generation
+            })
         })?;
         self.commit(generation).await
     }
 
     /// The user declined the request `request`. Nothing is sent.
     pub async fn decline_request(&self, request: RequestId) -> Result<(), StoreError> {
-        let generation =
-            self.answer_request(request, |pending| self.contacts.decline(pending.identity()))?;
+        let generation = self.answer_request(request, |pending, _| {
+            self.contacts.decline(pending.identity())
+        })?;
         self.commit(generation).await
     }
 
@@ -1700,8 +2042,12 @@ impl LocalIdentity {
     /// sessions as a contact are withdrawn at once; durable when this
     /// returns.
     pub async fn block_request(&self, request: RequestId) -> Result<(), StoreError> {
-        let generation =
-            self.answer_request(request, |pending| self.contacts.block(pending.identity()))?;
+        let generation = self.answer_request(request, |pending, keys| {
+            let sender = pending.identity();
+            self.removing(keys, sender, |kept| {
+                self.contacts.block_keeping(sender, kept)
+            })
+        })?;
         self.commit(generation).await
     }
 
@@ -1870,12 +2216,28 @@ impl LocalIdentity {
 
     /// The count of the identity's own log that its active credential
     /// presents, once durable, and whether that log ends in the
-    /// abandonment of the identity.
-    pub(crate) fn presented_state(&self) -> (u64, bool) {
+    /// abandonment of the identity, for a session made with the party of
+    /// `local`: a session of the backup party presents the backup's state
+    /// and nothing newer (`docs/PROTOCOL.md` section 19.3); its show is
+    /// sent by [`Self::begin_show`].
+    pub(crate) fn presented_state_on(&self, local: &Card) -> (u64, bool) {
         let durable = self.durability.durable();
-        let party = lock(&self.keys).presenting(durable);
+        let keys = lock(&self.keys);
+        let party = match &keys.telling.backup {
+            Some(backup) if backup.card() == *local => backup.clone(),
+            _ => keys.presenting(durable),
+        };
         let log = party.log();
         (log.count(), log.head().is_abandoned())
+    }
+
+    /// [`Self::current_update`] for a session made with the party of
+    /// `local`: none on a session of the backup party.
+    pub(crate) fn current_update_on(&self, local: &Card) -> Option<EndpointUpdate> {
+        if lock(&self.keys).is_backup(local) {
+            return None;
+        }
+        self.current_update()
     }
 
     /// The identity's active credential with the last page of its own log,
@@ -1898,15 +2260,27 @@ impl LocalIdentity {
         self.presented.subscribe()
     }
 
-    /// The identity's own log as the party of `local` presents it: what a
-    /// LogPage that answers a LogRequest is taken from. A session made
-    /// before a rotation or an abandonment is given the log the identity
-    /// presents now, which extends it.
-    pub fn presented_log(&self, local: &Card) -> Option<KeyLog> {
+    /// The identity's own log as the party of the session `session`
+    /// presents it: what a LogPage that answers a LogRequest is taken from.
+    /// A session made before a rotation or an abandonment is given the log
+    /// the identity presents now, which extends it. A session of the backup
+    /// party is given the log up to the backup's key state, unless its
+    /// contact is being shown the rotation, or is no longer pending.
+    pub fn presented_log(&self, session: SessionRef<'_>) -> Option<KeyLog> {
+        let local = session.local;
         let durable = self.durability.durable();
         let keys = lock(&self.keys);
         if self.is_closed() {
             return None;
+        }
+        if keys.is_backup(local) {
+            let peer = session.peer.identity();
+            let shown = keys.telling.showing.contains(peer) || !self.contacts.is_pending(peer);
+            return Some(if shown {
+                keys.log.clone()
+            } else {
+                keys.telling.backup.as_ref()?.log().clone()
+            });
         }
         let party = keys
             .parties()
@@ -2032,7 +2406,20 @@ impl LocalIdentity {
             return None;
         }
         let change = keys.change.as_ref()?;
-        if keys.party.card() != *session.local || !change.announced_from(durable) {
+        let peer = session.peer.identity();
+        // A pending contact is sent the successor only at its show: on the
+        // session opened with the old-keys party right after a check that
+        // showed it the rotation, or right after pages that agreed
+        // (`docs/PROTOCOL.md` section 19.3).
+        let on = if keys.records.open.is_some() && self.contacts.is_pending(peer) {
+            keys.party.card() == *session.local
+                && session.initiator == Initiator::Local
+                && keys.telling.agreed.contains(peer)
+                && keys.shown_by(durable)
+        } else {
+            keys.party.card() == *session.local
+        };
+        if !on || !change.announced_from(durable) {
             return None;
         }
         let view = self
@@ -2071,7 +2458,7 @@ impl LocalIdentity {
         let announcement = &sent.announcement;
         self.check_open()?;
         let generation = {
-            let keys = lock(&self.keys);
+            let mut keys = lock(&self.keys);
             if keys
                 .change
                 .as_ref()
@@ -2088,7 +2475,14 @@ impl LocalIdentity {
             let Some(generation) = marked else {
                 return Ok(false);
             };
-            generation
+            // The successor was written on the session of a show: the
+            // contact is no longer pending (T5).
+            let peer = announcement.peer.identity();
+            if keys.records.open.is_some() && self.contacts.end_pending(peer) {
+                generation.max(self.pending_ended(&mut keys, peer, false))
+            } else {
+                generation
+            }
         };
         self.commit(generation).await?;
         Ok(true)
@@ -2154,6 +2548,15 @@ impl LocalIdentity {
             let due = force || self.contacts.every_accepted(change.id, Progress::Promoted);
             if !due || !change.switched_by(durable) {
                 return Ok(false);
+            }
+            // With contacts pending, the user who drops the old keys ends
+            // the wait for them (T9, `docs/PROTOCOL.md` section 11.4): they
+            // are no longer pending, and the record of the recovery goes in
+            // the same write.
+            let keys = &mut *keys;
+            if keys.records.open.is_some() {
+                let not_waited = u16::try_from(self.contacts.pending().len()).unwrap_or(u16::MAX);
+                self.end_telling(keys, 0, not_waited);
             }
             let Some(change) = keys.change.take() else {
                 return Err(StoreError::NotFound);
@@ -2278,6 +2681,11 @@ impl LocalIdentity {
             if keys.restoring {
                 return Ok(());
             }
+            // An identity recovered on this device, telling its earlier
+            // contacts, was restored already.
+            if keys.records.open.is_some() {
+                return Err(StoreError::NotNow);
+            }
             let party = party(
                 &keys.transport,
                 &keys.credential,
@@ -2320,32 +2728,373 @@ impl LocalIdentity {
         self.rotate_from(kit, false).await
     }
 
-    /// Ends a restore from a backup with a rotation
-    /// (`docs/IDENTITY_LIFECYCLE.md` section 6.2, step 4, and
-    /// `docs/PROTOCOL.md` section 19.3), then begins a change to new
-    /// transport keys: a thief of the backup holds the old ones. Allowed
-    /// only while the identity restores, after at least one contact showed
-    /// it its log ([`Self::restore_progress`]), with no second history of
-    /// the identity shown, and with the kit of the head it holds: a kit an
-    /// earlier state committed to is refused with [`StoreError::UsedKit`],
-    /// a kit that matches nothing it holds with [`StoreError::WrongKit`]
-    /// (the head it was made for is not known yet: ask more contacts).
+    /// Ends a restore from a backup on this device (T4,
+    /// `docs/STAGE4_1_RECOVERY.md` section 4.1, `docs/PROTOCOL.md` section
+    /// 19.3): a rotation with the kit, and a change to new transport keys,
+    /// switched at once, since a thief of the backup holds the old ones.
+    /// Allowed while the identity restores, with no second history of the
+    /// identity shown, and with the kit of the head it holds, whether or
+    /// not a contact showed it a head ([`Self::restore_progress`]): a kit
+    /// an earlier state committed to is refused with
+    /// [`StoreError::UsedKit`], a kit that matches nothing it holds with
+    /// [`StoreError::WrongKit`] (the head it was made for is not known yet:
+    /// ask more contacts). The room for everything written is taken before
+    /// anything is signed ([`StoreError::Full`]).
     ///
-    /// The caller asked every contact of the backup it could reach first,
-    /// and the user confirmed that the kit is the last one made (conditions
-    /// 2 and 5 of section 19.3): the device cannot tell either. The
-    /// rotation is durable when the change begins; if the change fails,
-    /// the rotation stands and [`Self::begin_change`] can be called again.
-    /// Returns the successor credential of the change.
+    /// The caller asked the contacts it could reach first, and the user
+    /// confirmed that the kit is the last one made (conditions 2 and 5 of
+    /// section 19.3): the device cannot tell. Every contact held now is
+    /// pending: it is given the backup party until it is shown the
+    /// rotation at a check of it. The rotation, its kit, the change, the
+    /// pending marks and the record of the recovery are durable in one
+    /// write before anything is sent or answered; with no contact held, the
+    /// identity is active at once. Returns the successor credential.
     pub async fn finish_restoring(&self, kit: &ReadKit) -> Result<VerifiedCredential, StoreError> {
-        self.rotate_from(kit, true).await?;
-        self.begin_change().await
+        self.check_open()?;
+        let shared = self.shared.upgrade().ok_or(StoreError::Failed)?;
+        let writing = shared.kit_writes.lock().await;
+        let new = TransportSecretKeys::generate().map_err(|_| randomness())?;
+        let transport = new.to_seed();
+        let salt = random::<DIGEST_LEN>()?;
+        let (rotated, successor, next, room) = {
+            let keys = lock(&self.keys);
+            if self.is_closed() {
+                return Err(StoreError::Failed);
+            }
+            if !rotates(&keys, true) {
+                return Err(StoreError::NotNow);
+            }
+            // The room for everything written, before anything is signed:
+            // the event; the change and the record of the recovery are
+            // counted at their largest in every identity.
+            let held = keys.log.events().len();
+            let room = (
+                identity_accounted_len(held),
+                identity_accounted_len(held.saturating_add(1)),
+            );
+            if !self.quota.change(room.0, room.1, By::User) {
+                return Err(StoreError::Full);
+            }
+            let signed = rotation(&keys, kit).and_then(|rotated| {
+                // The successor, at the next epoch under the new head, with
+                // new transport keys (section 11.4); the rotation's
+                // credential states the old ones.
+                let epoch = rotated.credential.epoch().next().ok_or(StoreError::Full)?;
+                if new.public_keys().commitment() == *rotated.credential.transport_commitment() {
+                    return Err(invalid_key());
+                }
+                let successor = Credential::issue(
+                    rotated.log.head(),
+                    &rotated.authority,
+                    epoch,
+                    new.public_keys(),
+                    keys.credential.endpoint(),
+                )?;
+                let next = party(
+                    &transport,
+                    &successor,
+                    &rotated.log,
+                    Some(rotated.credential.transport_commitment()),
+                    false,
+                )?;
+                Ok((rotated, successor, next))
+            });
+            match signed {
+                Ok((rotated, successor, next)) => (rotated, successor, next, room),
+                Err(error) => {
+                    self.quota.change(room.1, room.0, By::User);
+                    return Err(error);
+                }
+            }
+        };
+        drop(new);
+        // The kit the new head commits to is kept before the vault names
+        // that head (S80).
+        let kept = shared
+            .write_kits(
+                &writing,
+                Some(PendingKit {
+                    identity: self.id,
+                    secret: rotated.secret.clone(),
+                }),
+            )
+            .await;
+        if let Err(error) = kept {
+            self.quota.change(room.1, room.0, By::User);
+            return Err(StoreError::Commit(CommitError::Storage(error)));
+        }
+        self.hook("rotation signed");
+        let returned = successor.clone();
+        let installed = {
+            let mut guard = lock(&self.keys);
+            let keys = &mut *guard;
+            let unchanged =
+                !self.is_closed() && rotates(keys, true) && *keys.log.head().head() == rotated.from;
+            if unchanged {
+                self.recovered(keys, rotated, successor, transport, next, &salt)
+            } else {
+                Err(StoreError::NotNow)
+            }
+        };
+        let generation = match installed {
+            Ok(generation) => generation,
+            Err(error) => {
+                self.quota.change(room.1, room.0, By::User);
+                // The kit of a rotation that was not made goes again.
+                let _ = shared.write_kits(&writing, None).await;
+                return Err(error);
+            }
+        };
+        self.hook("rotation installed");
+        self.commit(generation).await?;
+        self.presented_durably(generation);
+        Ok(returned)
+    }
+
+    /// Installs the end of a recovery on this device (T4,
+    /// `docs/STAGE4_1_RECOVERY.md` section 4.1): the rotation and its kit,
+    /// the change of transport keys switched at once, every contact held
+    /// now pending, the backup party and the record of the recovery; with
+    /// no contact held, the identity is active at once. Returns the
+    /// generation of the one write that holds it all. The caller holds the
+    /// keys, unchanged since the rotation was signed.
+    fn recovered(
+        &self,
+        keys: &mut Keys,
+        rotated: Rotated,
+        successor: VerifiedCredential,
+        transport: Zeroizing<[u8; TRANSPORT_SECRET_KEYS_LEN]>,
+        next: Arc<LocalParty>,
+        salt: &[u8; DIGEST_LEN],
+    ) -> Result<u64, StoreError> {
+        let durable = self.durability.durable();
+        let previous = keys.presenting(durable);
+        // The party of the restore presents the backup's credential with the
+        // log up to its key state: the backup party. A record carried from a
+        // backup saved while contacts were pending keeps its own.
+        let backup = match &keys.records.open {
+            Some(open) => party(
+                &keys.transport,
+                &open.backup,
+                &keys.log,
+                keys.retired.as_ref(),
+                true,
+            )?,
+            None => keys.party.clone(),
+        };
+        let backup_credential = keys.credential.clone();
+        let rotated_from = keys.log.count();
+        keys.log = rotated.log;
+        keys.authority = Some(rotated.authority);
+        keys.credential = rotated.credential;
+        keys.party = rotated.party;
+        keys.kit = Kit {
+            state: KitState::Waiting,
+            secret: Some(rotated.secret),
+        };
+        keys.restoring = false;
+        keys.reached.clear();
+        self.contacts.forget_heads();
+        let id = keys.next_change();
+        keys.change = Some(TransportChange {
+            id,
+            transport,
+            credential: successor,
+            party: next,
+            begun: u64::MAX,
+            switched: true,
+            switched_at: u64::MAX,
+        });
+        let carried = keys.records.open.take();
+        keys.telling = Telling::default();
+        let held = self.contacts.mark_all_pending();
+        if held == 0 && carried.is_none() {
+            self.contacts.end_restore();
+        }
+        if held > 0 {
+            let mut open = carried.unwrap_or_else(|| StoredRecovery {
+                backup: backup_credential,
+                rotated_from,
+                shown: false,
+                round: Round::NotBegun,
+                salt: *salt,
+                removed: Vec::new(),
+                sheets: Sheets::default(),
+                backups: Backups::default(),
+            });
+            open.rotated_from = rotated_from;
+            open.round = Round::NotBegun;
+            open.sheets.push(keys.log.count(), now_millis());
+            keys.records.open = Some(open);
+            keys.telling.backup = Some(backup);
+        } else if let Some(mut open) = carried {
+            self.contacts.end_restore();
+            let removed = open.removed.len();
+            self.quota
+                .change(removed.saturating_mul(DIGEST_LEN), 0, By::User);
+            open.salt.zeroize();
+            open.removed.zeroize();
+        }
+        let generation = self.durability.bump();
+        if let Some(change) = keys.change.as_mut() {
+            change.begun = generation;
+            change.switched_at = generation;
+        }
+        keys.before = Some((previous, generation));
+        Ok(generation)
+    }
+
+    // --- The contacts told of a recovery --------------------------------
+
+    /// Where the first round of the recovery stands, while contacts are
+    /// pending (`docs/STAGE4_1_RECOVERY.md` section 4.4).
+    pub fn round(&self) -> Option<Round> {
+        lock(&self.keys)
+            .records
+            .open
+            .as_ref()
+            .map(|open| open.round)
+    }
+
+    /// The contacts still pending, while the identity tells its earlier
+    /// contacts of its recovery.
+    pub fn pending_contacts(&self) -> Vec<Identity> {
+        let keys = lock(&self.keys);
+        if keys.records.open.is_none() {
+            return Vec::new();
+        }
+        self.contacts.pending()
+    }
+
+    /// What the identity keeps of a recovery on this device and of its
+    /// readiness for one.
+    pub fn recovery_records(&self) -> RecoveryRecords {
+        lock(&self.keys).records.clone()
+    }
+
+    /// Begins the first round (`docs/STAGE4_1_RECOVERY.md` section 4.4):
+    /// once the device is online after the rotation, and again at each
+    /// start; a round begun and not over begins again from the start.
+    /// Returns false if no round is due. Durable when this returns.
+    pub async fn begin_round(&self) -> Result<bool, StoreError> {
+        self.check_open()?;
+        let generation = {
+            let mut guard = lock(&self.keys);
+            let keys = &mut *guard;
+            let Some(open) = keys.records.open.as_mut() else {
+                return Ok(false);
+            };
+            if open.round == Round::Over {
+                return Ok(false);
+            }
+            keys.telling.attempted.clear();
+            if open.round == Round::Begun {
+                return Ok(true);
+            }
+            open.round = Round::Begun;
+            self.durability.bump()
+        };
+        self.commit(generation).await?;
+        Ok(true)
+    }
+
+    /// One counted attempt to check the pending contact `peer` in the first
+    /// round: a dial that ended, whatever its outcome, begun while the
+    /// device's Tor was ready (`docs/STAGE4_1_RECOVERY.md` section 4.4).
+    /// The round is over once every contact pending had one. Durable when
+    /// this returns.
+    pub async fn count_attempt(&self, peer: &Identity) -> Result<(), StoreError> {
+        self.check_open()?;
+        let generation = {
+            let mut guard = lock(&self.keys);
+            let keys = &mut *guard;
+            let begun = keys
+                .records
+                .open
+                .as_ref()
+                .is_some_and(|open| open.round == Round::Begun);
+            if !begun || !self.contacts.is_pending(peer) {
+                return Ok(());
+            }
+            keys.telling.attempted.insert(*peer);
+            if !Self::round_over(keys, &self.contacts.pending()) {
+                return Ok(());
+            }
+            self.durability.bump()
+        };
+        self.commit(generation).await
+    }
+
+    /// Returns true if the next session the device opens to `peer` is its
+    /// show: its last check sent pages that agree with the log
+    /// ([`OwnLog::Agreed`]).
+    pub fn agreed(&self, peer: &Identity) -> bool {
+        lock(&self.keys).telling.agreed.contains(peer)
+    }
+
+    /// The session right after the check of `peer` ended, made or not: a
+    /// later show needs a check of its own.
+    pub fn forget_agreed(&self, peer: &Identity) {
+        lock(&self.keys).telling.agreed.remove(peer);
+    }
+
+    /// Begins the show of the rotation to a pending contact on the session
+    /// `session`, a check it admitted (`docs/PROTOCOL.md` section 19.3), if
+    /// it is due: this device opened the session with the backup party,
+    /// the first round is over, the identity is not in conflict, and the
+    /// session still stands for the contact. `shown` is durable before
+    /// this returns the update to send, with the events after the backup's
+    /// state and the credential of the new key state. The contact that
+    /// takes them withdraws the session, which was made under the backup's
+    /// key state (section 11.4): the successor goes on the session this
+    /// device opens to it right after, with the old transport keys and the
+    /// credential of the new key state, as after pages that agree
+    /// ([`Self::agreed`], [`Self::announcement_for`]). The contact is no
+    /// longer pending once the successor was written there
+    /// ([`Self::mark_announced`]).
+    pub async fn begin_show(
+        &self,
+        session: SessionRef<'_>,
+    ) -> Result<Option<EndpointUpdate>, StoreError> {
+        if !self.contacts.admitted(session.withdrawal) {
+            return Ok(None);
+        }
+        self.check_open()?;
+        let peer = *session.peer.identity();
+        let generation = {
+            let mut guard = lock(&self.keys);
+            let keys = &mut *guard;
+            let due = keys.records.open.as_ref().is_some_and(|open| {
+                open.round == Round::Over
+                    && keys.telling.after_round(&peer)
+                    && session.initiator == Initiator::Local
+                    && keys.is_backup(session.local)
+                    && keys.conflict.is_none()
+                    && self.contacts.is_pending(&peer)
+                    && self
+                        .contacts
+                        .session_stands(session.peer, session.withdrawal)
+            });
+            if self.is_closed() || !due {
+                return Ok(None);
+            }
+            keys.telling.showing.insert(peer);
+            keys.telling.agreed.insert(peer);
+            self.mark_shown(keys)
+        };
+        self.commit(generation).await?;
+        let keys = lock(&self.keys);
+        if !keys.telling.showing.contains(&peer) {
+            return Ok(None);
+        }
+        Ok(EndpointUpdate::new(&keys.log, keys.credential.credential()).ok())
     }
 
     /// The contacts that showed the restoring identity its own log, with
-    /// the count each showed: pages of a contact that holds more, or a
-    /// session under the backup's credential (`docs/PROTOCOL.md` section
-    /// 19.3, condition 2). Empty when the identity does not restore.
+    /// the count each showed: pages of any contact, or a session this
+    /// device opened under the backup's credential that a contact of the
+    /// backup admitted (`docs/PROTOCOL.md` section 19.3). Empty when the
+    /// identity does not restore.
     pub fn restore_progress(&self) -> Vec<(Identity, u64)> {
         let keys = lock(&self.keys);
         keys.reached
@@ -2656,6 +3405,17 @@ impl fmt::Display for MessageError {
 }
 
 impl core::error::Error for MessageError {}
+
+/// The local time in milliseconds since the Unix epoch, for the times of
+/// a recovery (`docs/STAGE4_1_RECOVERY.md` section 11.1). A clock before
+/// the epoch gives 0.
+fn now_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+        })
+}
 
 /// The local time in whole seconds since the Unix epoch, for display. A
 /// clock before the epoch gives 0.
@@ -3426,6 +4186,20 @@ impl Installation {
         } else {
             BTreeMap::new()
         };
+        // While contacts are pending, the backup party is made again from
+        // the record of the recovery; a recovered identity holds its change
+        // of transport keys, switched (`docs/STAGE4_1_RECOVERY.md` section
+        // 4.1).
+        let mut telling = Telling::default();
+        if let Some(open) = &recovery.open {
+            if !restoring && change.as_ref().is_none_or(|change| !change.switched) {
+                return Err(InstallationError::Invalid);
+            }
+            telling.backup = Some(
+                party(&transport, &open.backup, &log, retired.as_ref(), true)
+                    .map_err(|_| InstallationError::Invalid)?,
+            );
+        }
         let keys = Keys {
             log,
             conflict,
@@ -3443,6 +4217,7 @@ impl Installation {
             before: None,
             reached,
             records: recovery,
+            telling,
         };
         Ok(LocalIdentity::new(
             Parts {
@@ -3599,6 +4374,7 @@ impl Installation {
                     before: None,
                     reached: BTreeMap::new(),
                     records: RecoveryRecords::default(),
+                    telling: Telling::default(),
                 },
                 settings: Settings {
                     request_mode: RequestMode::default(),
@@ -3703,6 +4479,7 @@ impl Installation {
                     before: None,
                     reached: BTreeMap::new(),
                     records: RecoveryRecords::default(),
+                    telling: Telling::default(),
                 },
                 settings: Settings {
                     request_mode: RequestMode::default(),
@@ -4381,7 +5158,10 @@ mod tests {
             let identity = identity.clone();
             let card = bob.card();
             move || {
-                identity.contacts.delete(card.identity()).unwrap();
+                identity
+                    .contacts
+                    .delete_keeping(card.identity(), 0)
+                    .unwrap();
                 identity.contacts.import(&card).unwrap();
             }
         });
@@ -4776,7 +5556,7 @@ mod tests {
             assert_eq!(identity.card(), card);
             assert_eq!(identity.credential(), credential);
             assert_eq!(identity.answering_party().unwrap().card(), card);
-            assert_eq!(identity.presented_state(), (1, false));
+            assert_eq!(identity.presented_state_on(&card), (1, false));
             assert_eq!(
                 identity.current_update().unwrap().credential(),
                 credential.credential()
@@ -4787,7 +5567,7 @@ mod tests {
             assert_eq!(identity.credential(), rotated);
             assert_ne!(identity.card(), card);
             assert_eq!(identity.answering_party().unwrap().card(), identity.card());
-            assert_eq!(identity.presented_state(), (2, false));
+            assert_eq!(identity.presented_state_on(&identity.card()), (2, false));
             assert!(lock(&identity.keys).before.is_none());
             let log = identity.log();
             assert!(identity.kit_sheet().unwrap().matches_head(log.head()));

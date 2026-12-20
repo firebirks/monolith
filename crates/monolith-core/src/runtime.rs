@@ -1187,10 +1187,13 @@ impl<B: TorBackend + 'static> Inner<B> {
             // The identity rotated or ended since the session showed the
             // contact its log: the session is sent the new state, and an
             // abandoned identity then ends it (`PROTOCOL.md` section 16.4).
+            // A session of the backup party is sent nothing newer than the
+            // backup's state but at its show (section 19.3).
             if let Some(shown) = running.shown {
-                let (count, abandoned) = identity.presented_state();
+                let local = link.session().local_card().clone();
+                let (count, abandoned) = identity.presented_state_on(&local);
                 if count > shown {
-                    if let Some(update) = identity.current_update() {
+                    if let Some(update) = identity.current_update_on(&local) {
                         link.send(&Message::EndpointUpdate(Box::new(update)))
                             .await?;
                     }
@@ -1539,7 +1542,7 @@ impl<B: TorBackend + 'static> Inner<B> {
         for action in actions {
             if let Action::SendLogPage(from) = action {
                 // The local log as the party of this session presents it.
-                if let Some(log) = identity.presented_log(link.session().local_card()) {
+                if let Some(log) = identity.presented_log(link.session_ref()) {
                     link.send_log_page(*from, &log).await?;
                 }
             }
@@ -1666,6 +1669,17 @@ impl<B: TorBackend + 'static> Inner<B> {
             if matches!(identity.mark_announced(&sent).await, Ok(true)) {
                 self.advance_change(&identity);
             }
+        }
+        // A pending contact admitted a check after the first round: it is
+        // shown the rotation here, with `shown` durable first. It withdraws
+        // this session once it takes the rotation; the successor goes on
+        // the session dialed right after this one ends, and the contact is
+        // no longer pending once that was written (`PROTOCOL.md` section
+        // 19.3).
+        if let Ok(Some(update)) = identity.begin_show(link.session_ref()).await {
+            link.send(&Message::EndpointUpdate(Box::new(update)))
+                .await?;
+            running.shown = Some(identity.log().count());
         }
         Ok(())
     }
@@ -2493,10 +2507,24 @@ impl<B: TorBackend + 'static> Runtime<B> {
                     && !held.manager.has_session(&contact)
                     && held.identity.is_current(&contact, &peer)
             };
-            if let Ok(established) =
-                dial(&inner.backend, &inner.budgets, &held.identity, &peer, go_on).await
-            {
+            let dialed = dial(&inner.backend, &inner.budgets, &held.identity, &peer, go_on).await;
+            // A dial that ended is an attempt of the first round of a
+            // recovery, whatever its outcome (`docs/STAGE4_1_RECOVERY.md`
+            // section 4.4); it counts for a pending contact only.
+            let _ = held.identity.count_attempt(&peer).await;
+            if let Ok(established) = dialed {
                 let _ = inner.run_session(&held, established).await;
+            }
+            // A check whose pages agreed is followed at once by the session
+            // of its show, with the old-keys party, and by no other
+            // (`PROTOCOL.md` section 19.3).
+            if held.identity.agreed(&peer) {
+                if let Ok(established) =
+                    dial(&inner.backend, &inner.budgets, &held.identity, &peer, go_on).await
+                {
+                    let _ = inner.run_session(&held, established).await;
+                }
+                held.identity.forget_agreed(&peer);
             }
         });
         Ok(())

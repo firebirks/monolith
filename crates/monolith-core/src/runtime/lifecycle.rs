@@ -269,12 +269,34 @@ impl<B: TorBackend + 'static> Runtime<B> {
     /// again until this is called again or something is queued for them.
     pub fn ask_contacts(&self, identity: &IdentityId) -> Result<usize, CommandError> {
         let held = self.held(identity)?;
+        let contacts: Vec<ContactId> = held
+            .identity
+            .contact_records()
+            .into_iter()
+            .filter(|(_, peer)| {
+                let view = held.identity.contact(peer);
+                !opens_no_session(view.as_ref().and_then(|view| view.held.as_ref()))
+            })
+            .map(|(contact, _)| contact)
+            .collect();
+        // An identity recovered on this device checks its pending contacts:
+        // the first round begins, or begins again, before they are dialed,
+        // and each dial that ends counts in it
+        // (`docs/STAGE4_1_RECOVERY.md` section 4.4).
+        if held.identity.round().is_some() {
+            let asking = self.clone();
+            let id = *identity;
+            let count = contacts.len();
+            self.inner.spawn(async move {
+                let _ = held.identity.begin_round().await;
+                for contact in contacts {
+                    let _ = asking.connect(&id, &contact);
+                }
+            });
+            return Ok(count);
+        }
         let mut asked = 0_usize;
-        for (contact, peer) in held.identity.contact_records() {
-            let view = held.identity.contact(&peer);
-            if opens_no_session(view.as_ref().and_then(|view| view.held.as_ref())) {
-                continue;
-            }
+        for contact in contacts {
             if self.connect(identity, &contact).is_ok() {
                 asked = asked.saturating_add(1);
             }
@@ -282,18 +304,19 @@ impl<B: TorBackend + 'static> Runtime<B> {
         Ok(asked)
     }
 
-    /// Ends the restore of `identity` with the sheet the user typed
-    /// (`docs/IDENTITY_LIFECYCLE.md` section 6.2, step 4): a move to new
-    /// keys under the furthest head the contacts showed, and then a change
-    /// to new connection keys, which a thief of the backup does not hold.
+    /// Ends the restore of `identity` with the sheet the user typed, on
+    /// this device (`docs/STAGE4_1_RECOVERY.md` section 4.1, T4): a move to
+    /// new keys under the furthest head the contacts showed, or the
+    /// backup's if none did, and a change to new connection keys, which a
+    /// thief of the backup does not hold, made at once. The earlier
+    /// contacts are told afterwards, each at a check of it.
     ///
-    /// The caller asked every contact it could reach first
+    /// The caller asked the contacts it could reach first
     /// ([`Self::ask_contacts`], [`Self::restore_progress`]), and the user
     /// confirmed that the sheet is the newest one made for the identity:
-    /// this device cannot tell either (`docs/PROTOCOL.md` section 19.3,
-    /// conditions 2 and 5). Refused with [`SheetError::NotNow`] before a
-    /// contact showed the log, after a second history was shown, or when
-    /// the identity does not restore; a used sheet with
+    /// this device cannot tell (`docs/PROTOCOL.md` section 19.3, conditions
+    /// 2 and 5). Refused with [`SheetError::NotNow`] after a second history
+    /// was shown, or when the identity does not restore; a used sheet with
     /// [`SheetError::Used`], one of a head no contact showed yet with
     /// [`SheetError::NotCurrent`] (ask more contacts).
     pub async fn finish_restoring(
@@ -312,10 +335,9 @@ impl<B: TorBackend + 'static> Runtime<B> {
                     .finish_restoring(&ReadKit::Typed(kit))
                     .await
                     .map_err(sheet_error)?;
-                // With no accepted contact to announce them to, the new
-                // keys are due at once; otherwise they are announced on the
-                // sessions of the old ones, and every contact is asked for
-                // one.
+                // The new keys answer at once. With no contact pending,
+                // the end of the change may be due; otherwise every contact
+                // is checked, with the backup's credential.
                 if !by_hand {
                     Inner::<B>::advance(&held.identity).await;
                 }

@@ -92,6 +92,7 @@ use monolith_protocol::v1::{
     ActiveCredential, CARD_LEN, CARD_WITH_CAPABILITY_LEN, CREDENTIAL_LEN, Card, Credential,
     Credentials, HeldIdentity, NotKept, RecordKind, VerifiedCredential,
 };
+use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::StorageError;
@@ -117,6 +118,10 @@ pub const LISTED_BACKUPS: usize = 32;
 
 /// Length of the salt of a recovery, and of the digest of a removed contact.
 pub const DIGEST_LEN: usize = 32;
+
+/// The label of the digest of a removed contact
+/// (`docs/STAGE4_1_RECOVERY.md` section 11.2).
+const REMOVED_CONTACT_LABEL: &[u8] = b"monolith recovery removed contact v1";
 
 /// The tag of an identity record.
 const IDENTITY_TAG: u8 = 2;
@@ -527,6 +532,57 @@ impl fmt::Debug for StoredIdentity {
             .field("declined", &self.declined.len())
             .field("recovery", &self.recovery)
             .finish()
+    }
+}
+
+impl StoredRecovery {
+    /// The digest of the identity `identity` under the salt of this
+    /// recovery: SHA-256 of a fixed label, the salt and the 32 bytes of the
+    /// identity. It names no contact to a reader who does not already hold
+    /// the identity (`docs/STAGE4_1_RECOVERY.md` section 11.2).
+    pub fn digest_of(&self, identity: &[u8; 32]) -> [u8; DIGEST_LEN] {
+        let mut hash = Sha256::new();
+        hash.update(REMOVED_CONTACT_LABEL);
+        hash.update(self.salt);
+        hash.update(identity);
+        hash.finalize().into()
+    }
+}
+
+impl Sheets {
+    /// Adds the sheet of number `number`, made at `time`: after the others,
+    /// one millisecond after the last if its time is not later, so that two
+    /// sheets are never told as one; the oldest one listed is counted when
+    /// the list is full. A number not above the last one listed adds
+    /// nothing.
+    pub fn push(&mut self, number: u64, time: u64) {
+        let time = match self.listed.last() {
+            Some(&(last, _)) if number <= last => return,
+            Some(&(_, at)) => time.max(at.saturating_add(1)),
+            None => time,
+        };
+        if self.listed.len() >= LISTED_SHEETS {
+            self.listed.remove(0);
+            self.earlier = self.earlier.saturating_add(1);
+        }
+        self.listed.push((number, time));
+    }
+}
+
+impl Backups {
+    /// Adds a backup saved at `time`: after the others, one millisecond
+    /// after the last if its time is not later; the oldest one listed is
+    /// counted when the list is full.
+    pub fn push(&mut self, time: u64) {
+        let time = self
+            .listed
+            .last()
+            .map_or(time, |at| time.max(at.saturating_add(1)));
+        if self.listed.len() >= LISTED_BACKUPS {
+            self.listed.remove(0);
+            self.earlier = self.earlier.saturating_add(1);
+        }
+        self.listed.push(time);
     }
 }
 

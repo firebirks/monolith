@@ -545,15 +545,6 @@ impl ContactStore {
         })
     }
 
-    /// Records that the credential of the local change `change` was sent to
-    /// the contact `instance` on the session of `credential` and
-    /// `withdrawal`, if all of them still hold: the record of the identity
-    /// is that very contact, and the session was admitted as its own and
-    /// still stands for it. Returns the generation the mark depends on, or
-    /// `None` if it was not made: a completion for a contact that was
-    /// deleted, blocked or made again, or on a session withdrawn meanwhile,
-    /// counts for nothing. The caller holds the keys of the identity, with
-    /// `change` in progress.
     /// Whether records made from now on are made since a restore of the
     /// local identity: while it restores.
     pub(crate) fn set_restored(&self, restored: bool) {
@@ -575,6 +566,17 @@ impl ContactStore {
         for slot in lock(&self.slots).values() {
             if let Record::Contact(contact) = &mut lock(&slot.0).record {
                 contact.recovery.since_restore = false;
+                contact.recovery.shown = None;
+            }
+        }
+    }
+
+    /// The heads shown while the local identity restored are forgotten:
+    /// it rotated. The records made since the restore stay marked while its
+    /// earlier contacts are told of the recovery: a drop restores again.
+    pub(crate) fn forget_heads(&self) {
+        for slot in lock(&self.slots).values() {
+            if let Record::Contact(contact) = &mut lock(&slot.0).record {
                 contact.recovery.shown = None;
             }
         }
@@ -626,6 +628,111 @@ impl ContactStore {
         true
     }
 
+    /// Makes every requested or accepted contact pending: the local
+    /// identity rotated at the end of a recovery on this device, and none of
+    /// them was shown the rotation (`docs/PROTOCOL.md` section 19.3).
+    /// Returns how many there are. The caller holds the keys of the
+    /// identity, and writes the vault.
+    pub(crate) fn mark_all_pending(&self) -> usize {
+        let mut marked = 0_usize;
+        for slot in lock(&self.slots).values() {
+            if let Record::Contact(contact) = &mut lock(&slot.0).record {
+                contact.recovery.pending = true;
+                contact.recovery.earlier = true;
+                marked = marked.saturating_add(1);
+            }
+        }
+        marked
+    }
+
+    /// Makes the contact `identity` pending again: a contact deleted or
+    /// blocked while it was pending, added again while another is
+    /// (`docs/STAGE4_1_RECOVERY.md` section 11.2, transition R). Returns
+    /// true if its record took the mark.
+    pub(crate) fn mark_pending(&self, identity: &Identity) -> bool {
+        self.with_entry(identity, false, |entry| match entry {
+            Some(Entry {
+                record: Record::Contact(contact),
+                ..
+            }) => {
+                contact.recovery.pending = true;
+                contact.recovery.earlier = true;
+                true
+            }
+            _ => false,
+        })
+    }
+
+    /// Returns true if the contact `identity` is pending.
+    pub(crate) fn is_pending(&self, identity: &Identity) -> bool {
+        let slot = lock(&self.slots).get(identity).cloned();
+        slot.is_some_and(|slot| {
+            matches!(&lock(&slot.0).record, Record::Contact(contact) if contact.recovery.pending)
+        })
+    }
+
+    /// Returns true if the contact `identity` was held when the local
+    /// identity rotated at the end of a recovery, or was made pending again
+    /// since: pending, or told.
+    pub(crate) fn is_earlier(&self, identity: &Identity) -> bool {
+        let slot = lock(&self.slots).get(identity).cloned();
+        slot.is_some_and(|slot| {
+            matches!(&lock(&slot.0).record, Record::Contact(contact) if contact.recovery.earlier)
+        })
+    }
+
+    /// The pending contacts.
+    pub(crate) fn pending(&self) -> Vec<Identity> {
+        lock(&self.slots)
+            .iter()
+            .filter(|(_, slot)| {
+                matches!(&lock(&slot.0).record, Record::Contact(contact) if contact.recovery.pending)
+            })
+            .map(|(identity, _)| *identity)
+            .collect()
+    }
+
+    /// The contacts told of the recovery: held when the identity rotated,
+    /// or made pending again, and no longer pending.
+    pub(crate) fn told(&self) -> usize {
+        lock(&self.slots)
+            .values()
+            .filter(|slot| {
+                matches!(
+                    &lock(&slot.0).record,
+                    Record::Contact(contact) if contact.recovery.earlier && !contact.recovery.pending
+                )
+            })
+            .count()
+    }
+
+    /// Ends the pending mark of `identity`. Returns true if its record
+    /// changed. The caller holds the keys of the identity, and writes the
+    /// vault.
+    pub(crate) fn end_pending(&self, identity: &Identity) -> bool {
+        self.with_entry(identity, false, |entry| match entry {
+            Some(Entry {
+                record: Record::Contact(contact),
+                ..
+            }) if contact.recovery.pending => {
+                contact.recovery.pending = false;
+                true
+            }
+            _ => false,
+        })
+    }
+
+    /// The recovery is over: no contact is pending or told any more. The
+    /// caller holds the keys of the identity, and writes the vault.
+    pub(crate) fn end_recovery(&self) {
+        for slot in lock(&self.slots).values() {
+            if let Record::Contact(contact) = &mut lock(&slot.0).record {
+                contact.recovery.pending = false;
+                contact.recovery.earlier = false;
+            }
+        }
+    }
+
     /// The heads the contacts showed the restoring local identity.
     pub(crate) fn heads_shown(&self) -> Vec<(Identity, u64)> {
         lock(&self.slots)
@@ -639,6 +746,15 @@ impl ContactStore {
             .collect()
     }
 
+    /// Records that the credential of the local change `change` was sent to
+    /// the contact `instance` on the session of `credential` and
+    /// `withdrawal`, if all of them still hold: the record of the identity
+    /// is that very contact, and the session was admitted as its own and
+    /// still stands for it. Returns the generation the mark depends on, or
+    /// `None` if it was not made: a completion for a contact that was
+    /// deleted, blocked or made again, or on a session withdrawn meanwhile,
+    /// counts for nothing. The caller holds the keys of the identity, with
+    /// `change` in progress.
     pub(crate) fn mark_announced_on(
         &self,
         credential: &VerifiedCredential,
@@ -853,7 +969,14 @@ impl ContactStore {
     /// change `by` to: what the records count changes in the same step.
     /// Returns false, and changes nothing, if it does not.
     fn replace_record(&self, record: &mut Record, next: Record, by: By) -> bool {
-        if !self.quota.change(record.accounted(), next.accounted(), by) {
+        self.replace_keeping(record, next, 0, by)
+    }
+
+    /// [`Self::replace_record`], with `kept` bytes counted besides `next`
+    /// in the same step: what the identity keeps of the record it removes.
+    fn replace_keeping(&self, record: &mut Record, next: Record, kept: usize, by: By) -> bool {
+        let after = next.accounted().saturating_add(kept);
+        if !self.quota.change(record.accounted(), after, by) {
             return false;
         }
         *record = next;
@@ -1320,7 +1443,16 @@ impl ContactStore {
 
     /// Blocks `identity`: whatever it was, it is blocked now, and every
     /// session admitted as its contact's is withdrawn in the same step.
-    pub(crate) fn block(&self, identity: &Identity) -> Result<u64, StoreError> {
+    /// `kept` bytes are counted in the same step, if the record was a
+    /// contact's: the digest the identity keeps of a pending contact
+    /// (`docs/STAGE4_1_RECOVERY.md` section 11.2), or none. A contact
+    /// record frees more than a digest takes, so this never fails for want
+    /// of room where a block without one would not.
+    pub(crate) fn block_keeping(
+        &self,
+        identity: &Identity,
+        kept: usize,
+    ) -> Result<u64, StoreError> {
         self.check_failed()?;
         if identity == &self.local {
             return Err(StoreError::OwnIdentity);
@@ -1335,7 +1467,12 @@ impl ContactStore {
             if counts.blocked >= MAX_BLOCKED_IDENTITIES {
                 return Err(StoreError::Full);
             }
-            if !self.replace_record(&mut entry.record, Record::Blocked, By::User) {
+            let kept = if matches!(before, Record::Contact(_)) {
+                kept
+            } else {
+                0
+            };
+            if !self.replace_keeping(&mut entry.record, Record::Blocked, kept, By::User) {
                 return Err(StoreError::Full);
             }
             counts.blocked = counts.blocked.saturating_add(1);
@@ -1372,8 +1509,15 @@ impl ContactStore {
     /// Deletes the contact `identity`: it has no record afterwards, and
     /// every session admitted as its contact's is withdrawn in the same
     /// step. A later card of the identity is a new contact. This is how the
-    /// user ends a record in conflict or of an abandoned identity.
-    pub(crate) fn delete(&self, identity: &Identity) -> Result<u64, StoreError> {
+    /// user ends a record in conflict or of an abandoned identity. `kept`
+    /// bytes are counted in the same step: the digest the identity keeps of
+    /// a pending contact (`docs/STAGE4_1_RECOVERY.md` section 11.2), or
+    /// none. The record frees more than a digest takes.
+    pub(crate) fn delete_keeping(
+        &self,
+        identity: &Identity,
+        kept: usize,
+    ) -> Result<u64, StoreError> {
         self.check_failed()?;
         self.with_entry(identity, false, |entry| {
             let entry = entry.ok_or(StoreError::NotFound)?;
@@ -1382,7 +1526,7 @@ impl ContactStore {
             }
             let before = entry.record.clone();
             let mut counts = lock(&self.counts);
-            self.replace_record(&mut entry.record, Record::None, By::User);
+            self.replace_keeping(&mut entry.record, Record::None, kept, By::User);
             counts.contacts = counts.contacts.saturating_sub(1);
             drop(counts);
             entry.refetch = false;
@@ -2318,7 +2462,7 @@ mod tests {
             } else {
                 going
             };
-            store.delete(cards[going].identity()).unwrap();
+            store.delete_keeping(cards[going].identity(), 0).unwrap();
             store.import(&cards[out]).unwrap();
             store.decline(cards[going].identity()).unwrap();
             out = going;

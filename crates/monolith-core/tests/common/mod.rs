@@ -577,8 +577,7 @@ pub async fn step(
                 let _ = link.send(&Message::ContactAccept).await;
             }
             Action::SendLogPage(from) => {
-                let local = link.session().local_card().clone();
-                if let Some(log) = identity.presented_log(&local) {
+                if let Some(log) = identity.presented_log(link.session_ref()) {
                     let _ = link.send_log_page(*from, &log).await;
                 }
             }

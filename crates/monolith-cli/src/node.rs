@@ -418,7 +418,7 @@ impl Node {
             }
             for action in &received.actions {
                 if let Action::SendLogPage(from) = action {
-                    if let Some(log) = local.presented_log(link.session().local_card()) {
+                    if let Some(log) = local.presented_log(link.session_ref()) {
                         if let Err(error) = link.send_log_page(*from, &log).await {
                             return error.to_string();
                         }
