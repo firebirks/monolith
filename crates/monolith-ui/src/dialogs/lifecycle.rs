@@ -35,7 +35,7 @@ const CODE_CHARS: usize = 128;
 const PATH_CHARS: usize = 1024;
 
 /// Failures that belong to the field of a recovery code.
-const CODE_ERRORS: &[Failure] = &[
+pub(super) const CODE_ERRORS: &[Failure] = &[
     Failure::SheetMistyped,
     Failure::SheetUsed,
     Failure::SheetNotCurrent,
@@ -48,6 +48,8 @@ const PATH_ERRORS: &[Failure] = &[Failure::FileExists, Failure::SavePlaceRefused
 /// The salts of the fields that hold a secret or a path.
 const CODE_FIELD: &str = "lifecycle-code";
 const PATH_FIELD: &str = "lifecycle-path";
+/// The passphrase of a backup checked.
+pub(super) const PASS_FIELD: &str = "lifecycle-passphrase";
 
 /// Draws the lifecycle dialog that is open.
 pub(super) fn show(ctx: &Context, app: &mut App) {
@@ -62,8 +64,8 @@ pub(super) fn show(ctx: &Context, app: &mut App) {
         Flow::Finish { .. } => finish(ctx, app),
         Flow::Conflict { .. } => conflict(ctx, app),
         Flow::Backup { .. } => backup(ctx, app),
-        // Drawn by the screens of a recovery; nothing opens them yet.
-        Flow::Recovery { .. } | Flow::Check { .. } => {}
+        Flow::Recovery { .. } => super::recovery::recovery(ctx, app),
+        Flow::Check { .. } => super::recovery::check(ctx, app),
     }
 }
 
@@ -73,6 +75,7 @@ pub(super) fn forget(ctx: &Context, app: &mut App) {
     if app.sheet_qr.take().is_some() || field_known(ctx) {
         text_field::forget(ctx, edit_id(CODE_FIELD));
         text_field::forget(ctx, edit_id(PATH_FIELD));
+        text_field::forget(ctx, edit_id(PASS_FIELD));
         ctx.data_mut(|data| data.remove::<bool>(known_key()));
     }
 }
@@ -90,14 +93,21 @@ fn edit_id(salt: &'static str) -> Id {
     TextField::new(salt, &mut String::new()).edit_id()
 }
 
-/// What every lifecycle dialog reads of itself.
-struct State {
-    identity: Option<UiIdentityId>,
-    busy: bool,
-    error: Option<Failure>,
+/// Notes that a field of a lifecycle dialog was drawn: what egui keeps of
+/// it is dropped with the dialog.
+pub(super) fn remember_field(ui: &Ui) {
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(known_key(), true));
 }
 
-fn state(app: &App) -> Option<State> {
+/// What every lifecycle dialog reads of itself.
+pub(super) struct State {
+    pub(super) identity: Option<UiIdentityId>,
+    pub(super) busy: bool,
+    pub(super) error: Option<Failure>,
+}
+
+pub(super) fn state(app: &App) -> Option<State> {
     let lifecycle = app.model.lifecycle()?;
     Some(State {
         identity: lifecycle.identity,
@@ -117,7 +127,13 @@ fn identity_view(app: &App, identity: Option<UiIdentityId>) -> Option<IdentityVi
 
 /// The field of a recovery code: visible, as the user copies it from paper,
 /// but in no undo history.
-fn code_field(ui: &mut Ui, app: &mut App, busy: bool, error: Option<&str>, focus: bool) -> bool {
+pub(super) fn code_field(
+    ui: &mut Ui,
+    app: &mut App,
+    busy: bool,
+    error: Option<&str>,
+    focus: bool,
+) -> bool {
     ui.ctx()
         .data_mut(|data| data.insert_temp(known_key(), true));
     let Some(code) = app.model.lifecycle_code_mut() else {
@@ -136,7 +152,13 @@ fn code_field(ui: &mut Ui, app: &mut App, busy: bool, error: Option<&str>, focus
 }
 
 /// The field of a path of a new file.
-fn path_field(ui: &mut Ui, app: &mut App, label: &str, busy: bool, error: Option<&str>) -> bool {
+pub(super) fn path_field(
+    ui: &mut Ui,
+    app: &mut App,
+    label: &str,
+    busy: bool,
+    error: Option<&str>,
+) -> bool {
     ui.ctx()
         .data_mut(|data| data.insert_temp(known_key(), true));
     let Some(place) = app.model.lifecycle_place_mut() else {
@@ -160,11 +182,11 @@ fn code_typed(app: &App) -> bool {
         .is_some_and(|lifecycle| !lifecycle.code.trim().is_empty())
 }
 
-fn place_typed(app: &App) -> bool {
+pub(super) fn place_typed(app: &App) -> bool {
     app.model
         .lifecycle()
         .is_some_and(|lifecycle| match &lifecycle.flow {
-            Flow::Sheet { place, .. } | Flow::Backup { place, .. } => {
+            Flow::Sheet { place, .. } | Flow::Backup { place, .. } | Flow::Check { place, .. } => {
                 !present::typed_path(place).is_empty()
             }
             _ => false,
@@ -172,7 +194,10 @@ fn place_typed(app: &App) -> bool {
 }
 
 /// The failures of a field, and the others.
-fn split(error: Option<Failure>, field: &[Failure]) -> (Option<&'static str>, Option<Failure>) {
+pub(super) fn split(
+    error: Option<Failure>,
+    field: &[Failure],
+) -> (Option<&'static str>, Option<Failure>) {
     super::split_error(error, field)
 }
 
@@ -259,6 +284,20 @@ fn sheet(ctx: &Context, app: &mut App) {
     }
 }
 
+/// Whether the identity of the open dialog has a recovery that can still
+/// be undone, and the number of the sheet that recovery used: the sheet
+/// of the head of the backup (`docs/STAGE4_1_RECOVERY.md` section 4.6).
+fn undoable(app: &App) -> Option<u64> {
+    identity_view(
+        app,
+        app.model
+            .lifecycle()
+            .and_then(|lifecycle| lifecycle.identity),
+    )
+    .filter(|view| view.undoable)
+    .map(|view| view.key_changes)
+}
+
 fn sheet_explain(
     ctx: &Context,
     app: &mut App,
@@ -268,6 +307,7 @@ fn sheet_explain(
     busy: bool,
     error: Option<Failure>,
 ) {
+    let may_stop = purpose == SheetPurpose::Recovered && undoable(app).is_some();
     let (mut main, mut later, mut decline) = (false, false, false);
     let out = Modal::new("sheet-explain", sheet_title(purpose))
         .dismissable(!busy)
@@ -275,6 +315,10 @@ fn sheet_explain(
             ctx,
             |ui| {
                 paragraph(ui, theme, sheet_opening(purpose));
+                if may_stop {
+                    ui.add_space(theme.space.xs);
+                    paragraph(ui, theme, words::SHEET_MAY_STOP);
+                }
                 if elsewhere {
                     ui.add_space(theme.space.xs);
                     paragraph(
@@ -322,7 +366,7 @@ fn sheet_explain(
     }
 }
 
-fn bullet(ui: &mut Ui, theme: &Theme, line: &str) {
+pub(super) fn bullet(ui: &mut Ui, theme: &Theme, line: &str) {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = theme.space.xs;
         ui.add(Text::new("-", &theme.text.body, theme.color.text_secondary));
@@ -541,13 +585,23 @@ fn sheet_check(
 }
 
 fn sheet_checked(ctx: &Context, app: &mut App, theme: &Theme, purpose: SheetPurpose) {
+    let used = undoable(app).filter(|_| purpose == SheetPurpose::Recovered);
     let (mut backup, mut done) = (false, false);
     let out = Modal::new("sheet-checked", sheet_title(purpose)).show(
         ctx,
         |ui| {
             Banner::new("sheet-checked", Tone::Success, words::SHEET_CHECKED).show(ui);
             ui.add_space(theme.space.xs);
-            if matches!(purpose, SheetPurpose::Moved | SheetPurpose::Recovered) {
+            if let Some(number) = used {
+                // The recovery can still be undone: the sheet used never
+                // works again, and any other one may yet be needed.
+                paragraph(ui, theme, &words::sheet_used(number));
+                ui.add_space(theme.space.xs);
+                paragraph(ui, theme, words::SHEET_KEEP_OTHERS);
+                ui.add_space(theme.space.xs);
+                paragraph(ui, theme, words::SHEET_MAY_STOP);
+                ui.add_space(theme.space.xs);
+            } else if matches!(purpose, SheetPurpose::Moved | SheetPurpose::Recovered) {
                 paragraph(ui, theme, words::SHEET_DESTROY_OLD);
                 ui.add_space(theme.space.xs);
             }
@@ -838,6 +892,8 @@ fn finish(ctx: &Context, app: &mut App) {
             |ui| {
                 paragraph(ui, &theme, words::FINISH);
                 ui.add_space(theme.space.xs);
+                paragraph(ui, &theme, words::FINISH_CONTACTS);
+                ui.add_space(theme.space.xs);
                 field_label(ui, &theme, "What your contacts showed");
                 match &lines {
                     None => loading(ui, &theme, "Reading what your contacts showed..."),
@@ -1006,6 +1062,29 @@ fn backup(ctx: &Context, app: &mut App) {
     };
     let saved = *saved;
     let ephemeral = app.model.ephemeral();
+    // The last backup saved from this device, per identity, against what
+    // the device knows now (`docs/STAGE4_1_RECOVERY.md` section 10).
+    let last: Vec<(String, String)> = app
+        .model
+        .identities()
+        .iter()
+        .filter(|view| view.standing != monolith_ui_model::IdentityStanding::Ended)
+        .map(|view| {
+            let when = view.last_backup.map_or_else(String::new, |last| {
+                present::date_time(&*app.calendar, last.time / 1000)
+            });
+            (
+                present::prepare(&present::identity_name(view), false).text,
+                words::last_backup(view.last_backup, &when),
+            )
+        })
+        .collect();
+    let waiting = app.model.identities().iter().any(|view| {
+        matches!(
+            view.restore,
+            monolith_ui_model::RestoreState::Recovered | monolith_ui_model::RestoreState::Telling
+        )
+    });
     let (path_error, error) = split(error, PATH_ERRORS);
     let typed = place_typed(app);
     let (mut main, mut cancel, mut submitted) = (false, false, false);
@@ -1018,6 +1097,18 @@ fn backup(ctx: &Context, app: &mut App) {
                 ui.add_space(theme.space.xs);
                 paragraph(ui, &theme, words::BACKUP_AND_SHEET);
                 ui.add_space(theme.space.xs);
+                if waiting {
+                    caption(ui, &theme, words::BACKUP_WHILE_WAITING);
+                    ui.add_space(theme.space.xs);
+                }
+                if saved.is_none() && !ephemeral && !last.is_empty() {
+                    for (name, said) in &last {
+                        field_label(ui, &theme, name);
+                        caption(ui, &theme, said);
+                    }
+                    caption(ui, &theme, words::BACKUP_CANNOT_KNOW);
+                    ui.add_space(theme.space.xs);
+                }
                 match saved {
                     Some(confirmed) => {
                         let said = if confirmed {

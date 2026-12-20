@@ -47,6 +47,7 @@ use crate::app::{App, CardFile, CloseWarning, Effect, SettingsPage, ShownQr, Vie
 use crate::common;
 
 mod lifecycle;
+mod recovery;
 
 /// The rows of the name a sender chose, in the box of their words.
 const NAME_ROWS: usize = 3;
@@ -218,6 +219,13 @@ pub(crate) fn show(ctx: &Context, app: &mut App) {
     if app.closing.is_some() {
         // In place of any other dialog, which is back if the window stays.
         close_question(ctx, app);
+        return;
+    }
+    if app.model.confirmation().is_some() {
+        // In place of the dialog whose operation asked for it, which is
+        // back, with why it was not done, once the user answers
+        // (`docs/STAGE4_1_RECOVERY.md` section 4.3).
+        recovery::confirmation(ctx, app);
         return;
     }
     match app.model.dialog() {

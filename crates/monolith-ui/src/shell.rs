@@ -6,7 +6,7 @@ use egui::{Context, Key, KeyboardShortcut, Margin, Modifiers, Popup, TopBottomPa
 use monolith_ui_kit::banner::{Banner, Tone};
 use monolith_ui_kit::chrome::{self, ContentPanel, SidebarPanel};
 use monolith_ui_kit::theme;
-use monolith_ui_model::{Attention, Failure, Phase, Selection, SheetPurpose};
+use monolith_ui_model::{Attention, Failure, Phase, Selection, SheetPurpose, words};
 
 use crate::app::{App, SettingsPage, View};
 use crate::{conversation, dialogs, onboarding, requests, settings, sidebar};
@@ -130,15 +130,40 @@ fn identity_attention(ctx: &Context, app: &mut App) {
              stays readable.",
             None,
         ),
-        // Drawn by the screens of a recovery.
-        Attention::Undone
-        | Attention::Telling
-        | Attention::BackupAsked
-        | Attention::BackupPostponed
-        | Attention::Told => return,
+        Attention::Undone => (
+            Tone::Danger,
+            "Recovery undone",
+            words::UNDONE,
+            Some("Details"),
+        ),
+        Attention::Telling => (
+            Tone::Warning,
+            "Earlier contacts not told yet",
+            words::NOT_TOLD_RISK,
+            Some("Details"),
+        ),
+        Attention::BackupAsked => (
+            Tone::Warning,
+            "Save a new backup",
+            words::BACKUP_ASKED_NOTICE,
+            Some("Back up"),
+        ),
+        Attention::BackupPostponed => (
+            Tone::Info,
+            "No backup since the keys changed",
+            words::BACKUP_ASKED,
+            Some("Back up"),
+        ),
+        Attention::Told => (
+            Tone::Success,
+            "Earlier contacts told",
+            words::RECOVERY_TOLD_NOTICE,
+            Some("Details"),
+        ),
     };
     let theme = theme::current(ctx);
     let mut clicked = false;
+    let mut later = false;
     TopBottomPanel::top("identity-attention")
         .frame(chrome::surface_frame(ctx, Margin::from(theme.space.sm)))
         .show_separator_line(false)
@@ -147,20 +172,28 @@ fn identity_attention(ctx: &Context, app: &mut App) {
             if let Some(label) = action {
                 banner = banner.action(label);
             }
-            clicked = banner.show(ui).action;
+            // Closing the notice of a backup asked for is Later (RD6).
+            if attention == Attention::BackupAsked {
+                banner = banner.dismissible("Later");
+            }
+            let shown = banner.show(ui);
+            clicked = shown.action;
+            later = shown.dismiss;
         });
+    if later {
+        app.model.postpone_backup(identity);
+    }
     if clicked {
         match attention {
             Attention::SheetWaiting | Attention::SheetElsewhere => {
                 app.model.open_sheet(identity, SheetPurpose::Waiting);
             }
             Attention::Restoring | Attention::OwnConflict => app.model.open_finish(identity),
-            Attention::Ended
-            | Attention::Undone
-            | Attention::Telling
-            | Attention::BackupAsked
-            | Attention::BackupPostponed
-            | Attention::Told => {}
+            Attention::Undone | Attention::Telling | Attention::Told => {
+                app.model.open_recovery(identity);
+            }
+            Attention::BackupAsked | Attention::BackupPostponed => app.model.open_backup(),
+            Attention::Ended => {}
         }
     }
 }

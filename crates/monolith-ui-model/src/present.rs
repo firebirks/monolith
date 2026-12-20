@@ -439,6 +439,22 @@ pub fn clock_time(calendar: &dyn Calendar, seconds: u64) -> String {
     format!("{:02}:{:02}", time.hour, time.minute)
 }
 
+/// A date and a time to the second, as "3 December 2026, 14:05:09": what
+/// tells two backups or sheets of the same minute apart. A time zone moves
+/// a time by whole minutes, so the seconds are those of the epoch.
+pub fn date_time(calendar: &dyn Calendar, seconds: u64) -> String {
+    let time = calendar.local(seconds);
+    format!(
+        "{} {} {}, {:02}:{:02}:{:02}",
+        time.day,
+        month_name(time.month),
+        time.year,
+        time.hour,
+        time.minute,
+        seconds % 60
+    )
+}
+
 /// When something happened, as short as the sidebar wants it: the time
 /// today, "Yesterday", a weekday within the week, or a date.
 pub fn short_time(calendar: &dyn Calendar, seconds: u64) -> String {

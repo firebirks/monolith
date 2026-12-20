@@ -2679,6 +2679,110 @@ fn a_contact_that_moved_to_new_keys_is_noticed_without_asking_anything() {
 }
 
 #[test]
+fn a_recovery_on_this_device_says_who_is_told_and_asks_before_showing_it() {
+    let window = Window::new("recovery-recovered", WIDE);
+    assert!(
+        window.shows_part(words::NOT_TOLD_RISK),
+        "{:#?}",
+        window.shown()
+    );
+    let window = Window::new("recovery-telling", WIDE);
+    assert!(
+        window.shows_part("1 earlier contact was told and 2 still wait"),
+        "{:#?}",
+        window.shown()
+    );
+    assert!(window.shows_part("Update sent. The contact has not used the new keys yet."));
+    assert!(window.shows_part(": no answer."));
+    assert!(window.shows_part("Update prepared, not tried yet."));
+    assert!(window.shows_part(words::SHEET_KEEP_OTHERS));
+    assert!(window.shows("Stop waiting..."));
+    // Ending the wait names who still waits; the box is not ticked.
+    let window = Window::new("recovery-end-wait", WIDE);
+    assert!(
+        window.shows_part(words::END_WAIT[0]),
+        "{:#?}",
+        window.shown()
+    );
+    assert!(window.shows_part(words::END_WAIT[3]));
+    assert!(window.shows(words::END_WAIT_UNDERSTOOD));
+    assert!(window.shows(words::KEEP_WAITING));
+    assert!(!window.shows_part("Update sent."));
+    // A card would show the new state: the user is asked first.
+    let window = Window::new("recovery-confirm", WIDE);
+    assert!(
+        window.shows_part("2 earlier contacts are not told yet, and 0 were checked so far."),
+        "{:#?}",
+        window.shown()
+    );
+    assert!(window.shows(words::CONFIRM_UNDERSTOOD));
+    assert!(window.shows(words::NOT_NOW));
+    assert!(!window.shows("Your card"));
+}
+
+#[test]
+fn an_undone_recovery_lists_what_it_knows_and_says_what_it_cannot_know() {
+    let window = Window::new("recovery-undone", WIDE);
+    assert!(window.shows_part(words::UNDONE), "{:#?}", window.shown());
+    assert!(window.shows_part("Sheet number 2, made "));
+    assert!(window.shows_part("Sheet number 3, made "));
+    assert!(window.shows_part("1 earlier sheet is not listed"));
+    assert!(window.shows_part(words::UNDONE_UNKNOWN));
+    assert!(window.shows_part("finish the recovery again with sheet number 3 or a later one"));
+    let window = Window::new("recovery-told", WIDE);
+    assert!(
+        window.shows_part("2 told, 1 removed by you, 0 no longer waited for"),
+        "{:#?}",
+        window.shown()
+    );
+    assert!(window.shows_part(words::SHEETS_OLDER_DESTROY));
+    let window = Window::new("recovery-sheet", WIDE);
+    assert!(
+        window.shows_part("Destroy the sheet you just used, number 2"),
+        "{:#?}",
+        window.shown()
+    );
+    assert!(window.shows_part(words::SHEET_KEEP_OTHERS));
+    assert!(!window.shows_part(words::SHEET_DESTROY_OLD));
+}
+
+#[test]
+fn a_backup_is_asked_for_and_the_last_one_is_described_against_now() {
+    let window = Window::new("backup-asked", WIDE);
+    assert!(
+        window.shows_part(words::BACKUP_ASKED_NOTICE),
+        "{:#?}",
+        window.shown()
+    );
+    let window = Window::new("dialog-backup-marks", WIDE);
+    assert!(
+        window.shows_part("This identity changed after it: you moved to new keys after it"),
+        "{:#?}",
+        window.shown()
+    );
+    assert!(window.shows_part(words::BACKUP_CANNOT_KNOW));
+    assert!(window.shows_part("Monolith has no record of a backup saved from this device."));
+}
+
+#[test]
+fn the_check_of_a_backup_says_what_it_found_and_what_it_cannot_check() {
+    let window = Window::new("check-backup", WIDE);
+    assert!(window.shows_part(words::CHECK), "{:#?}", window.shown());
+    assert!(window.shows_part(words::CHECK_CANNOT));
+    assert!(window.shows("Check"));
+    let window = Window::new("check-result", WIDE);
+    assert!(
+        window.shows_part("Older than this device: it lacks 1 move to new keys."),
+        "{:#?}",
+        window.shown()
+    );
+    assert!(window.shows_part("It lacks 2 of your contacts."));
+    assert!(window.shows_part("a move already used it, and it no longer works."));
+    assert!(window.shows_part(words::check_finishes(false)));
+    assert!(window.shows_part(words::CHECK_CANNOT));
+}
+
+#[test]
 fn a_recovery_names_the_sheet_to_use_and_stops_at_a_second_history() {
     let window = Window::new("finish-progress", WIDE);
     assert!(window.shows_part(words::FINISH), "{:#?}", window.shown());

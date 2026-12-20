@@ -1066,6 +1066,7 @@ fn data(ui: &mut Ui, app: &mut App, theme: &Theme) {
     let ephemeral = app.model.ephemeral();
     let location = app.model.location().to_owned();
     let mut back_up = false;
+    let mut check = false;
     SettingsGroup::new("data-where").show(ui, |rows| {
         if ephemeral {
             rows.row(
@@ -1115,10 +1116,25 @@ fn data(ui: &mut Ui, app: &mut App, theme: &Theme) {
             if backup.clicked() {
                 back_up = true;
             }
+            let checked = rows.row(
+                SettingsRow::new("check-backup", "Check a backup and a sheet")
+                    .description(
+                        "See what a backup holds against this device, and whether it and a \
+                         recovery sheet would recover an identity. Nothing is changed, and no \
+                         network is used.",
+                    )
+                    .icon(icons::BADGE_CHECK)
+                    .navigates(),
+            );
+            if checked.clicked() {
+                check = true;
+            }
         }
     });
     if back_up {
         app.model.open_backup();
+    } else if check {
+        app.model.open_check();
     }
     section(ui, theme, "Privacy");
     SettingsGroup::new("data-privacy").show(ui, |rows| {

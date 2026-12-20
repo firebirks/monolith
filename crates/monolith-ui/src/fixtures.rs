@@ -6,6 +6,12 @@ use monolith_ui_kit::toast::Kind;
 use std::path::PathBuf;
 
 use monolith_ui_model::{
+    AttemptOutcome, BackupAgainst, BackupChanges, BackupNeeded, BackupStanding, EarlierContact,
+    EarlierStatus, FirstRound, HeadAgainst, IdentityCheckView, LastBackup, Listed,
+    MaterialCheckView, RecoveryCounts, RecoveryInfo, RestoreState, SheetCheckView, SheetMade,
+    SheetStanding, UndoneView,
+};
+use monolith_ui_model::{
     BlockedView, Command, ContactStanding, ContactView, ConversationView, Deferral, Dialog,
     EvidenceView, Failure, IdentitySnapshot, IdentityStanding, IdentityView, InvitationView,
     KeyChange, MessageView, Model, Outcome, ProfileOnDisk, ReachedView, Recovery, RequestMode,
@@ -133,6 +139,18 @@ pub const NAMES: &[&str] = &[
     "finish-progress",
     "finish-ahead",
     "finish-own-conflict",
+    // A recovery on this device (`docs/STAGE4_1_RECOVERY.md` section 4).
+    "recovery-recovered",
+    "recovery-telling",
+    "recovery-end-wait",
+    "recovery-confirm",
+    "recovery-undone",
+    "recovery-told",
+    "recovery-sheet",
+    "backup-asked",
+    "dialog-backup-marks",
+    "check-backup",
+    "check-result",
     "contact-conflict",
     "dialog-conflict",
     "contact-ended",
@@ -535,6 +553,16 @@ struct Builder {
     alice: ContactStanding,
     /// How many times Alice's identity moved to new keys.
     alice_key_changes: Option<u64>,
+    /// Where a recovery of the personal identity stands.
+    restore: RestoreState,
+    /// That recovery can still be undone.
+    undoable: bool,
+    /// An operation that would show its new state waits for the user.
+    confirmation_due: bool,
+    /// Whether the personal identity asks for a new backup.
+    backup_needed: BackupNeeded,
+    /// The last backup saved from this device, for the personal identity.
+    last_backup: Option<LastBackup>,
 }
 
 impl Builder {
@@ -560,6 +588,11 @@ impl Builder {
             key_changes: 0,
             alice: ContactStanding::Active,
             alice_key_changes: Some(0),
+            restore: RestoreState::None,
+            undoable: false,
+            confirmation_due: false,
+            backup_needed: BackupNeeded::None,
+            last_backup: None,
         }
     }
 
@@ -642,10 +675,10 @@ impl Builder {
                     conflict: self.own_conflict,
                     key_changes: self.key_changes,
                     key_change: KeyChange::None,
-                    restore: monolith_ui_model::RestoreState::None,
-                    last_backup: None,
-                    backup_needed: monolith_ui_model::BackupNeeded::None,
-                    undoable: false,
+                    restore: self.restore,
+                    last_backup: self.last_backup,
+                    backup_needed: self.backup_needed,
+                    undoable: self.undoable,
                 },
                 IdentityView {
                     id: identity(2),
@@ -683,9 +716,18 @@ impl Builder {
                 transfer: *transfer,
                 place: PathBuf::from("/home/user/Downloads/report.pdf"),
             }),
+            // A card shows the new state of a recovery: the user is asked
+            // first.
+            Command::OwnCard(id) if *id == personal && self.confirmation_due => {
+                Some(Outcome::Failed(Failure::ConfirmationDue))
+            }
             Command::OwnCard(id) if *id == personal => {
                 Some(Outcome::Card(Zeroizing::new(OWN_CARD.to_owned())))
             }
+            Command::Recovery(id) if *id == personal => {
+                Some(Outcome::Recovery(Box::new(self.recovery_info())))
+            }
+            Command::CheckBackup { .. } => Some(Outcome::Checked(Box::new(check_found()))),
             Command::ShowSheet(id) if *id == personal => Some(Outcome::Sheet(synthetic_sheet(
                 self.key_changes.saturating_add(1),
             ))),
@@ -738,6 +780,98 @@ impl Builder {
                 })
             }
             _ => None,
+        }
+    }
+
+    /// The recovery of the personal identity, by its state: Alice told,
+    /// Bob tried, Carol not tried yet; or undone with what this device made
+    /// since the restore; or told.
+    fn recovery_info(&self) -> RecoveryInfo {
+        // Minutes before "now", in milliseconds since the epoch.
+        let at = |minutes: u64| {
+            NOW.saturating_sub(minutes.saturating_mul(60))
+                .saturating_mul(1000)
+        };
+        let nothing = RecoveryInfo {
+            state: self.restore,
+            confirmation_due: false,
+            undoable: false,
+            round: None,
+            contacts: Vec::new(),
+            recognized: 0,
+            sheets: Listed::default(),
+            backups: Listed::default(),
+            summary: None,
+            undone: None,
+        };
+        match self.restore {
+            RestoreState::Undone => RecoveryInfo {
+                undone: Some(UndoneView {
+                    time: at(5),
+                    sheets: Listed {
+                        listed: vec![
+                            SheetMade {
+                                number: 2,
+                                time: at(95),
+                            },
+                            SheetMade {
+                                number: 3,
+                                time: at(41),
+                            },
+                        ],
+                        earlier: 1,
+                    },
+                    backups: Listed {
+                        listed: vec![at(80), at(30)],
+                        earlier: 0,
+                    },
+                }),
+                ..nothing
+            },
+            RestoreState::Told => RecoveryInfo {
+                summary: Some(RecoveryCounts {
+                    told: 2,
+                    removed: 1,
+                    not_waited: 0,
+                }),
+                ..nothing
+            },
+            RestoreState::Recovered | RestoreState::Telling => RecoveryInfo {
+                confirmation_due: self.confirmation_due,
+                undoable: self.undoable,
+                round: Some(if self.restore == RestoreState::Recovered {
+                    FirstRound::NotBegun
+                } else {
+                    FirstRound::Begun
+                }),
+                contacts: vec![
+                    EarlierContact {
+                        contact: contact(1, 10),
+                        status: EarlierStatus::Sent,
+                    },
+                    EarlierContact {
+                        contact: contact(1, 11),
+                        status: EarlierStatus::Attempted {
+                            time: at(12),
+                            outcome: AttemptOutcome::NoAnswer,
+                        },
+                    },
+                    EarlierContact {
+                        contact: contact(1, 12),
+                        status: EarlierStatus::Prepared,
+                    },
+                ],
+                recognized: 1,
+                sheets: Listed {
+                    listed: vec![SheetMade {
+                        number: 3,
+                        time: at(20),
+                    }],
+                    earlier: 0,
+                },
+                ..nothing
+            },
+            _ => nothing,
         }
     }
 
@@ -1332,6 +1466,52 @@ fn identity_in(recovery: Recovery, standing: IdentityStanding) -> Builder {
     builder.ready().open(contact(1, 10))
 }
 
+/// The personal identity recovered on this device at `restore`, its
+/// earlier contacts not all told.
+fn recovered(restore: RestoreState) -> Builder {
+    let mut builder = Builder::new().started(true);
+    builder.restore = restore;
+    builder.undoable = true;
+    builder.confirmation_due = true;
+    builder.key_changes = 2;
+    builder.ready().open(contact(1, 10))
+}
+
+/// What the check of a backup and a sheet found: the personal identity one
+/// move behind, Work the same, and a sheet of the personal identity a move
+/// already used.
+fn check_found() -> MaterialCheckView {
+    MaterialCheckView {
+        identities: vec![
+            IdentityCheckView {
+                fingerprint: OWN_FP.to_owned(),
+                identity: Some(identity(1)),
+                in_backup: true,
+                against: Some(BackupAgainst {
+                    head: HeadAgainst::Behind(1),
+                    contacts_missing: 2,
+                    connection_keys_changed: true,
+                }),
+            },
+            IdentityCheckView {
+                fingerprint: WORK_FP.to_owned(),
+                identity: Some(identity(2)),
+                in_backup: true,
+                against: Some(BackupAgainst {
+                    head: HeadAgainst::Same,
+                    contacts_missing: 0,
+                    connection_keys_changed: false,
+                }),
+            },
+        ],
+        sheet: Some(SheetCheckView::Of {
+            fingerprint: OWN_FP.to_owned(),
+            standing: SheetStanding::Used(2),
+            finishes: false,
+        }),
+    }
+}
+
 /// The sheet flow of the personal identity, at `stage`.
 fn sheet_at(purpose: SheetPurpose, stage: SheetStage) -> Builder {
     let mut builder = identity_in(Recovery::Waiting, IdentityStanding::Active);
@@ -1484,6 +1664,97 @@ fn lifecycle(name: &str) -> Option<App> {
             if name == "finish-ahead" {
                 builder.model.confirm();
                 answered(&mut builder, &Outcome::Failed(Failure::SheetAhead));
+            }
+            builder.app()
+        }
+        "recovery-recovered" => recovered(RestoreState::Recovered).app(),
+        "recovery-telling" | "recovery-end-wait" => {
+            let mut builder = recovered(RestoreState::Telling);
+            builder.model.open_recovery(personal);
+            builder.settle();
+            if name == "recovery-end-wait" {
+                builder.model.recovery_step(true);
+            }
+            builder.app()
+        }
+        "recovery-confirm" => {
+            // Asked for the card, which would show the new state.
+            let mut builder = recovered(RestoreState::Telling);
+            builder.model.open(Dialog::OwnCard {
+                identity: personal,
+                card: None,
+                busy: None,
+                error: None,
+            });
+            builder.settle();
+            builder.app()
+        }
+        "recovery-undone" => {
+            let mut builder = Builder::new().started(true);
+            builder.restore = RestoreState::Undone;
+            builder.recovery = Recovery::WaitingElsewhere;
+            builder.standing = IdentityStanding::Restoring;
+            builder.key_changes = 1;
+            let mut builder = builder.ready().open(alice);
+            builder.model.open_recovery(personal);
+            builder.settle();
+            builder.app()
+        }
+        "recovery-told" => {
+            let mut builder = Builder::new().started(true);
+            builder.restore = RestoreState::Told;
+            builder.key_changes = 2;
+            let mut builder = builder.ready().open(alice);
+            builder.model.open_recovery(personal);
+            builder.settle();
+            builder.app()
+        }
+        "recovery-sheet" => {
+            // The new sheet of a recovery that can still be undone, checked.
+            let mut builder = Builder::new().started(true);
+            builder.restore = RestoreState::Recovered;
+            builder.recovery = Recovery::Waiting;
+            builder.undoable = true;
+            builder.key_changes = 2;
+            let mut builder = builder.ready().open(alice);
+            builder.model.open_sheet(personal, SheetPurpose::Recovered);
+            builder.model.sheet_step(SheetStage::Show);
+            builder.settle();
+            builder.model.sheet_step(SheetStage::Checked);
+            builder.app()
+        }
+        "backup-asked" => {
+            let mut builder = Builder::new().started(true);
+            builder.backup_needed = BackupNeeded::Asked;
+            builder.ready().open(alice).app()
+        }
+        "dialog-backup-marks" => {
+            let mut builder = Builder::new().started(true);
+            builder.last_backup = Some(LastBackup {
+                time: NOW.saturating_sub(259_200).saturating_mul(1000),
+                standing: BackupStanding::Changed(BackupChanges {
+                    moves: 1,
+                    added: 2,
+                    ..BackupChanges::default()
+                }),
+            });
+            let mut builder = builder.ready().open(alice);
+            builder.model.open_backup();
+            builder.settle();
+            builder.app()
+        }
+        "check-backup" | "check-result" => {
+            let mut builder = Builder::new().started(true).ready().open(alice);
+            builder.model.open_check();
+            if let Some(place) = builder.model.lifecycle_place_mut() {
+                *place = "/home/user/Backups/monolith-profile.backup".to_owned();
+            }
+            if let Some(passphrase) = builder.model.lifecycle_passphrase_mut() {
+                *passphrase = Zeroizing::new("correct horse".to_owned());
+            }
+            if name == "check-result" {
+                builder.model.confirm();
+                builder.settle();
             }
             builder.app()
         }
