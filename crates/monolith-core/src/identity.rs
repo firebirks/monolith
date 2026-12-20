@@ -54,7 +54,7 @@ use monolith_storage::record::{ContactId, IdentityId, ONION_SECRET_LEN};
 use monolith_storage::transfers::TransferFile;
 use monolith_storage::v1::{
     Backups, Contents, DIGEST_LEN, KitState, RecoveryRecords, RecoverySummary, Round, Sheets,
-    StoredChange, StoredIdentity, StoredRecovery, identity_accounted_len,
+    StoredChange, StoredDrop, StoredIdentity, StoredRecovery, identity_accounted_len,
 };
 use monolith_storage::vault::{KdfParams, Passphrase, Recovery, Vault};
 use monolith_tor::{IsolationGroup, OnionServiceSecret, TorError};
@@ -613,6 +613,11 @@ pub enum OwnLog {
     /// the first round: the session the device opens to it right after is
     /// its show (`docs/PROTOCOL.md` section 19.3).
     Agreed,
+    /// The pages of a check hold an event after the head the device rotated
+    /// from, and nothing signed since the restore was shown: all of it was
+    /// undone, and the identity restores again from the longer log (T6a,
+    /// `docs/STAGE4_1_RECOVERY.md` section 4.6).
+    Dropped,
 }
 
 /// What the store needs to know about one session, to announce a successor
@@ -1442,6 +1447,17 @@ impl LocalIdentity {
             }
         }
         self.commit(generation).await?;
+        if applied.restored == Some(OwnLog::Dropped) {
+            // The vault no longer names the head of the kit that was
+            // undone: the kit file is written without it.
+            if let Some(shared) = self.shared.upgrade() {
+                let writing = shared.kit_writes.lock().await;
+                shared
+                    .write_kits(&writing, None)
+                    .await
+                    .map_err(|error| StoreError::Commit(CommitError::Storage(error)))?;
+            }
+        }
         Ok(applied)
     }
 
@@ -1539,7 +1555,7 @@ impl LocalIdentity {
         {
             return Ok(OwnLog::Held);
         }
-        let (rotated_from, round) = (open.rotated_from, open.round);
+        let (rotated_from, round, shown) = (open.rotated_from, open.round, open.shown);
         let offer = keys
             .log
             .offer(page.events())
@@ -1547,15 +1563,31 @@ impl LocalIdentity {
         let taken = u64::try_from(page.events().len()).unwrap_or(u64::MAX);
         let end = page.first_sequence().saturating_add(taken);
         Ok(match offer {
+            // Another event where the device's rotation is: the kit was
+            // used, or someone rotated first. Nothing shown, it is all
+            // undone (T6a); otherwise the identity is in conflict with
+            // itself, and shows nothing more to any pending contact (T6b).
+            Offer::SecondHistory(evidence)
+                if !shown && evidence.event().sequence() == rotated_from =>
+            {
+                self.drop_recovery(keys, page, peer)?
+            }
             Offer::SecondHistory(evidence) => {
                 if keys.conflict.is_none() {
                     keys.conflict = Some(evidence);
+                    keys.telling.agreed.clear();
+                    keys.telling.showing.clear();
                     self.durability.bump();
                 }
                 OwnLog::Conflict
             }
             Offer::Ask(_) => OwnLog::Ask,
-            Offer::Held | Offer::Longer(_) => {
+            // Events after the device's own head: a copy of this profile
+            // moved on elsewhere. They are not taken by an identity that
+            // recovered here, and nothing is shown to the contact (limit
+            // L10 and case 33 of `docs/STAGE4_1_RECOVERY.md` section 6).
+            Offer::Longer(_) => OwnLog::Held,
+            Offer::Held => {
                 // The events held agree; they prove what the contact holds
                 // if they reach its count, or hold the rotation.
                 if end < page.count() && end <= rotated_from {
@@ -1572,6 +1604,90 @@ impl LocalIdentity {
                 }
             }
         })
+    }
+
+    /// Undoes everything signed since the restore, which nobody was shown
+    /// (T6a, `docs/STAGE4_1_RECOVERY.md` section 4.6): the events, their
+    /// authority keys and kit, the change of transport keys and its new
+    /// keys. The page is taken against the log up to the head the device
+    /// rotated from, and the identity restores again from the longer log,
+    /// answering with the backup's keys; only the kit of the new head can
+    /// end that restore. The digests and the salt go; the record of the
+    /// drop keeps the sheets made and the backups saved since the restore
+    /// until the user dismisses its notice. A longer log that does not fit
+    /// the vault is not kept: the identity restores from the head it
+    /// rotated from. The caller holds the keys, writes the vault, and then
+    /// the kit file.
+    fn drop_recovery(
+        &self,
+        keys: &mut Keys,
+        page: &LogPage,
+        peer: &Identity,
+    ) -> Result<OwnLog, StoreError> {
+        let Some(open) = keys.records.open.as_ref() else {
+            return Ok(OwnLog::Held);
+        };
+        let count = usize::try_from(open.rotated_from).map_err(|_| invalid_key())?;
+        let events = keys.log.events().get(..count).ok_or_else(invalid_key)?;
+        let before =
+            KeyLog::new(&keys.log.identity(), events.to_vec()).map_err(|_| invalid_key())?;
+        let held = identity_accounted_len(keys.log.events().len());
+        let (log, outcome) = match before
+            .offer(page.events())
+            .map_err(|_| StoreError::Protocol(ProtocolError::InvalidValue))?
+        {
+            Offer::Longer(longer)
+                if self.quota.change(
+                    held,
+                    identity_accounted_len(longer.events().len()),
+                    By::User,
+                ) =>
+            {
+                (longer, OwnLog::Dropped)
+            }
+            _ => {
+                self.quota.change(
+                    held,
+                    identity_accounted_len(before.events().len()),
+                    By::User,
+                );
+                (before, OwnLog::NotKept)
+            }
+        };
+        let backup = open.backup.clone();
+        let party = party(&keys.transport, &backup, &log, keys.retired.as_ref(), true)?;
+        let Some(mut open) = keys.records.open.take() else {
+            return Ok(OwnLog::Held);
+        };
+        let digests = open.removed.len();
+        self.quota
+            .change(digests.saturating_mul(DIGEST_LEN), 0, By::User);
+        keys.records.drop = Some(StoredDrop {
+            time: now_millis(),
+            sheets: core::mem::take(&mut open.sheets),
+            backups: core::mem::take(&mut open.backups),
+        });
+        open.salt.zeroize();
+        open.removed.zeroize();
+        keys.log = log;
+        keys.authority = None;
+        keys.credential = backup;
+        keys.party = party;
+        keys.change = None;
+        keys.before = None;
+        keys.kit = Kit {
+            state: KitState::Waiting,
+            secret: None,
+        };
+        keys.restoring = true;
+        keys.reached.clear();
+        keys.telling = Telling::default();
+        self.contacts.end_recovery();
+        self.contacts.set_restored(true);
+        // The contact showed the head of the longer log by its pages.
+        self.show_head(keys, peer, page.count(), true);
+        self.durability.bump();
+        Ok(outcome)
     }
 
     /// Keeps that `peer` showed the restoring identity a log of `count`
@@ -2972,6 +3088,52 @@ impl LocalIdentity {
         lock(&self.keys).records.clone()
     }
 
+    /// A backup of the profile was saved at `time`, milliseconds since the
+    /// epoch: while a recovery is open it is listed, so that a drop can
+    /// name the backups that hold the undone state
+    /// (`docs/STAGE4_1_RECOVERY.md` sections 4.6 and 11.1). Durable when
+    /// this returns.
+    pub async fn note_backup(&self, time: u64) -> Result<(), StoreError> {
+        self.check_open()?;
+        let generation = {
+            let mut keys = lock(&self.keys);
+            let Some(open) = keys.records.open.as_mut() else {
+                return Ok(());
+            };
+            open.backups.push(time);
+            self.durability.bump()
+        };
+        self.commit(generation).await
+    }
+
+    /// The user dismissed the notice of a drop: its record goes. Durable
+    /// when this returns.
+    pub async fn dismiss_drop(&self) -> Result<(), StoreError> {
+        self.check_open()?;
+        let generation = {
+            let mut keys = lock(&self.keys);
+            if keys.records.drop.take().is_none() {
+                return Ok(());
+            }
+            self.durability.bump()
+        };
+        self.commit(generation).await
+    }
+
+    /// The user dismissed the summary of a recovery: it goes. Durable when
+    /// this returns.
+    pub async fn dismiss_summary(&self) -> Result<(), StoreError> {
+        self.check_open()?;
+        let generation = {
+            let mut keys = lock(&self.keys);
+            if keys.records.summary.take().is_none() {
+                return Ok(());
+            }
+            self.durability.bump()
+        };
+        self.commit(generation).await
+    }
+
     /// Begins the first round (`docs/STAGE4_1_RECOVERY.md` section 4.4):
     /// once the device is online after the rotation, and again at each
     /// start; a round begun and not over begins again from the start.
@@ -2981,6 +3143,11 @@ impl LocalIdentity {
         let generation = {
             let mut guard = lock(&self.keys);
             let keys = &mut *guard;
+            // A device restored from a backup saved while contacts were
+            // pending begins the round once it rotated.
+            if keys.restoring {
+                return Ok(false);
+            }
             let Some(open) = keys.records.open.as_mut() else {
                 return Ok(false);
             };
@@ -3898,6 +4065,15 @@ impl Installation {
             if !identity.log.head().is_abandoned() {
                 identity.restoring = true;
                 identity.change = None;
+                // A backup saved while contacts were pending keeps them
+                // pending, with its backup party; the device restored from
+                // it counts the rotation as shown, since it cannot know what
+                // was shown after the backup was saved (T1b,
+                // `docs/STAGE4_1_RECOVERY.md` section 4.1).
+                if let Some(open) = identity.recovery.open.as_mut() {
+                    open.shown = true;
+                    open.round = Round::NotBegun;
+                }
                 // Every contact the backup holds is a contact of the
                 // backup, and none showed this restore a head yet.
                 for contact in &mut identity.contacts {

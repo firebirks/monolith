@@ -19,9 +19,10 @@ use common::{
     Node, backup_of, befriend, confirm_both, connect, history, node, node_from_backup,
     node_signing, run, step,
 };
-use monolith_core::identity::{ChangeState, ReadKit};
+use monolith_core::contacts::StoreError;
+use monolith_core::identity::{ChangeState, KitStanding, ReadKit};
 use monolith_core::link::LinkError;
-use monolith_identity::v1::{KitSheet, RecoveryKit};
+use monolith_identity::v1::{KeyLog, KitSheet, RecoveryKit};
 use monolith_protocol::v1::body::Message;
 use monolith_storage::v1::{RecoverySummary, Round};
 use monolith_tor::MockNetwork;
@@ -453,6 +454,147 @@ fn the_user_who_ends_the_change_of_keys_ends_the_wait() {
                 removed: 0,
                 not_waited: 2
             })
+        );
+    });
+}
+
+/// Alice with Bob and Carol, a copy of her profile from before she rotates
+/// and tells Bob, and the device restored from the copy, which finishes
+/// offline with the kit of the inception: the kit the lost device used.
+/// Returns the restored device, Bob, Carol, and the head Bob holds.
+async fn recovered_with_a_used_kit(network: &MockNetwork) -> (Node, Node, Node, KeyLog) {
+    let alice = node_signing(network, 1, 1, 1).await;
+    let mut bob = node(network, 2).await;
+    let mut carol = node(network, 3).await;
+    befriend(&alice, &mut bob).await;
+    befriend(&alice, &mut carol).await;
+    let copy = backup_of(&alice);
+    alice.identity.rotate(&first_kit(1)).await.unwrap();
+    let (at_alice, at_bob) = connect(&alice, &mut bob).await;
+    drop((at_alice.unwrap(), at_bob.unwrap()));
+    let head = alice.identity.log();
+    drop(alice);
+    let backup = node_from_backup(network, 1, &copy).await;
+    backup
+        .identity
+        .finish_restoring(&first_kit(1))
+        .await
+        .unwrap();
+    (backup, bob, carol, head)
+}
+
+#[test]
+fn a_later_event_found_before_anything_was_shown_undoes_the_recovery() {
+    // T6a (`docs/STAGE4_1_RECOVERY.md` section 4.6): in the first round
+    // Bob shows the event the lost device signed with the same kit. Nothing
+    // was shown: the rotation, its kit and the change are undone, and the
+    // identity restores again from the longer log.
+    run(async {
+        let network = MockNetwork::new();
+        let (backup, mut bob, carol, head) = recovered_with_a_used_kit(&network).await;
+        let restored = backup.identity.recovery_records().open.unwrap().backup;
+        assert_eq!(backup.identity.kit(), KitStanding::Waiting);
+        backup.identity.note_backup(1_000).await.unwrap();
+        backup.identity.note_backup(1_000).await.unwrap();
+        backup.identity.begin_round().await.unwrap();
+        pages(&backup, &mut bob).await;
+        assert!(backup.identity.is_restoring());
+        assert_eq!(backup.identity.log(), head);
+        assert_eq!(backup.identity.change(), ChangeState::None);
+        assert_eq!(backup.identity.credential(), restored);
+        assert_eq!(backup.identity.kit(), KitStanding::WaitingElsewhere);
+        assert!(backup.identity.own_conflict().is_none());
+        assert!(backup.identity.pending_contacts().is_empty());
+        assert_eq!(backup.identity.round(), None);
+        assert_eq!(backup.identity.restore_progress(), vec![(bob.id(), 2)]);
+        let records = backup.identity.recovery_records();
+        assert!(records.open.is_none());
+        let dropped = records.drop.unwrap();
+        assert_eq!(dropped.sheets.listed.len(), 1);
+        assert_eq!(dropped.sheets.listed[0].0, 2);
+        // Two saves in one millisecond are two backups.
+        assert_eq!(dropped.backups.listed, vec![1_000, 1_001]);
+        // The kit used is refused; the restore ends with nothing kept of
+        // the undone one, Carol and Bob pending again.
+        let refused = backup.identity.finish_restoring(&first_kit(1)).await;
+        assert!(matches!(refused, Err(StoreError::UsedKit)), "{refused:?}");
+        backup.identity.dismiss_drop().await.unwrap();
+        assert!(backup.identity.recovery_records().drop.is_none());
+        let _ = carol;
+    });
+}
+
+#[test]
+fn a_later_event_found_after_something_was_shown_puts_the_identity_in_conflict() {
+    // T6b: Carol was told before Bob, who missed the first round, shows
+    // the other event. The identity is in conflict with itself and shows
+    // nothing more to any pending contact.
+    run(async {
+        let network = MockNetwork::new();
+        let (backup, mut bob, mut carol, _) = recovered_with_a_used_kit(&network).await;
+        backup.identity.begin_round().await.unwrap();
+        backup.identity.count_attempt(&bob.id()).await.unwrap();
+        backup.identity.count_attempt(&carol.id()).await.unwrap();
+        assert!(show(&backup, &mut carol).await);
+        pages(&backup, &mut bob).await;
+        assert!(!backup.identity.is_restoring());
+        assert!(backup.identity.own_conflict().is_some());
+        assert_eq!(backup.identity.pending_contacts(), vec![bob.id()]);
+        assert!(!backup.identity.agreed(&bob.id()));
+        assert!(backup.identity.recovery_records().open.is_some());
+    });
+}
+
+#[test]
+fn a_backup_saved_while_contacts_are_pending_keeps_them_pending() {
+    // T1b: the device restored from such a backup restores at its head,
+    // with the contacts still pending and the backup party of the first
+    // restore, and counts the rotation as shown. Its own end of the restore
+    // makes every contact it holds pending again.
+    run(async {
+        let network = MockNetwork::new();
+        let (backup, mut contacts) = restored_with(&network, &[2, 3]).await;
+        let mut carol = contacts.remove(1);
+        let bob = contacts.remove(0);
+        let first = backup.identity.credential();
+        backup
+            .identity
+            .finish_restoring(&first_kit(1))
+            .await
+            .unwrap();
+        let sheet = *backup.identity.kit_sheet().unwrap().encode();
+        backup.identity.begin_round().await.unwrap();
+        backup.identity.count_attempt(&bob.id()).await.unwrap();
+        backup.identity.count_attempt(&carol.id()).await.unwrap();
+        assert!(show(&backup, &mut carol).await);
+        let copy = backup_of(&backup);
+        drop(backup);
+        let again = node_from_backup(&network, 1, &copy).await;
+        assert!(again.identity.is_restoring());
+        assert_eq!(again.identity.pending_contacts(), vec![bob.id()]);
+        let open = again.identity.recovery_records().open.unwrap();
+        assert!(open.shown);
+        assert_eq!(open.backup, first);
+        assert_eq!(open.round, Round::NotBegun);
+        assert!(!again.identity.begin_round().await.unwrap());
+        again
+            .identity
+            .finish_restoring(&ReadKit::Sheet(KitSheet::decode(&sheet).unwrap()))
+            .await
+            .unwrap();
+        assert_eq!(again.identity.log().count(), 3);
+        assert_eq!(again.identity.pending_contacts().len(), 2);
+        let open = again.identity.recovery_records().open.unwrap();
+        assert!(open.shown);
+        assert_eq!(open.backup, first);
+        assert_eq!(open.rotated_from, 2);
+        assert_eq!(
+            open.sheets
+                .listed
+                .iter()
+                .map(|(number, _)| *number)
+                .collect::<Vec<_>>(),
+            vec![2, 3]
         );
     });
 }
