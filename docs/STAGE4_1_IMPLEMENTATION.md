@@ -65,11 +65,11 @@ is a separate proposal and is not part of it.
 ## 2. State of the repository
 
 - Branch `implementation/protocol-v1`, local. Base of the stage: e723e49
-  (end of Stage 4, pushed). Phase A ended at f11c851. Phase B is the 19
-  commits after f11c851: the 18 of the table below and the commit of
-  this report. The code is final at 40bb0ac; the commit of this report
-  changes documents, the regression table and the list of faults of
-  `mutation/faults.py`, and no file that is built.
+  (end of Stage 4, pushed). Phase A ended at f11c851. Phase B is the
+  commits after f11c851: the 18 of the table below, then the commits of
+  the documents. The code is final at 40bb0ac; the commits after it
+  change documents, the regression table and the mutation runner with
+  its list of faults (`mutation/`), and no file that is built.
 - Nothing was pushed, merged, tagged or released. `baseline-classical`
   is untouched.
 - Every commit has author and committer `firebirks`, and no trailer.
@@ -94,7 +94,7 @@ is a separate proposal and is not part of it.
 | 6224ba7 | 10 to 12 | what removing or blocking a contact that waits says first (section 11.2), in the UI model, the desktop and the command line |
 | 62640f2 | 14 | tests of the cases of section 7 and of a crash at every write |
 | 40bb0ac | 14 | the tests that the targeted mutation showed were missing (section 11) |
-| the commit of this report | 13, 14 | documents, regression table, mutation list, this report |
+| 0797dbe and the commits after it | 13, 14 | documents, regression table, the mutation runner and its list, this report |
 
 ## 3. Traceability against f11c851
 
@@ -110,10 +110,10 @@ normative documents after f11c851, and why:
 | `PROTOCOL.md` | 0ff1499 | texts A (section 19.3), C (4.8), D and E (11.4), F (18.2) |
 | `SECURITY_INVARIANTS.md` | 0ff1499 | text B (S77, its mechanism; the invariant itself unchanged) |
 | `IDENTITY_LIFECYCLE.md` | 0ff1499 | text G (sections 6.2, 6.3 and 8) |
-| `STORAGE.md` | the commit of this report | payload version 4: the records of a recovery, the marks, the request, the digests and their life, the check of a backup and a sheet |
-| `RESOURCE_LIMITS.md` | the commit of this report | section 14.4: the room of the state of a recovery, 6243 bytes per identity and 9 per contact |
-| `THREAT_MODEL.md` | the commit of this report | the used kit with a backup behind it; the stolen backup; L2, L5, L7, L9, L10 and L11 in section 12.1 |
-| `REGRESSION.md`, `regression/stage4_1-tests.tsv` | the commit of this report | section 10 and the table of every test |
+| `STORAGE.md` | 0797dbe | payload version 4: the records of a recovery, the marks, the request, the digests and their life, the check of a backup and a sheet |
+| `RESOURCE_LIMITS.md` | 0797dbe | section 14.4: the room of the state of a recovery, 6243 bytes per identity and 9 per contact |
+| `THREAT_MODEL.md` | 0797dbe | the used kit with a backup behind it; the stolen backup; L2, L5, L7, L9, L10 and L11 in section 12.1 |
+| `REGRESSION.md`, `regression/stage4_1-tests.tsv` | 0797dbe | section 10 and the table of every test |
 
 Unchanged since f11c851, as the authorization requires: the primitives,
 the wire formats, the vectors, P12, S77 as an invariant, the Onion
@@ -823,7 +823,7 @@ ADR 0021 is in the scope of PQ-2 (`THREAT_MODEL.md` section 12.2, item
 ## 19. Review archive
 
 Outside the repository, `monolith-stage4_1-review-<commit>.zip`, where
-`<commit>` is the commit of this report. It holds this report, ADR 0021
+`<commit>` is the last commit of the stage. It holds this report, ADR 0021
 and every document the stage changed, the diff from e723e49 and the diff
 of phase B from f11c851, the history of the stage, the logs of section
 14 with local paths replaced, the screens at the three sizes in both
