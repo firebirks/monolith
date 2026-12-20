@@ -18,7 +18,7 @@ use std::io::{BufRead, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 
 use monolith_runtime::api::{
-    BackupError, CommandError, ContactStanding as Standing, ContactSummary, IdentityStanding,
+    self, BackupError, CommandError, ContactStanding as Standing, ContactSummary, IdentityStanding,
     IdentitySummary, Recovery, Room, SaveOutcome, SheetError,
 };
 use monolith_runtime::{MAX_BACKUP_LEN, Messenger, OpenError, TorBackend, local};
@@ -26,6 +26,8 @@ use monolith_ui_model::{Failure, present, words};
 use zeroize::Zeroizing;
 
 use crate::secret::{self, SecretError};
+
+mod recovery;
 
 /// How long `identity recover` waits for contacts by default, and at most.
 const RECOVER_WAIT: u64 = 60;
@@ -90,6 +92,7 @@ pub(crate) enum Order {
     CreateProfile,
     Backup(PathBuf),
     Restore(PathBuf),
+    Check(PathBuf),
     Status,
     Identities,
     NewIdentity(Option<String>),
@@ -100,6 +103,8 @@ pub(crate) enum Order {
     End(usize),
     Delete(usize),
     Recover { identity: usize, wait: u64 },
+    StopWaiting(usize),
+    Dismiss(usize),
     Contacts(usize),
     AddContact(usize),
     ShowContact(usize, usize),
@@ -114,6 +119,8 @@ Profile, in the folder given with --data-dir <folder>:
   profile create                 Make a new profile; asks for its passphrase
   profile backup <new file>      Save a backup of the profile as a new file
   profile restore <backup file>  Make the profile from a backup
+  profile check <backup file>    Check a backup, and a recovery sheet, against
+                                 this device; nothing is changed or sent
 Identities, named by their number in identity list:
   status                         What needs you, identity by identity
   identity list                  The identities, with their recovery sheets
@@ -124,8 +131,13 @@ Identities, named by their number in identity list:
   identity move <n>              Move it to new keys with its newest sheet
   identity end <n>               End it for good with its newest sheet
   identity delete <n>            Delete it from this device only
-  identity recover <n> [--wait <seconds>]
-                                 Finish the recovery of a restored identity
+  identity recover <n> [--wait <seconds> | --now]
+                                 Finish the recovery of a restored identity,
+                                 or say where it stands
+  identity recover <n> --stop-waiting
+                                 Stop waiting for its earlier contacts
+  identity recover <n> --dismiss Dismiss the notice of a recovery undone, or
+                                 the summary of a recovery
 Contacts of identity n, named by their number in contact list:
   contact list <n>               The contacts and their states
   contact add <n>                Add a contact from their card, pasted when asked
@@ -149,6 +161,7 @@ pub(crate) fn parse(words: &[&str]) -> Option<Order> {
         ["profile", "create"] => Order::CreateProfile,
         ["profile", "backup", file] => Order::Backup(PathBuf::from(file)),
         ["profile", "restore", file] => Order::Restore(PathBuf::from(file)),
+        ["profile", "check", file] => Order::Check(PathBuf::from(file)),
         ["status"] => Order::Status,
         ["identity", "list"] => Order::Identities,
         ["identity", "new"] => Order::NewIdentity(None),
@@ -163,6 +176,12 @@ pub(crate) fn parse(words: &[&str]) -> Option<Order> {
             identity: number(n)?,
             wait: RECOVER_WAIT,
         },
+        ["identity", "recover", n, "--now"] => Order::Recover {
+            identity: number(n)?,
+            wait: 0,
+        },
+        ["identity", "recover", n, "--stop-waiting"] => Order::StopWaiting(number(n)?),
+        ["identity", "recover", n, "--dismiss"] => Order::Dismiss(number(n)?),
         ["identity", "recover", n, "--wait", seconds] => Order::Recover {
             identity: number(n)?,
             wait: seconds
@@ -321,6 +340,7 @@ async fn act<B: TorBackend + 'static>(
             Ok(())
         }
         Order::Backup(file) => cli.backup(console, &file).await,
+        Order::Check(file) => cli.check_material(console, &file).await,
         Order::Status => {
             cli.status(console);
             Ok(())
@@ -331,7 +351,7 @@ async fn act<B: TorBackend + 'static>(
         }
         Order::NewIdentity(name) => cli.new_identity(console, name.as_deref()).await,
         Order::ShowIdentity(n) => cli.show_identity(console, n),
-        Order::Card(n) => cli.card(console, n),
+        Order::Card(n) => cli.card(console, n).await,
         Order::Sheet(n) => {
             let identity = cli.identity(console, n)?;
             cli.sheet(console, n, &identity, Purpose::Waiting).await
@@ -340,6 +360,8 @@ async fn act<B: TorBackend + 'static>(
         Order::End(n) => cli.end(console, n).await,
         Order::Delete(n) => cli.delete_identity(console, n).await,
         Order::Recover { identity, wait } => cli.recover(console, identity, wait).await,
+        Order::StopWaiting(n) => cli.stop_waiting(console, n).await,
+        Order::Dismiss(n) => cli.dismiss(console, n).await,
         Order::Contacts(n) => cli.contacts(console, n),
         Order::AddContact(n) => {
             // Pasted, never an argument: the card of an invitation carries
@@ -456,6 +478,14 @@ impl<B: TorBackend + 'static> Cli<'_, B> {
     async fn backup(&self, console: &mut dyn Console, file: &Path) -> Done {
         console.say(words::BACKUP);
         console.say(words::BACKUP_AND_SHEET);
+        if self.messenger.identities().iter().any(|identity| {
+            matches!(
+                identity.restore,
+                api::RestoreState::Recovered | api::RestoreState::Telling
+            )
+        }) {
+            console.say(words::BACKUP_WHILE_WAITING);
+        }
         match self.messenger.save_backup(file).await {
             Ok(SaveOutcome::Saved) => {
                 console.say("Backup saved. Keep it apart from your recovery sheets.");
@@ -483,6 +513,10 @@ impl<B: TorBackend + 'static> Cli<'_, B> {
             let mut quiet = true;
             if let Some(attention) = attention(identity) {
                 console.say(&format!("   {attention}"));
+                quiet = false;
+            }
+            for line in self.notices(identity, n) {
+                console.say(&format!("   {line}"));
                 quiet = false;
             }
             let contacts = self
@@ -574,15 +608,23 @@ impl<B: TorBackend + 'static> Cli<'_, B> {
         if identity.conflict {
             console.say(words::FINISH_OWN_CONFLICT);
         }
+        self.recovery_lines(console, n, &identity);
+        recovery::backup_lines(console, &identity);
         Ok(())
     }
 
-    fn card(&self, console: &mut dyn Console, n: usize) -> Done {
+    async fn card(&self, console: &mut dyn Console, n: usize) -> Done {
         let identity = self.identity(console, n)?;
-        let card = self
-            .messenger
-            .own_card(&identity.identity)
-            .map_err(|error| fail(console, command_error(error)))?;
+        // The card shows the new state of a recovery: asked first, while
+        // that is due (`docs/STAGE4_1_RECOVERY.md` section 4.3).
+        let card = match self.messenger.own_card(&identity.identity) {
+            Err(CommandError::ConfirmationDue) => {
+                self.confirm_first(console, &identity).await?;
+                self.messenger.own_card(&identity.identity)
+            }
+            other => other,
+        }
+        .map_err(|error| fail(console, command_error(error)))?;
         console.say(&card);
         console.say(
             "This is your card: give it to the people you want to talk to. It is not your \
@@ -623,6 +665,9 @@ impl<B: TorBackend + 'static> Cli<'_, B> {
             }
         }
         console.say(purpose.opening());
+        if purpose == Purpose::Recovered && identity.undoable {
+            console.say(words::SHEET_MAY_STOP);
+        }
         for line in [
             words::SHEET_SECRET,
             words::SHEET_KEEP_APART,
@@ -711,7 +756,14 @@ impl<B: TorBackend + 'static> Cli<'_, B> {
             match self.messenger.confirm_kit(&identity.identity, &code).await {
                 Ok(()) => {
                     console.say(words::SHEET_CHECKED);
-                    if matches!(purpose, Purpose::Moved | Purpose::Recovered) {
+                    if purpose == Purpose::Recovered && identity.undoable {
+                        // The recovery can still be undone: the sheet used
+                        // never works again, and any other one may yet be
+                        // needed (`docs/STAGE4_1_RECOVERY.md` section 4.6).
+                        console.say(&words::sheet_used(identity.key_changes));
+                        console.say(words::SHEET_KEEP_OTHERS);
+                        console.say(words::SHEET_MAY_STOP);
+                    } else if matches!(purpose, Purpose::Moved | Purpose::Recovered) {
                         console.say(words::SHEET_DESTROY_OLD);
                     }
                     console.say(words::SHEET_KEEP);
@@ -814,12 +866,20 @@ impl<B: TorBackend + 'static> Cli<'_, B> {
     async fn recover(&self, console: &mut dyn Console, n: usize, wait: u64) -> Done {
         let identity = self.identity(console, n)?;
         if identity.standing != IdentityStanding::Restoring {
+            // Recovered already, or never restored: where it stands.
+            if self.recovery_lines(console, n, &identity) {
+                return Ok(());
+            }
             console.say(
                 "This identity was not restored from a backup: there is no recovery to finish.",
             );
             return Err(Said);
         }
+        if identity.restore == api::RestoreState::Undone {
+            self.recovery_lines(console, n, &identity);
+        }
         console.say(words::FINISH);
+        console.say(words::FINISH_CONTACTS);
         let asked = self
             .messenger
             .ask_contacts(&identity.identity)
@@ -906,7 +966,10 @@ impl<B: TorBackend + 'static> Cli<'_, B> {
         drop(code);
         console.say("Recovered.");
         let identity = self.again(console, &identity)?;
-        self.sheet(console, n, &identity, Purpose::Recovered).await
+        let done = self.sheet(console, n, &identity, Purpose::Recovered).await;
+        let identity = self.again(console, &identity)?;
+        self.recovery_lines(console, n, &identity);
+        done
     }
 
     /// The name of a contact that showed a restoring identity its log.
@@ -953,11 +1016,17 @@ impl<B: TorBackend + 'static> Cli<'_, B> {
 
     async fn add_contact(&self, console: &mut dyn Console, n: usize, card: &str) -> Done {
         let identity = self.identity(console, n)?;
-        let added = self
-            .messenger
-            .add_contact(&identity.identity, card)
-            .await
-            .map_err(|error| fail(console, command_error(error)))?;
+        // A contact added is shown the new state of a recovery: asked
+        // first, while that is due (`docs/STAGE4_1_RECOVERY.md` section
+        // 4.3).
+        let added = match self.messenger.add_contact(&identity.identity, card).await {
+            Err(CommandError::ConfirmationDue) => {
+                self.confirm_first(console, &identity).await?;
+                self.messenger.add_contact(&identity.identity, card).await
+            }
+            other => other,
+        }
+        .map_err(|error| fail(console, command_error(error)))?;
         let contacts = self
             .messenger
             .contacts(&identity.identity)
@@ -1351,6 +1420,7 @@ const fn command_error(error: CommandError) -> Failure {
         CommandError::ShuttingDown => Failure::ShuttingDown,
         CommandError::ContactEnded => Failure::ContactEndedCard,
         CommandError::NotNow => Failure::NotNow,
+        CommandError::ConfirmationDue => Failure::ConfirmationDue,
         _ => Failure::Unexpected,
     }
 }
@@ -1739,6 +1809,202 @@ mod tests {
         assert!(script.says(words::FINISH_NO_CONTACT), "{}", script.all());
         assert!(!script.says("Recovery code: "));
         for dir in [dir, place, restored] {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// The card of identity 1 of the profile in `dir`.
+    fn card_of(network: &MockNetwork, dir: &Path) -> &'static str {
+        let mut script = Script::new(&[], &[PASSPHRASE]);
+        run_on(network, dir, &["identity", "card", "1"], &mut script).unwrap();
+        let card = script
+            .said
+            .iter()
+            .find(|line| line.starts_with("MONOLITH1:"))
+            .unwrap()
+            .clone();
+        Box::leak(card.into_boxed_str())
+    }
+
+    /// A backup of the profile in `dir`, as a new file in its own folder.
+    fn backup_of(network: &MockNetwork, dir: &Path, name: &str) -> (PathBuf, &'static str) {
+        let place = scratch(name);
+        std::fs::create_dir_all(&place).unwrap();
+        let file = place.join("monolith-profile.backup");
+        let file_arg: &'static str = Box::leak(file.to_str().unwrap().to_owned().into_boxed_str());
+        let mut script = Script::new(&[], &[PASSPHRASE]);
+        run_on(network, dir, &["profile", "backup", file_arg], &mut script).unwrap();
+        assert!(script.says("Backup saved."), "{}", script.all());
+        (place, file_arg)
+    }
+
+    #[test]
+    fn the_ways_of_a_recovery_are_words_of_their_own() {
+        assert_eq!(
+            parse(&["identity", "recover", "2", "--now"]),
+            Some(Order::Recover {
+                identity: 2,
+                wait: 0
+            })
+        );
+        assert_eq!(
+            parse(&["identity", "recover", "2", "--stop-waiting"]),
+            Some(Order::StopWaiting(2))
+        );
+        assert_eq!(
+            parse(&["identity", "recover", "2", "--dismiss"]),
+            Some(Order::Dismiss(2))
+        );
+        assert_eq!(
+            parse(&["profile", "check", "old.backup"]),
+            Some(Order::Check(PathBuf::from("old.backup")))
+        );
+        // No option answers a question for the user.
+        for words in [
+            &["identity", "recover", "2", "--now", "5"][..],
+            &["identity", "recover", "2", "--stop-waiting", "yes"],
+            &["identity", "recover", "2", "--yes"],
+            &["identity", "card", "2", "yes"],
+            &["profile", "check", "old.backup", "KQ7MZ4RT2WPLXNEB"],
+        ] {
+            assert_eq!(parse(words), None, "{words:?}");
+        }
+    }
+
+    #[test]
+    fn a_recovery_with_a_contact_waiting_asks_yes_before_it_shows_and_before_it_stops_waiting() {
+        let network = MockNetwork::new();
+        let (ours, theirs) = (scratch("rec-ours"), scratch("rec-theirs"));
+        let code = profile_with_checked_sheet(&network, &ours);
+        let code: &'static str = Box::leak(code.into_boxed_str());
+        let _ = profile_with_checked_sheet(&network, &theirs);
+        let card = card_of(&network, &theirs);
+        let mut script = Script::new(&[card], &[PASSPHRASE]);
+        run_on(&network, &ours, &["contact", "add", "1"], &mut script).unwrap();
+        let (place, file) = backup_of(&network, &ours, "rec-file");
+        let restored = scratch("rec-restored");
+        let mut script = Script::new(&[], &[PASSPHRASE]);
+        run_on(
+            &network,
+            &restored,
+            &["profile", "restore", file],
+            &mut script,
+        )
+        .unwrap();
+
+        // Finished on this device with no contact reached (T4): the sheet
+        // used is named, the others kept while it can be undone.
+        let mut script = Script::new(&["newest", "show", ""], &[PASSPHRASE, code, SHOWN_CODE]);
+        let words = ["identity", "recover", "1", "--now"];
+        run_on(&network, &restored, &words, &mut script).unwrap();
+        assert!(script.says(words::FINISH_NO_CONTACT), "{}", script.all());
+        assert!(script.says("Recovered."));
+        assert!(script.says(words::SHEET_MAY_STOP));
+        assert!(script.says(&words::sheet_used(1)), "{}", script.all());
+        assert!(script.says(words::SHEET_KEEP_OTHERS));
+        assert!(!script.says(words::SHEET_DESTROY_OLD));
+        assert!(script.says(words::NOT_TOLD_RISK));
+
+        // What needs the user: the contact not told, and a new backup.
+        let mut script = Script::new(&[], &[PASSPHRASE]);
+        run_on(&network, &restored, &["status"], &mut script).unwrap();
+        assert!(script.says(words::NOT_TOLD_RISK), "{}", script.all());
+        assert!(script.says(words::BACKUP_ASKED));
+        let mut script = Script::new(&[], &[PASSPHRASE]);
+        run_on(&network, &restored, &["identity", "show", "1"], &mut script).unwrap();
+        assert!(script.says("Earlier contacts:"), "{}", script.all());
+        assert!(script.says(words::BACKUP_CANNOT_KNOW));
+
+        // The card would show the new state: only yes goes on.
+        for answers in [&["no"][..], &[""], &[]] {
+            let mut script = Script::new(answers, &[PASSPHRASE]);
+            let words = ["identity", "card", "1"];
+            assert!(run_on(&network, &restored, &words, &mut script).is_err());
+            assert!(
+                script.says("1 earlier contact is not told yet"),
+                "{}",
+                script.all()
+            );
+            assert!(script.says("Not done."));
+            assert!(!script.says("MONOLITH1:"));
+        }
+        let mut script = Script::new(&["yes"], &[PASSPHRASE]);
+        run_on(&network, &restored, &["identity", "card", "1"], &mut script).unwrap();
+        assert!(script.says("MONOLITH1:"), "{}", script.all());
+        // Asked once for this recovery.
+        let mut script = Script::new(&[], &[PASSPHRASE]);
+        run_on(&network, &restored, &["identity", "card", "1"], &mut script).unwrap();
+        assert!(script.says("MONOLITH1:"));
+        assert!(!script.says("not told yet"));
+
+        // The end of the wait names who waits; only yes ends it.
+        let words = ["identity", "recover", "1", "--stop-waiting"];
+        let mut script = Script::new(&["no"], &[PASSPHRASE]);
+        assert!(run_on(&network, &restored, &words, &mut script).is_err());
+        assert!(script.says("Still waiting:"), "{}", script.all());
+        assert!(script.says("    - Contact "));
+        assert!(script.says(words::END_WAIT[0]));
+        assert!(script.says("Still waiting. Nothing changed."));
+        let mut script = Script::new(&["yes"], &[PASSPHRASE]);
+        run_on(&network, &restored, &words, &mut script).unwrap();
+        assert!(script.says(words::END_WAIT_DONE), "{}", script.all());
+
+        // The summary stays until it is dismissed.
+        let mut script = Script::new(&[], &[PASSPHRASE]);
+        run_on(&network, &restored, &["status"], &mut script).unwrap();
+        assert!(
+            script.says("0 told, 0 removed by you, 1 no longer waited for"),
+            "{}",
+            script.all()
+        );
+        let mut script = Script::new(&[], &[PASSPHRASE]);
+        let words = ["identity", "recover", "1", "--dismiss"];
+        run_on(&network, &restored, &words, &mut script).unwrap();
+        assert!(script.says("Dismissed."));
+        let mut script = Script::new(&[], &[PASSPHRASE]);
+        run_on(&network, &restored, &["status"], &mut script).unwrap();
+        assert!(!script.says("no longer waited for"), "{}", script.all());
+        for dir in [ours, theirs, place, restored] {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn a_backup_and_a_sheet_are_checked_against_the_device_with_nothing_changed() {
+        let network = MockNetwork::new();
+        let dir = scratch("check");
+        let code = profile_with_checked_sheet(&network, &dir);
+        let code: &'static str = Box::leak(code.into_boxed_str());
+        let (place, file) = backup_of(&network, &dir, "check-file");
+        let words = ["profile", "check", file];
+        // The backup alone: an empty line types no code.
+        let mut script = Script::new(&[], &[PASSPHRASE, PASSPHRASE, ""]);
+        run_on(&network, &dir, &words, &mut script).unwrap();
+        assert!(script.says(words::CHECK));
+        assert!(
+            script.says("The same as on this device. It has all your contacts."),
+            "{}",
+            script.all()
+        );
+        assert!(script.says(words::CHECK_CANNOT));
+        // With its sheet, the newest one.
+        let mut script = Script::new(&[], &[PASSPHRASE, PASSPHRASE, code]);
+        run_on(&network, &dir, &words, &mut script).unwrap();
+        assert!(
+            script.says("Sheet number 1 of Personal: the newest this device knows."),
+            "{}",
+            script.all()
+        );
+        assert!(script.says(words::check_finishes(true)));
+        // Another passphrase opens nothing.
+        let mut script = Script::new(&[], &[PASSPHRASE, "not the passphrase", ""]);
+        assert!(run_on(&network, &dir, &words, &mut script).is_err());
+        assert!(
+            script.says(Failure::BackupDoesNotOpen.message()),
+            "{}",
+            script.all()
+        );
+        for dir in [dir, place] {
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
