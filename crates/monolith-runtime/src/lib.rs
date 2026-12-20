@@ -14,11 +14,12 @@ use std::path::Path;
 
 pub use monolith_core::api;
 use monolith_core::api::{
-    AddedContact, BackupError, BlockedRef, BlockedSummary, CommandError, ConflictEvidence,
-    ContactId, ContactSummary, ConversationSummary, Event, IdentityId, IdentitySummary,
-    InvitationRef, InvitationSummary, MessageRef, MessageView, RecoverySheet, RequestMode,
-    RequestRef, RequestSummary, RestoreProgress, SaveError, SaveOutcome, SendError, ServiceState,
-    SheetError, TorCheck, TransferError, TransferRef, TransferView,
+    AddedContact, BackupError, BlockedRef, BlockedSummary, CheckError, CommandError,
+    ConflictEvidence, ContactId, ContactSummary, ConversationSummary, Event, IdentityId,
+    IdentitySummary, InvitationRef, InvitationSummary, MaterialCheck, MessageRef, MessageView,
+    RecoverySheet, RecoveryView, RequestMode, RequestRef, RequestSummary, RestoreProgress,
+    SaveError, SaveOutcome, SendError, ServiceState, SheetError, TorCheck, TransferError,
+    TransferRef, TransferView,
 };
 use monolith_core::budget::Budgets;
 use monolith_core::identity::{Installation, InstallationError};
@@ -34,6 +35,7 @@ pub use monolith_tor::{
     ControlAuth, Endpoint, OnionTarget, SocksProof, SystemTorBackend, SystemTorConfig, TorBackend,
 };
 use tokio::sync::broadcast;
+use zeroize::Zeroizing;
 
 use core::fmt;
 use core::time::Duration;
@@ -604,9 +606,61 @@ impl<B: TorBackend + 'static> Messenger<B> {
     }
 
     /// Ends the change of connection keys of `identity` now, because the
-    /// user says so.
+    /// user says so. While earlier contacts of a recovery on this device
+    /// wait, this ends the wait for them (`docs/STAGE4_1_RECOVERY.md`
+    /// section 4.5): the front end confirms it first, listing them.
     pub async fn finish_key_change(&self, identity: &IdentityId) -> Result<(), CommandError> {
         self.runtime.finish_key_change(identity).await
+    }
+
+    /// Where a recovery of `identity` from a backup stands, in detail
+    /// (`docs/STAGE4_1_RECOVERY.md` section 4.2).
+    pub fn recovery(&self, identity: &IdentityId) -> Result<RecoveryView, CommandError> {
+        self.runtime.recovery(identity)
+    }
+
+    /// The earlier contacts of `identity` that wait after a recovery on
+    /// this device: those the end of the wait names.
+    pub fn pending_contacts(&self, identity: &IdentityId) -> Result<Vec<ContactId>, CommandError> {
+        self.runtime.pending_contacts(identity)
+    }
+
+    /// The user confirmed that the new state of `identity`, recovered on
+    /// this device, may be shown before every earlier contact was checked
+    /// (`docs/STAGE4_1_RECOVERY.md` section 4.3).
+    pub async fn confirm_recovery(&self, identity: &IdentityId) -> Result<(), CommandError> {
+        self.runtime.confirm_recovery(identity).await
+    }
+
+    /// Dismisses the notice of a recovery of `identity` undone on this
+    /// device.
+    pub async fn dismiss_undone(&self, identity: &IdentityId) -> Result<(), CommandError> {
+        self.runtime.dismiss_undone(identity).await
+    }
+
+    /// Dismisses the summary of the last recovery of `identity`.
+    pub async fn dismiss_summary(&self, identity: &IdentityId) -> Result<(), CommandError> {
+        self.runtime.dismiss_summary(identity).await
+    }
+
+    /// Later, for the backup `identity` asks for after a change of keys.
+    pub async fn postpone_backup(&self, identity: &IdentityId) -> Result<(), CommandError> {
+        self.runtime.postpone_backup(identity).await
+    }
+
+    /// Checks `backup`, and the code of a sheet if one was typed, against
+    /// what this device holds (`docs/STAGE4_1_RECOVERY.md` section 10).
+    /// Nothing is changed, sent or recorded. A passphrase that cannot be
+    /// one does not open the backup.
+    pub async fn check_backup(
+        &self,
+        backup: Vec<u8>,
+        passphrase: &str,
+        code: Option<&str>,
+    ) -> Result<MaterialCheck, CheckError> {
+        let passphrase = Passphrase::new(passphrase).map_err(|_| CheckError::DoesNotOpen)?;
+        let code = code.map(|code| Zeroizing::new(code.to_owned()));
+        self.runtime.check_backup(backup, passphrase, code).await
     }
 
     /// The two events that put a contact in conflict.

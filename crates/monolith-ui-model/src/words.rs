@@ -1,7 +1,10 @@
 //! The sentences both front ends say about the lifecycle of an identity,
 //! word for word: the desktop shows them, the CLI prints them.
 
-use crate::data::{ContactStanding, IdentityStanding, Recovery};
+use crate::data::{
+    AttemptOutcome, BackupAgainst, BackupChanges, BackupStanding, ContactStanding, EarlierStatus,
+    HeadAgainst, IdentityStanding, LastBackup, Recovery, RecoveryCounts, SheetStanding,
+};
 
 /// What a new identity's sheet is, before it is shown.
 pub const SHEET_CREATED: &str = "Your new identity has a recovery sheet: a code, and its QR \
@@ -132,16 +135,23 @@ pub const END_REMOVE: &str = "To stop talking to one person, remove that contact
 pub const END_ENTER: &str = "Type the code of your newest recovery sheet. This cannot be \
                              undone.";
 
-/// What finishing a recovery does (`docs/IDENTITY_LIFECYCLE.md` section 6.2).
+/// What finishing a recovery does (`docs/IDENTITY_LIFECYCLE.md` section
+/// 6.2, `docs/STAGE4_1_RECOVERY.md` section 4).
 pub const FINISH: &str = "This identity was restored from a backup and still uses the keys in \
                           it, which someone else may hold too. Finishing its recovery moves it \
                           to new keys with your newest recovery sheet, so that those keys stop \
                           working. Until then it cannot move to new keys or be ended.";
 
-/// No contact answered yet.
-pub const FINISH_NONE: &str = "No contact has been reached yet. Monolith asks each of them; \
-                               at least one must be online and answer before the recovery can \
-                               be finished.";
+/// What happens to the contacts once it is finished.
+pub const FINISH_CONTACTS: &str = "Once it is finished you can use the identity at once. Each of \
+                                   your contacts is told when Monolith next reaches it, after a \
+                                   check that your sheet was the newest one; nothing waits for \
+                                   them.";
+
+/// No contact answered yet: the device can finish on its own.
+pub const FINISH_NO_CONTACT: &str = "No contact has been reached yet. You can still finish on \
+                                     this device: if the backup holds the last move of this \
+                                     identity, its newest sheet finishes the recovery.";
 
 /// A second history of the identity itself.
 pub const FINISH_OWN_CONFLICT: &str = "A contact showed a second history of this identity: \
@@ -183,9 +193,398 @@ pub const BACKUP_AND_SHEET: &str = "To recover an identity after losing this dev
 pub const RESTORE: &str = "The profile comes back as it was when the backup was made: \
                            identities, contacts and settings, without messages or files. Then \
                            finish the recovery of each identity with its newest recovery sheet, \
-                           which moves it to new keys; at least one of its contacts must be \
-                           online for that. Use the profile on one device only: two copies \
-                           running at once take connections away from each other.";
+                           which moves it to new keys. If the backup holds the last move of the \
+                           identity, the newest sheet finishes it on this device; otherwise a \
+                           contact who has that move must be reached first. Use the profile on \
+                           one device only: two copies running at once take connections away \
+                           from each other.";
+
+/// What a backup saved while earlier contacts wait also holds
+/// (`docs/STAGE4_1_RECOVERY.md` section 11.2).
+pub const BACKUP_WHILE_WAITING: &str = "A backup saved while earlier contacts of a recovery wait \
+                                        also holds the list of those contacts, and what lets \
+                                        Monolith recognize removed ones.";
+
+/// The sheet just made, while the recovery can still be undone
+/// (`docs/STAGE4_1_RECOVERY.md` section 4.6).
+pub const SHEET_MAY_STOP: &str = "If this recovery is undone, Monolith says so, and this new sheet \
+                                  then stops working.";
+
+/// The other sheets the user may hold, while the recovery can be undone.
+pub const SHEET_KEEP_OTHERS: &str = "Keep any other recovery sheet of this identity you may have \
+                                     until Monolith says that older sheets can be destroyed: if \
+                                     this recovery is undone, the sheet of a later move may be \
+                                     needed.";
+
+/// Once the recovery can no longer be undone.
+pub const SHEETS_OLDER_DESTROY: &str = "This recovery can no longer be undone: any older \
+                                        recovery sheet of this identity can now be destroyed.";
+
+/// The sheet used by a recovery that can still be undone, by its number.
+pub fn sheet_used(number: u64) -> String {
+    format!(
+        "Destroy the sheet you just used, number {number}: it will never work again, whatever \
+         happens."
+    )
+}
+
+/// The confirmation before the new state of a recovered identity is told
+/// to anyone (`docs/STAGE4_1_RECOVERY.md` section 4.3).
+pub fn confirm_first_show(waiting: usize, checked: usize) -> String {
+    format!(
+        "This identity is recovered on this device. {} not told yet, and {} so far. Before \
+         telling each of them, Monolith checks with it that the sheet you used was the newest \
+         one. If you go on now, the recovery can no longer be undone if a check then finds \
+         that the sheet had already been used, and some earlier contacts could then no longer \
+         talk to this identity. Waiting costs nothing else. This question is not asked again \
+         for this recovery.",
+        count(waiting, "earlier contact is", "earlier contacts are"),
+        count(checked, "was checked", "were checked"),
+    )
+}
+
+/// What the user ticks to go on.
+pub const CONFIRM_UNDERSTOOD: &str = "I understand that this recovery can then no longer be \
+                                      undone";
+
+/// The way out of a confirmation, the default.
+pub const NOT_NOW: &str = "Not now";
+
+/// What a recovery finished on this device says while the first round has
+/// not begun.
+pub fn recovered(waiting: usize) -> String {
+    format!(
+        "The recovery is finished on this device and the identity can be used. {} not told \
+         yet; Monolith tells them once this device is online. Nothing else waits for them.",
+        count(waiting, "earlier contact is", "earlier contacts are"),
+    )
+}
+
+/// What a recovery says while it tells its earlier contacts.
+pub fn telling(told: usize, waiting: usize) -> String {
+    format!(
+        "{} and {}. Each one waiting is told at its next check.",
+        count(
+            told,
+            "earlier contact was told",
+            "earlier contacts were told"
+        ),
+        count(waiting, "still waits", "still wait"),
+    )
+}
+
+/// How many removed contacts would be recognized if added again.
+pub fn recognized(removed: usize) -> Option<String> {
+    (removed > 0).then(|| {
+        format!(
+            "If you add again {} you removed, Monolith recognizes it and tells it the same way.",
+            count(removed, "contact", "of the contacts"),
+        )
+    })
+}
+
+/// L5, in one sentence (`docs/STAGE4_1_RECOVERY.md` section 6).
+pub const NOT_TOLD_RISK: &str = "Until a contact is told, someone running this identity with a \
+                                 copy of the backup or the lost device could be reached by it \
+                                 instead of you.";
+
+/// What became of the earlier contacts, once none waits.
+pub fn told(counts: RecoveryCounts) -> String {
+    format!(
+        "Your earlier contacts were told: {} told, {} removed by you, {} no longer waited for.",
+        counts.told, counts.removed, counts.not_waited
+    )
+}
+
+/// The end of the telling: no contact waits any more (T8).
+pub const TELLING_DONE: &str = "Every earlier contact was told or removed. Monolith no longer \
+                                keeps what it needed to reach them the old way, except the old \
+                                connection keys, which go once every contact has used the new \
+                                ones.";
+
+/// The status of an earlier contact; `when` is the time of the last
+/// attempt, as the front end writes it.
+pub fn earlier_status(status: EarlierStatus, when: &str) -> String {
+    match status {
+        EarlierStatus::Prepared => "Update prepared, not tried yet.".to_owned(),
+        EarlierStatus::Attempted { outcome, .. } => {
+            let what = match outcome {
+                AttemptOutcome::NoAnswer => "no answer",
+                AttemptOutcome::Refused => "the connection was refused",
+                AttemptOutcome::Answered => "it answered, and still had the state of your backup",
+                AttemptOutcome::LaterMove => "it showed a later move of this identity",
+            };
+            format!("Tried {when}: {what}.")
+        }
+        EarlierStatus::Sent => "Update sent. The contact has not used the new keys yet.".to_owned(),
+        EarlierStatus::Confirmed => "Confirmed by the contact.".to_owned(),
+    }
+}
+
+/// How the wait can end.
+pub const END_WAIT_OFFER: &str = "You can stop waiting for the contacts that still wait.";
+
+/// The confirmation of the end of the wait (`docs/STAGE4_1_RECOVERY.md`
+/// section 4.5), after the list of the contacts it names.
+pub const END_WAIT: [&str; 4] = [
+    "Monolith will tell these contacts of the recovery without first checking with each of \
+     them that the sheet you used was the newest one.",
+    "Each of them will have to accept the change on their own device before you can talk \
+     again, and Monolith can no longer do that for them. Giving them your new card by hand \
+     also works.",
+    "If the sheet you used had already been used, for example on the lost device, these \
+     contacts may see this identity as in conflict and stop talking to it, and this recovery \
+     can then no longer be undone.",
+    "Monolith deletes what it kept to reach them the old way.",
+];
+
+/// What the user ticks to end the wait.
+pub const END_WAIT_UNDERSTOOD: &str = "I understand that I stop waiting for these contacts";
+
+/// The way out of the end of the wait, the default.
+pub const KEEP_WAITING: &str = "Keep waiting";
+
+/// Once the wait ended (T9): the end of the wait, of the change and the
+/// erasure, told apart.
+pub const END_WAIT_DONE: &str = "You stopped waiting for your earlier contacts. Each of them \
+                                 must now accept the change on their own device, or get your \
+                                 new card from you. The old connection keys and what was kept \
+                                 to reach them the old way are erased.";
+
+/// Before a contact that waits is removed or blocked
+/// (`docs/STAGE4_1_RECOVERY.md` section 11.2).
+pub const REMOVE_WAITING: &str = "This contact was not told of the recovery. Monolith keeps, \
+                                  without its name or address, only what it needs to recognize \
+                                  it if you add it again while other earlier contacts wait, and \
+                                  forgets that once none waits any more.";
+
+/// Before the last contact that waits is removed or blocked.
+pub const REMOVE_LAST_WAITING: &str = "This contact was not told of the recovery, and it is the \
+                                       last one that waits. Monolith then keeps nothing of it: \
+                                       if you add it again, it is told as a new contact would \
+                                       be, without the check.";
+
+/// What happened, in the notice of a recovery undone
+/// (`docs/STAGE4_1_RECOVERY.md` section 4.6).
+pub const UNDONE: &str = "A contact holds a later move of this identity, made elsewhere, so the \
+                          sheet you used had already been used. Nothing was sent to anyone, and \
+                          the recovery on this device was undone.";
+
+/// Before the sheets that no longer work.
+pub const UNDONE_SHEETS: &str = "These sheets made on this device since the restore no longer \
+                                 work. If you still have them, you can destroy them:";
+
+/// Before the backups that hold the undone recovery.
+pub const UNDONE_BACKUPS: &str = "These backups saved from this device since the restore hold \
+                                  the undone recovery. Do not restore them; delete them and \
+                                  their copies if you can:";
+
+/// What Monolith cannot know of sheets and backups.
+pub const UNDONE_UNKNOWN: &str = "Monolith cannot know of copies, of sheets printed elsewhere, or \
+                                  of where the backups are now. The check of a backup tells \
+                                  whether a file holds the undone recovery.";
+
+/// A list that is not complete: `one` and `many` name what is missing,
+/// as "sheet" and "sheets".
+pub fn not_listed(earlier: u32, one: &str, many: &str) -> Option<String> {
+    match earlier {
+        0 => None,
+        1 => Some(format!(
+            "1 earlier {one} is not listed: Monolith does not keep its date."
+        )),
+        n => Some(format!(
+            "{n} earlier {many} are not listed: Monolith does not keep their dates."
+        )),
+    }
+}
+
+/// How to go on after a recovery undone.
+pub fn undone_next(number: u64) -> String {
+    format!(
+        "To go on, finish the recovery again with sheet number {number} or a later one: the \
+         sheet of the move the contact showed. If you have no such sheet, someone else made \
+         that move, perhaps with a copy of your sheet, and this identity cannot be recovered: \
+         make a new identity and tell your contacts. Once it is finished, save a new backup."
+    )
+}
+
+/// The conflict after something was shown (T6b).
+pub const CONFLICT_AFTER_SHOWN: &str = "The contacts already told follow this device; the others \
+                                        are told nothing more. Make a new identity, and tell \
+                                        your contacts in person or by phone.";
+
+/// The last backup saved from this device, against the state now; `when`
+/// is its time as the front end writes it (`docs/STAGE4_1_RECOVERY.md`
+/// section 10).
+pub fn last_backup(last: Option<LastBackup>, when: &str) -> String {
+    let Some(last) = last else {
+        return "Monolith has no record of a backup saved from this device.".to_owned();
+    };
+    match last.standing {
+        BackupStanding::Matches => format!(
+            "Last backup from this device: {when}. It matches this identity as this device \
+             knows it now."
+        ),
+        BackupStanding::Undone => format!(
+            "Last backup from this device: {when}. It holds a recovery that was undone: do not \
+             restore it."
+        ),
+        BackupStanding::Changed(changes) => format!(
+            "Last backup from this device: {when}. This identity changed after it: {}.",
+            backup_changes(changes)
+        ),
+    }
+}
+
+fn backup_changes(changes: BackupChanges) -> String {
+    let mut parts = Vec::new();
+    match changes.moves {
+        0 => {}
+        1 => parts.push("you moved to new keys after it".to_owned()),
+        n => parts.push(format!("you moved to new keys {n} times after it")),
+    }
+    if changes.connection_keys {
+        parts.push("your connection keys changed after it".to_owned());
+    }
+    if changes.added > 0 {
+        parts.push(count(
+            changes.added as usize,
+            "contact was added after it",
+            "contacts were added after it",
+        ));
+    }
+    if changes.removed > 0 {
+        parts.push(count(
+            changes.removed as usize,
+            "contact was removed after it",
+            "contacts were removed after it",
+        ));
+    }
+    if changes.before_told {
+        parts.push("it was saved before your earlier contacts were told".to_owned());
+    }
+    if changes.other_stage {
+        parts.push("it was saved at another stage of a recovery".to_owned());
+    }
+    parts.join("; ")
+}
+
+/// Always said with the last backup.
+pub const BACKUP_CANNOT_KNOW: &str = "Monolith cannot know whether the file still exists, \
+                                      whether it can still be opened, or whether the identity \
+                                      changed on another device. To look at a file, check it.";
+
+/// The backup asked for after a change of keys (RD6).
+pub const BACKUP_ASKED: &str = "The keys of this identity changed. Save a new backup now, so \
+                                that a recovery has what it needs.";
+
+/// The notice of that backup, across the window: closing it is Later.
+pub const BACKUP_ASKED_NOTICE: &str = "The keys of this identity changed. Save a new backup now, so \
+                                       that a recovery has what it needs. If you close this \
+                                       notice, a quieter one stays until a backup is saved.";
+
+/// The notice of a recovery whose earlier contacts were told.
+pub const RECOVERY_TOLD_NOTICE: &str = "Your earlier contacts were told of the recovery. The \
+                                        details say what became of each of them.";
+
+/// What Later does to it.
+pub const BACKUP_LATER: &str = "If you choose Later, a notice stays on this identity until a \
+                                backup is saved.";
+
+/// What the check of a backup and a sheet does (RD7).
+pub const CHECK: &str = "Pick a backup file and type its passphrase; you can also type the code \
+                         of a recovery sheet. Nothing is changed, nothing is sent and no network \
+                         is needed. Opening the backup takes a while.";
+
+/// What it cannot check, said every time.
+pub const CHECK_CANNOT: &str = "What cannot be checked here: whether a move was made after this \
+                                device last saw the identity, on a lost device or by someone \
+                                else; whether the paper sheet and the file will still be \
+                                readable and kept apart; whether someone copied them; whether \
+                                your contacts can be reached.";
+
+/// One identity in the check.
+pub fn check_identity(in_backup: bool, on_device: bool, against: Option<BackupAgainst>) -> String {
+    let Some(against) = against else {
+        return match (in_backup, on_device) {
+            (false, _) => "Not in this backup.".to_owned(),
+            (true, false) => "In this backup only: not on this device.".to_owned(),
+            (true, true) => "In this backup.".to_owned(),
+        };
+    };
+    let head = match against.head {
+        HeadAgainst::Same => "The same as on this device.".to_owned(),
+        HeadAgainst::Behind(n) => format!(
+            "Older than this device: it lacks {}.",
+            count(
+                usize::try_from(n).unwrap_or(usize::MAX),
+                "move to new keys",
+                "moves to new keys"
+            )
+        ),
+        HeadAgainst::SecondHistory => {
+            "A different history of this identity: it was moved elsewhere in another way."
+                .to_owned()
+        }
+        HeadAgainst::Undone => {
+            "It holds a recovery undone on this device: do not restore it.".to_owned()
+        }
+        HeadAgainst::Ahead(n) => format!(
+            "Newer than this device: it holds {} this device does not.",
+            count(
+                usize::try_from(n).unwrap_or(usize::MAX),
+                "move to new keys",
+                "moves to new keys"
+            )
+        ),
+    };
+    let contacts = match against.contacts_missing {
+        0 => "It has all your contacts.".to_owned(),
+        n => format!("It lacks {} of your contacts.", n),
+    };
+    let keys = if against.connection_keys_changed {
+        " Your connection keys changed after it."
+    } else {
+        ""
+    };
+    format!("{head} {contacts}{keys}")
+}
+
+/// The sheet typed, in the check; `name` names its identity.
+pub fn check_sheet(standing: SheetStanding, name: &str) -> String {
+    match standing {
+        SheetStanding::Current(n) => {
+            format!("Sheet number {n} of {name}: the newest this device knows.")
+        }
+        SheetStanding::Used(n) => {
+            format!("Sheet number {n} of {name}: a move already used it, and it no longer works.")
+        }
+        SheetStanding::Unknown => format!("A sheet of {name} that this device does not know."),
+    }
+}
+
+/// The code typed matches no identity.
+pub const CHECK_SHEET_NONE: &str = "This code matches no identity of this device or of the \
+                                    backup. Check it for typing errors.";
+
+/// Whether the backup and the sheet would finish a recovery together.
+pub const fn check_finishes(finishes: bool) -> &'static str {
+    if finishes {
+        "This backup and this sheet would finish a recovery on a device with no contact, as of \
+         now."
+    } else {
+        "This backup and this sheet would not finish a recovery on their own, as of now."
+    }
+}
+
+/// `n` with the singular or the plural that follows it.
+fn count(n: usize, one: &str, many: &str) -> String {
+    if n == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{n} {many}")
+    }
+}
 
 /// Why nothing can be sent to a contact whose history is longer than
 /// Monolith keeps for one contact (`docs/STAGE3_INTEGRATION.md`, P14).
@@ -322,7 +721,8 @@ mod tests {
             END_REMOVE,
             END_ENTER,
             FINISH,
-            FINISH_NONE,
+            FINISH_CONTACTS,
+            FINISH_NO_CONTACT,
             FINISH_OWN_CONFLICT,
             FINISH_NEWEST,
             FINISH_NEWEST_UNDERSTOOD,
@@ -333,8 +733,93 @@ mod tests {
             RESTORE,
             NOT_KEPT_CONTACT,
             NOT_KEPT_PROFILE,
+            BACKUP_WHILE_WAITING,
+            SHEET_MAY_STOP,
+            SHEET_KEEP_OTHERS,
+            SHEETS_OLDER_DESTROY,
+            CONFIRM_UNDERSTOOD,
+            NOT_NOW,
+            NOT_TOLD_RISK,
+            TELLING_DONE,
+            END_WAIT_OFFER,
+            END_WAIT[0],
+            END_WAIT[1],
+            END_WAIT[2],
+            END_WAIT[3],
+            END_WAIT_UNDERSTOOD,
+            KEEP_WAITING,
+            END_WAIT_DONE,
+            REMOVE_WAITING,
+            REMOVE_LAST_WAITING,
+            UNDONE,
+            UNDONE_SHEETS,
+            UNDONE_BACKUPS,
+            UNDONE_UNKNOWN,
+            CONFLICT_AFTER_SHOWN,
+            BACKUP_CANNOT_KNOW,
+            BACKUP_ASKED,
+            BACKUP_ASKED_NOTICE,
+            RECOVERY_TOLD_NOTICE,
+            BACKUP_LATER,
+            CHECK,
+            CHECK_CANNOT,
+            CHECK_SHEET_NONE,
+            check_finishes(true),
+            check_finishes(false),
         ] {
             assert!(text.is_ascii() && !text.contains("  "), "{text}");
         }
+    }
+
+    #[test]
+    fn the_words_of_a_recovery_name_no_cryptographic_term() {
+        let said = [
+            confirm_first_show(2, 1),
+            recovered(1),
+            telling(1, 2),
+            recognized(2).unwrap_or_default(),
+            told(RecoveryCounts {
+                told: 1,
+                removed: 2,
+                not_waited: 3,
+            }),
+            undone_next(3),
+            sheet_used(2),
+            last_backup(None, "today"),
+            END_WAIT.join(" "),
+            UNDONE.to_owned(),
+            REMOVE_WAITING.to_owned(),
+            CHECK_CANNOT.to_owned(),
+        ];
+        for text in said {
+            assert!(text.is_ascii() && !text.contains("  "), "{text}");
+            for term in [
+                "credential",
+                "digest",
+                "salt",
+                "transport",
+                "rotation",
+                "epoch",
+                "log",
+            ] {
+                assert!(!text.to_lowercase().contains(term), "{term} in {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_count_says_one_and_many_apart() {
+        assert!(recovered(1).contains("1 earlier contact is not told"));
+        assert!(recovered(3).contains("3 earlier contacts are not told"));
+        assert_eq!(recognized(0), None);
+        assert_eq!(not_listed(0, "sheet", "sheets"), None);
+        assert_eq!(
+            not_listed(1, "backup", "backups").as_deref(),
+            Some("1 earlier backup is not listed: Monolith does not keep its date.")
+        );
+        assert_eq!(
+            not_listed(2, "sheet", "sheets").as_deref(),
+            Some("2 earlier sheets are not listed: Monolith does not keep their dates.")
+        );
     }
 }

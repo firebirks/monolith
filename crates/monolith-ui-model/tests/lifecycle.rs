@@ -44,6 +44,10 @@ fn identity_view(n: u8, recovery: Recovery, standing: IdentityStanding) -> Ident
         conflict: false,
         key_changes: 0,
         key_change: KeyChange::None,
+        restore: monolith_ui_model::RestoreState::None,
+        last_backup: None,
+        backup_needed: monolith_ui_model::BackupNeeded::None,
+        undoable: false,
     }
 }
 
@@ -468,7 +472,10 @@ fn a_recovery_waits_for_the_newest_sheet_and_stops_at_a_second_history() {
 }
 
 #[test]
-fn a_recovery_needs_a_contact_reached_and_shows_the_new_sheet_once_finished() {
+fn a_recovery_finishes_with_or_without_a_contact_and_shows_the_new_sheet_once_finished() {
+    // Since Stage 4.1 no contact is needed: the newest sheet finishes the
+    // recovery on the device (`docs/STAGE4_1_RECOVERY.md` section 4.1, T4).
+    // The box that says it is the newest sheet is still needed.
     let mut world = World::active();
     world.identities = vec![identity_view(
         1,
@@ -490,11 +497,23 @@ fn a_recovery_needs_a_contact_reached_and_shows_the_new_sheet_once_finished() {
         }
     };
     answer_all(&mut model, answer(Vec::new()));
-    model.set_understood(true);
     type_code(&mut model, CODE);
-    // No contact showed its history yet: nothing is asked.
+    // The box is not ticked: nothing is asked.
     model.confirm();
     assert!(model.take_commands().is_empty());
+    // Ticked, with no contact reached: the recovery finishes on the device.
+    model.set_understood(true);
+    model.confirm();
+    let sent = answer_all(&mut model, |command| match command {
+        Command::FinishRestore { .. } => Some(Outcome::Failed(Failure::SheetAhead)),
+        _ => None,
+    });
+    assert!(matches!(
+        sent.as_slice(),
+        [Command::FinishRestore { identity: asked, code }]
+            if *asked == identity(1) && code.as_str() == CODE
+    ));
+    assert_eq!(lifecycle(&model).error, Some(Failure::SheetAhead));
     model.refresh_progress();
     answer_all(
         &mut model,

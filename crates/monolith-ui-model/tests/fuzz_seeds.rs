@@ -36,6 +36,13 @@ const STARTED: u8 = 13;
 const TAKE_NOTICES: u8 = 14;
 const CREATE_PROFILE: u8 = 19;
 const DECLINE: u8 = 21;
+const RECOVERY: u8 = 23;
+const CONFIRMATION: u8 = 24;
+const NOTICES: u8 = 25;
+const CHECK: u8 = 26;
+
+// The kinds of dialog.
+const OWN_CARD: u8 = 2;
 
 // The kinds of outcome.
 const PROFILE_OPEN: u8 = 2;
@@ -45,6 +52,12 @@ const MESSAGES: u8 = 5;
 const CONTACT_ADDED: u8 = 9;
 const MESSAGE_QUEUED: u8 = 10;
 const FAILED: u8 = 14;
+const FAILED_AS: u8 = 0;
+const DONE: u8 = 1;
+const RECOVERY_INFO: u8 = 19;
+
+// The failure that asks for the confirmation of a recovery.
+const CONFIRMATION_DUE: u8 = 10;
 
 type Step = (u8, u8, u8, u8, u8);
 
@@ -121,6 +134,48 @@ fn sequence_seeds() -> Vec<(String, Vec<u8>)> {
         (STALE_ANSWER, 2, PROFILE_OPEN, 1, 0),
     ]);
 
+    // Identity 0 recovered on this device, Carol waiting: the card waits
+    // for the confirmation, which is refused once and then given; the end
+    // of the wait; Later and the dismissals; a check of a backup.
+    let mut recovery = ready();
+    recovery[5] = (ANSWER, 1, IDENTITIES, 3, 0x04);
+    recovery.extend([
+        (OPEN_DIALOG, 0, 0, OWN_CARD, 0),
+        (TAKE_COMMANDS, 0, 0, 0, 0),
+        (ANSWER, 6, FAILED_AS, CONFIRMATION_DUE, 0),
+        (TAKE_COMMANDS, 0, 0, 0, 0),
+        (ANSWER, 7, RECOVERY_INFO, 0, 0x0A),
+        (CONFIRMATION, 0, 1, 0, 0),
+        (CONFIRMATION, 0, 0, 1, 0),
+        (CONFIRMATION, 0, 3, 0, 0),
+        (CONFIRMATION, 0, 1, 0, 0),
+        (TAKE_COMMANDS, 0, 0, 0, 0),
+        (ANSWER, 8, DONE, 0, 0),
+        (TAKE_COMMANDS, 0, 0, 0, 0),
+        (ANSWER, 9, FAILED_AS, 0, 0),
+        (CLOSE, 0, 0, 0, 0),
+        (RECOVERY, 0, 0, 0, 0),
+        (TAKE_COMMANDS, 0, 0, 0, 0),
+        (ANSWER, 10, RECOVERY_INFO, 0, 0x08),
+        (RECOVERY, 0, 1, 1, 0),
+        (CONFIRM, 0, 0, 0, 0),
+        (RECOVERY, 0, 2, 1, 0),
+        (CONFIRM, 0, 0, 0, 0),
+        (TAKE_COMMANDS, 0, 0, 0, 0),
+        (ANSWER, 11, DONE, 0, 0),
+        (TAKE_COMMANDS, 0, 0, 0, 0),
+        (NOTICES, 0, 0, 0, 0),
+        (NOTICES, 0, 1, 0, 0),
+        (NOTICES, 0, 2, 0, 0),
+        (NOTICES, 0, 3, 0, 0),
+        (TAKE_COMMANDS, 0, 0, 0, 0),
+        (CLOSE, 0, 0, 0, 0),
+        (CHECK, 0, 1, 1, 0),
+        (CONFIRM, 0, 0, 0, 0),
+        (TAKE_COMMANDS, 0, 0, 0, 0),
+        (TAKE_NOTICES, 0, 0, 0, 0),
+    ]);
+
     // One event of each kind, then the runtime stops.
     let mut events = ready();
     for kind in 0..11_u8 {
@@ -138,6 +193,10 @@ fn sequence_seeds() -> Vec<(String, Vec<u8>)> {
             bytes(&stale),
         ),
         ("ui_model_sequence/events.bin".to_owned(), bytes(&events)),
+        (
+            "ui_model_sequence/recovery.bin".to_owned(),
+            bytes(&recovery),
+        ),
     ]
 }
 

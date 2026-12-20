@@ -1,9 +1,12 @@
 //! The state of the desktop client under an arbitrary sequence of what the
 //! user does and what the runtime says: selecting an identity or a
 //! conversation, opening, confirming and closing dialogs, drafts and
-//! sends, and every kind of update the bridge makes (`Started`, `Done`
-//! with any command number and many outcomes, every `RuntimeEvent`,
-//! `Stopped`), with `take_commands` and `take_notices` between them.
+//! sends, the steps of a recovery on the device (its details, the end of
+//! the wait, the confirmation before the first show, Later, the
+//! dismissals, the check of a backup), and every kind of update the bridge
+//! makes (`Started`, `Done` with any command number and many outcomes,
+//! every `RuntimeEvent`, `Stopped`), with `take_commands` and
+//! `take_notices` between them.
 //!
 //! After every step: the identity shown is one of the identities listed;
 //! the conversation selected for an identity belongs to that identity;
@@ -17,14 +20,14 @@
 //! drafts, selection, the open dialog) is the same before and after, and
 //! no command or notice follows.
 //!
-//! Every step is five bytes: the action (modulo 24), then four bytes of
+//! Every step is five bytes: the action (modulo 27), then four bytes of
 //! arguments. Handles come from small pools: two identities, three
 //! contact records each, four messages per contact, three requests, three
 //! invitations and three blocked people per identity, three transfers per
 //! contact. Arguments pick from the pools without
 //! regard to which identity is shown, so handles of the other identity
 //! occur everywhere. An answer to a command picks one of the commands
-//! taken so far; its outcome is one of nineteen kinds built from the pools,
+//! taken so far; its outcome is one of twenty-one kinds built from the pools,
 //! of the identity or contact the arguments say, which is often not the
 //! one the command named.
 
@@ -85,6 +88,22 @@ fn identity_view(i: u8, flags: u8) -> IdentityView {
         conflict: false,
         key_changes: 0,
         key_change: monolith_ui_model::KeyChange::None,
+        restore: [
+            monolith_ui_model::RestoreState::None,
+            monolith_ui_model::RestoreState::Recovered,
+            monolith_ui_model::RestoreState::Telling,
+            monolith_ui_model::RestoreState::Told,
+            monolith_ui_model::RestoreState::Undone,
+            monolith_ui_model::RestoreState::InConflict,
+            monolith_ui_model::RestoreState::Restoring,
+        ][usize::from(flags >> 2) % 7],
+        last_backup: None,
+        backup_needed: [
+            monolith_ui_model::BackupNeeded::None,
+            monolith_ui_model::BackupNeeded::Asked,
+            monolith_ui_model::BackupNeeded::Postponed,
+        ][usize::from(flags >> 5) % 3],
+        undoable: flags & 0x80 != 0,
     }
 }
 
@@ -246,7 +265,37 @@ fn failure(n: u8) -> Failure {
         Failure::Storage,
         Failure::NoSuchTransfer,
         Failure::FileExists,
-    ][usize::from(n) % 10]
+        Failure::ConfirmationDue,
+    ][usize::from(n) % 11]
+}
+
+/// The details of a recovery: some contacts waiting, maybe.
+fn recovery_info(i: u8, flags: u8) -> monolith_ui_model::RecoveryInfo {
+    use monolith_ui_model::{
+        EarlierContact, EarlierStatus, FirstRound, Listed, RecoveryInfo, RestoreState,
+    };
+    RecoveryInfo {
+        state: if flags & 1 != 0 {
+            RestoreState::Telling
+        } else {
+            RestoreState::Recovered
+        },
+        confirmation_due: flags & 2 != 0,
+        undoable: flags & 4 != 0,
+        round: Some(FirstRound::Begun),
+        contacts: (0..3_u8)
+            .filter(|k| flags & (8 << k) != 0)
+            .map(|k| EarlierContact {
+                contact: contact(i, k),
+                status: EarlierStatus::Prepared,
+            })
+            .collect(),
+        recognized: usize::from(flags >> 6),
+        sheets: Listed::default(),
+        backups: Listed::default(),
+        summary: None,
+        undone: None,
+    }
 }
 
 fn card() -> Zeroizing<String> {
@@ -254,7 +303,12 @@ fn card() -> Zeroizing<String> {
 }
 
 fn outcome(kind: u8, a: u8, b: u8) -> Outcome {
-    match kind % 19 {
+    match kind % 21 {
+        19 => Outcome::Recovery(Box::new(recovery_info(a, b))),
+        20 => Outcome::Checked(Box::new(monolith_ui_model::MaterialCheckView {
+            identities: Vec::new(),
+            sheet: (b & 1 != 0).then_some(monolith_ui_model::SheetCheckView::NoIdentity),
+        })),
         16 => Outcome::TransferOffered(transfer(a, b, a >> 2)),
         17 => Outcome::SavePlace {
             transfer: transfer(a, b, a >> 2),
@@ -477,6 +531,7 @@ fn identities_of(command: &Command) -> Vec<UiIdentityId> {
         | Command::RestoreProfile { .. }
         | Command::BackupPlace
         | Command::SaveBackup { .. }
+        | Command::CheckBackup { .. }
         | Command::Shutdown => Vec::new(),
         Command::LoadIdentity(id)
         | Command::OwnCard(id)
@@ -490,6 +545,12 @@ fn identities_of(command: &Command) -> Vec<UiIdentityId> {
         | Command::RestoreProgress(id)
         | Command::AskContacts(id)
         | Command::FinishRestore { identity: id, .. }
+        | Command::Recovery(id)
+        | Command::ConfirmRecovery(id)
+        | Command::EndWait(id)
+        | Command::DismissUndone(id)
+        | Command::DismissSummary(id)
+        | Command::PostponeBackup(id)
         | Command::AddContact { identity: id, .. }
         | Command::CreateInvitation { identity: id, .. }
         | Command::SetRequestMode { identity: id, .. } => vec![*id],
@@ -727,7 +788,7 @@ fuzz_target!(|data: &[u8]| {
 
     for step in data.chunks_exact(STEP).take(MAX_STEPS) {
         steps += 1;
-        let (action, a, b, c, d) = (step[0] % 24, step[1], step[2], step[3], step[4]);
+        let (action, a, b, c, d) = (step[0] % 27, step[1], step[2], step[3], step[4]);
         match action {
             0 => model.select_identity(identity(a)),
             1 => model.select_conversation(contact(a, b)),
@@ -836,6 +897,42 @@ fuzz_target!(|data: &[u8]| {
                     model.set_request_mode(identity(a), RequestMode::Open);
                 } else {
                     model.set_verified(contact(a, c), b & 2 != 0);
+                }
+            }
+            23 => match b % 4 {
+                0 => model.open_recovery(identity(a)),
+                1 => model.recovery_step(c & 1 != 0),
+                2 => model.set_understood(c & 1 != 0),
+                _ => model.refresh_recovery(),
+            },
+            24 => match b % 4 {
+                0 => model.set_confirmation_understood(c & 1 != 0),
+                1 => model.confirm_recovery(),
+                2 => model.not_now(),
+                _ => {
+                    if let Some(open) = model.confirmation() {
+                        assert!(
+                            (0..2_u8).any(|n| open.identity == identity(n)),
+                            "a confirmation outside the pools"
+                        );
+                    }
+                }
+            },
+            25 => match b % 4 {
+                0 => model.postpone_backup(identity(a)),
+                1 => model.dismiss_undone(identity(a)),
+                2 => model.dismiss_summary(identity(a)),
+                _ => {
+                    let _ = model.identity_attention(identity(a));
+                }
+            },
+            _ if action == 26 && b & 1 != 0 => {
+                model.open_check();
+                if let Some(place) = model.lifecycle_place_mut() {
+                    *place = "backup.file".to_owned();
+                }
+                if let Some(passphrase) = model.lifecycle_passphrase_mut() {
+                    *passphrase = Zeroizing::new(["", "pass"][usize::from(c) % 2].to_owned());
                 }
             }
             _ => model.shut_down(),

@@ -62,6 +62,8 @@ pub(super) fn show(ctx: &Context, app: &mut App) {
         Flow::Finish { .. } => finish(ctx, app),
         Flow::Conflict { .. } => conflict(ctx, app),
         Flow::Backup { .. } => backup(ctx, app),
+        // Drawn by the screens of a recovery; nothing opens them yet.
+        Flow::Recovery { .. } | Flow::Check { .. } => {}
     }
 }
 
@@ -812,7 +814,10 @@ fn finish(ctx: &Context, app: &mut App) {
             })
             .collect()
     });
-    let reached = lines.as_ref().is_some_and(|lines| !lines.is_empty());
+    // No contact has to be reached first: if the backup holds the last
+    // move, the newest sheet finishes the recovery on this device
+    // (`docs/STAGE4_1_RECOVERY.md` section 4.1, T4).
+    let reached = lines.is_some();
     // The sheet given after the furthest move anyone showed, or one given
     // later: a move nobody showed yet cannot be seen from here.
     let lowest_sheet = progress.as_ref().map(|progress| {
@@ -836,7 +841,9 @@ fn finish(ctx: &Context, app: &mut App) {
                 field_label(ui, &theme, "What your contacts showed");
                 match &lines {
                     None => loading(ui, &theme, "Reading what your contacts showed..."),
-                    Some(lines) if lines.is_empty() => caption(ui, &theme, words::FINISH_NONE),
+                    Some(lines) if lines.is_empty() => {
+                        caption(ui, &theme, words::FINISH_NO_CONTACT);
+                    }
                     Some(lines) => {
                         for line in lines {
                             bullet(ui, &theme, line);

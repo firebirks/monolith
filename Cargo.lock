@@ -2090,6 +2090,7 @@ dependencies = [
  "monolith-storage",
  "monolith-tor",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]

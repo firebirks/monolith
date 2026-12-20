@@ -2687,7 +2687,7 @@ fn a_recovery_names_the_sheet_to_use_and_stops_at_a_second_history() {
     assert!(window.shows("Finish recovery"));
     let window = Window::new("finish-none", WIDE);
     assert!(
-        window.shows_part(words::FINISH_NONE),
+        window.shows_part(words::FINISH_NO_CONTACT),
         "{:#?}",
         window.shown()
     );

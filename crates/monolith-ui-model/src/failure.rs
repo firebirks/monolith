@@ -102,8 +102,10 @@ pub enum Failure {
     SheetNotCurrent,
     /// While restoring: a sheet of keys no contact showed this device yet.
     SheetAhead,
-    /// While restoring: no contact showed this device its history yet.
-    NoContactYet,
+    /// The operation would tell the new state of a recovered identity to
+    /// someone: it waits for the user's confirmation
+    /// (`docs/STAGE4_1_RECOVERY.md` section 4.3).
+    ConfirmationDue,
     /// While restoring: a contact showed a second history of the identity.
     OwnConflict,
     /// The identity cannot do this now (no sheet waits, it restores, it
@@ -258,9 +260,8 @@ impl Failure {
                 "This sheet is newer than anything your contacts have shown this device so far. \
                  Ask your contacts again when more of them are online, then try again."
             }
-            Self::NoContactYet => {
-                "No contact has shown this device your history yet. At least one contact must \
-                 be reached first. Ask your contacts again when they are online."
+            Self::ConfirmationDue => {
+                "Not done: the recovery of this identity waits for your confirmation first."
             }
             Self::OwnConflict => {
                 "A contact showed two different histories of this identity, so it cannot move \

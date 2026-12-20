@@ -18,18 +18,21 @@ pub mod protocol;
 pub mod words;
 
 pub use data::{
-    BlockedView, ContactStanding, ContactView, ConversationView, Deferral, EvidenceView,
-    IdentityStanding, IdentityView, InvitationView, KeyChange, MessageView, ReachedView, Recovery,
-    RequestMode, RequestView, RestoreView, Room, RuntimeEvent, Service, SheetView, Status,
-    TorCheck, TransferReason, TransferStatus, TransferView,
+    AttemptOutcome, BackupAgainst, BackupChanges, BackupNeeded, BackupStanding, BlockedView,
+    ContactStanding, ContactView, ConversationView, Deferral, EarlierContact, EarlierStatus,
+    EvidenceView, FirstRound, HeadAgainst, IdentityCheckView, IdentityStanding, IdentityView,
+    InvitationView, KeyChange, LastBackup, Listed, MaterialCheckView, MessageView, ReachedView,
+    Recovery, RecoveryCounts, RecoveryInfo, RequestMode, RequestView, RestoreState, RestoreView,
+    Room, RuntimeEvent, Service, SheetCheckView, SheetMade, SheetStanding, SheetView, Status,
+    TorCheck, TransferReason, TransferStatus, TransferView, UndoneView,
 };
 pub use failure::Failure;
 pub use ids::{
     UiBlockedId, UiContactId, UiIdentityId, UiInvitationId, UiMessageId, UiRequestId, UiTransferId,
 };
 pub use model::{
-    Asked, Attention, Dialog, Flow, Lifecycle, Model, Notice, NoticeKind, Phase, RowState,
-    Selection, SheetPurpose, SheetStage, SidebarRow, Slice, Step, Thread, TorIndicator,
+    Asked, Attention, Confirmation, Dialog, Flow, Lifecycle, Model, Notice, NoticeKind, Phase,
+    RowState, Selection, SheetPurpose, SheetStage, SidebarRow, Slice, Step, Thread, TorIndicator,
     TransferItem, TransferKey, TransferPhase, Unsent, Waiting,
 };
 pub use prose::{Prose, Span};

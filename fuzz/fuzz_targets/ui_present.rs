@@ -135,6 +135,10 @@ fn check_names(name: &str, fingerprint: &str, no_name: bool) {
         conflict: false,
         key_changes: 0,
         key_change: monolith_ui_model::KeyChange::None,
+        restore: monolith_ui_model::RestoreState::None,
+        last_backup: None,
+        backup_needed: monolith_ui_model::BackupNeeded::None,
+        undoable: false,
     };
     let shown = identity_name(&identity);
     match &local {

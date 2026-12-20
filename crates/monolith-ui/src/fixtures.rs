@@ -642,6 +642,10 @@ impl Builder {
                     conflict: self.own_conflict,
                     key_changes: self.key_changes,
                     key_change: KeyChange::None,
+                    restore: monolith_ui_model::RestoreState::None,
+                    last_backup: None,
+                    backup_needed: monolith_ui_model::BackupNeeded::None,
+                    undoable: false,
                 },
                 IdentityView {
                     id: identity(2),
@@ -653,6 +657,10 @@ impl Builder {
                     conflict: false,
                     key_changes: 0,
                     key_change: monolith_ui_model::KeyChange::None,
+                    restore: monolith_ui_model::RestoreState::None,
+                    last_backup: None,
+                    backup_needed: monolith_ui_model::BackupNeeded::None,
+                    undoable: false,
                 },
             ])),
             Command::LoadIdentity(id) if *id == personal => {

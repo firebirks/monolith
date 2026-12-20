@@ -12,6 +12,7 @@ monolith-core.workspace = true
 monolith-storage.workspace = true
 monolith-tor.workspace = true
 tokio = { workspace = true, features = ["sync"] }
+zeroize = { workspace = true, features = ["alloc"] }
 
 [dev-dependencies]
 monolith-identity.workspace = true

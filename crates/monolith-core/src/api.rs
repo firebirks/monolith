@@ -127,6 +127,10 @@ pub struct IdentitySummary {
     pub last_backup: Option<LastBackup>,
     /// Whether the identity asks for a new backup.
     pub backup_needed: BackupNeeded,
+    /// A recovery of it can still be undone: contacts are pending and
+    /// nothing signed since the restore was shown
+    /// (`docs/STAGE4_1_RECOVERY.md` section 4.6).
+    pub undoable: bool,
 }
 
 /// Where a recovery of a local identity from a backup stands, as one of
@@ -429,6 +433,10 @@ pub struct RecoveryView {
     /// An operation that would show the new state waits for the user's
     /// confirmation first (section 4.3).
     pub confirmation_due: bool,
+    /// The recovery can still be undone: contacts are pending and nothing
+    /// signed since the restore was shown. Once it cannot, any older sheet
+    /// of the identity can be destroyed (section 4.6).
+    pub undoable: bool,
     /// The first round, while contacts are pending.
     pub round: Option<FirstRound>,
     /// The earlier contacts and where each stands, while contacts are

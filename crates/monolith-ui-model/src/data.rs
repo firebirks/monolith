@@ -33,6 +33,14 @@ pub struct IdentityView {
     pub key_changes: u64,
     /// Where a change of its connection keys stands.
     pub key_change: KeyChange,
+    /// Where a recovery from a backup stands.
+    pub restore: RestoreState,
+    /// The last backup saved from this device, if one is known.
+    pub last_backup: Option<LastBackup>,
+    /// Whether it asks for a new backup.
+    pub backup_needed: BackupNeeded,
+    /// A recovery of it can still be undone.
+    pub undoable: bool,
 }
 
 impl fmt::Debug for IdentityView {
@@ -509,6 +517,277 @@ impl fmt::Debug for TransferView {
             .field("saved", &self.saved)
             .finish_non_exhaustive()
     }
+}
+
+/// Where a recovery of an identity from a backup stands, as the user is
+/// shown it (`docs/STAGE4_1_RECOVERY.md` section 4.2). Exactly one holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RestoreState {
+    /// Two different moves of the identity exist.
+    InConflict,
+    /// The recovery on this device was undone; it restores again.
+    Undone,
+    /// Restored from a backup, not recovered yet.
+    Restoring,
+    /// Recovered on this device; the earlier contacts are not told yet.
+    Recovered,
+    /// Recovered on this device, telling its earlier contacts.
+    Telling,
+    /// The earlier contacts were told, removed or no longer waited for.
+    Told,
+    /// No recovery to show.
+    None,
+}
+
+/// What happened at the last attempt to reach an earlier contact.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AttemptOutcome {
+    /// No answer.
+    NoAnswer,
+    /// The connection was refused.
+    Refused,
+    /// It answered, and still had the state of the backup.
+    Answered,
+    /// It showed a later move of the identity.
+    LaterMove,
+}
+
+/// Where an earlier contact of a recovery stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EarlierStatus {
+    /// Not tried yet.
+    Prepared,
+    /// Tried, and not told yet.
+    Attempted {
+        /// When, in milliseconds since the epoch.
+        time: u64,
+        /// What happened.
+        outcome: AttemptOutcome,
+    },
+    /// The update was sent; the contact did not confirm it yet.
+    Sent,
+    /// The contact used the new connection keys.
+    Confirmed,
+}
+
+/// An earlier contact of a recovery.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct EarlierContact {
+    /// Its record.
+    pub contact: UiContactId,
+    /// Where it stands.
+    pub status: EarlierStatus,
+}
+
+/// The first round of checks of a recovery.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FirstRound {
+    /// Not begun: the device was not online since the recovery.
+    NotBegun,
+    /// Under way.
+    Begun,
+    /// Over.
+    Over,
+}
+
+/// The most recent of a list kept, and how many earlier ones are not
+/// listed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listed<T> {
+    /// The most recent, oldest first.
+    pub listed: Vec<T>,
+    /// How many earlier ones are not listed.
+    pub earlier: u32,
+}
+
+impl<T> Default for Listed<T> {
+    fn default() -> Self {
+        Self {
+            listed: Vec::new(),
+            earlier: 0,
+        }
+    }
+}
+
+/// A sheet made since a restore.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SheetMade {
+    /// Its number.
+    pub number: u64,
+    /// When, in milliseconds since the epoch.
+    pub time: u64,
+}
+
+/// What became of the earlier contacts of the last recovery.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct RecoveryCounts {
+    /// Told.
+    pub told: u16,
+    /// Removed by the user while they waited.
+    pub removed: u16,
+    /// Still waiting when the user stopped waiting.
+    pub not_waited: u16,
+}
+
+/// The notice of a recovery undone on this device.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UndoneView {
+    /// When, in milliseconds since the epoch.
+    pub time: u64,
+    /// The sheets made on this device since the restore.
+    pub sheets: Listed<SheetMade>,
+    /// The backups saved from this device since the restore: their times.
+    pub backups: Listed<u64>,
+}
+
+/// A recovery of an identity from a backup, in detail.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecoveryInfo {
+    /// The state shown.
+    pub state: RestoreState,
+    /// An operation that would tell the new state to someone waits for the
+    /// user's confirmation.
+    pub confirmation_due: bool,
+    /// The recovery can still be undone.
+    pub undoable: bool,
+    /// The first round, while contacts wait.
+    pub round: Option<FirstRound>,
+    /// The earlier contacts, while some wait.
+    pub contacts: Vec<EarlierContact>,
+    /// Removed contacts that would be recognized if added again.
+    pub recognized: usize,
+    /// The sheets made since the restore, while contacts wait.
+    pub sheets: Listed<SheetMade>,
+    /// The backups saved since the restore, while contacts wait.
+    pub backups: Listed<u64>,
+    /// What became of the earlier contacts, until dismissed.
+    pub summary: Option<RecoveryCounts>,
+    /// The notice of a recovery undone, until dismissed.
+    pub undone: Option<UndoneView>,
+}
+
+/// What changed after the last backup saved from this device.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct BackupChanges {
+    /// Moves to new keys made after it.
+    pub moves: u64,
+    /// The connection keys changed after it.
+    pub connection_keys: bool,
+    /// Contacts added after it.
+    pub added: u32,
+    /// Contacts removed after it.
+    pub removed: u32,
+    /// It was saved before the earlier contacts of a recovery were told.
+    pub before_told: bool,
+    /// It was saved at another stage of a recovery.
+    pub other_stage: bool,
+}
+
+/// How the last backup saved from this device stands against the state
+/// this device knows now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BackupStanding {
+    /// Nothing changed since.
+    Matches,
+    /// The identity changed after it.
+    Changed(BackupChanges),
+    /// It holds a recovery undone on this device.
+    Undone,
+}
+
+/// The last backup saved from this device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LastBackup {
+    /// When, in milliseconds since the epoch.
+    pub time: u64,
+    /// How it stands.
+    pub standing: BackupStanding,
+}
+
+/// Whether an identity asks for a new backup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BackupNeeded {
+    /// Nothing is asked.
+    None,
+    /// Asked after a change of keys.
+    Asked,
+    /// Asked, and the user chose Later.
+    Postponed,
+}
+
+/// What the check of a backup and a sheet found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MaterialCheckView {
+    /// Each identity of this device, then those of the backup only.
+    pub identities: Vec<IdentityCheckView>,
+    /// The sheet typed, if one was.
+    pub sheet: Option<SheetCheckView>,
+}
+
+/// One identity in the check.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdentityCheckView {
+    /// Its compact fingerprint.
+    pub fingerprint: String,
+    /// Its record on this device, if this device holds it.
+    pub identity: Option<UiIdentityId>,
+    /// The backup holds it.
+    pub in_backup: bool,
+    /// The backup against this device, when both hold it.
+    pub against: Option<BackupAgainst>,
+}
+
+/// The backup's copy of an identity against this device's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct BackupAgainst {
+    /// The heads.
+    pub head: HeadAgainst,
+    /// The contacts of this device the backup lacks.
+    pub contacts_missing: u32,
+    /// The connection keys changed after the backup.
+    pub connection_keys_changed: bool,
+}
+
+/// The backup's head against the device's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HeadAgainst {
+    /// The same.
+    Same,
+    /// It lacks this many moves.
+    Behind(u64),
+    /// A different history.
+    SecondHistory,
+    /// It holds a recovery undone on this device.
+    Undone,
+    /// It holds this many moves more.
+    Ahead(u64),
+}
+
+/// The sheet typed, in the check.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SheetCheckView {
+    /// It matches no identity.
+    NoIdentity,
+    /// A sheet of this identity.
+    Of {
+        /// The compact fingerprint of the identity.
+        fingerprint: String,
+        /// The sheet against the identity's log.
+        standing: SheetStanding,
+        /// The backup and the sheet would finish a recovery on their own.
+        finishes: bool,
+    },
+}
+
+/// A sheet against a log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SheetStanding {
+    /// The sheet of the head: its number.
+    Current(u64),
+    /// Used by a move: its number.
+    Used(u64),
+    /// None the log knows.
+    Unknown,
 }
 
 /// What a runtime event said, in handles.

@@ -10,8 +10,8 @@ use zeroize::Zeroizing;
 
 use crate::data::{
     BlockedView, ContactView, ConversationView, EvidenceView, IdentityView, InvitationView,
-    MessageView, RequestMode, RequestView, RestoreView, RuntimeEvent, Service, SheetView, TorCheck,
-    TransferView,
+    MaterialCheckView, MessageView, RecoveryInfo, RequestMode, RequestView, RestoreView,
+    RuntimeEvent, Service, SheetView, TorCheck, TransferView,
 };
 use crate::failure::Failure;
 use crate::ids::{
@@ -260,6 +260,31 @@ pub enum Command {
         /// The file chosen.
         destination: PathBuf,
     },
+    /// Read where a recovery of the identity stands, in detail.
+    Recovery(UiIdentityId),
+    /// The user confirmed that the new state may be told now, before every
+    /// earlier contact was checked (`docs/STAGE4_1_RECOVERY.md` section
+    /// 4.3).
+    ConfirmRecovery(UiIdentityId),
+    /// The user stopped waiting for the earlier contacts still waiting
+    /// (section 4.5).
+    EndWait(UiIdentityId),
+    /// Dismiss the notice of a recovery undone on this device.
+    DismissUndone(UiIdentityId),
+    /// Dismiss the summary of the last recovery.
+    DismissSummary(UiIdentityId),
+    /// Later, for the backup the identity asks for.
+    PostponeBackup(UiIdentityId),
+    /// Check a backup, and the code of a sheet if one was typed, against
+    /// what this device holds (section 10). Nothing is changed.
+    CheckBackup {
+        /// The backup file.
+        backup: PathBuf,
+        /// Its passphrase.
+        passphrase: Zeroizing<String>,
+        /// The code of a sheet, if one was typed.
+        code: Option<Zeroizing<String>>,
+    },
     /// Stop the runtime: sessions close, services are removed.
     Shutdown,
 }
@@ -332,6 +357,13 @@ impl fmt::Debug for Command {
             Self::Conflict(contact) => write!(f, "Conflict({contact:?})"),
             Self::BackupPlace => f.write_str("BackupPlace"),
             Self::SaveBackup { .. } => f.write_str("SaveBackup"),
+            Self::Recovery(identity) => write!(f, "Recovery({identity:?})"),
+            Self::ConfirmRecovery(identity) => write!(f, "ConfirmRecovery({identity:?})"),
+            Self::EndWait(identity) => write!(f, "EndWait({identity:?})"),
+            Self::DismissUndone(identity) => write!(f, "DismissUndone({identity:?})"),
+            Self::DismissSummary(identity) => write!(f, "DismissSummary({identity:?})"),
+            Self::PostponeBackup(identity) => write!(f, "PostponeBackup({identity:?})"),
+            Self::CheckBackup { .. } => f.write_str("CheckBackup"),
             Self::Shutdown => f.write_str("Shutdown"),
         }
     }
@@ -459,6 +491,10 @@ pub enum Outcome {
         /// The name could be made durable.
         confirmed: bool,
     },
+    /// Where a recovery stands, in detail.
+    Recovery(Box<RecoveryInfo>),
+    /// What the check of a backup and a sheet found.
+    Checked(Box<MaterialCheckView>),
 }
 
 impl fmt::Debug for Outcome {
@@ -499,6 +535,8 @@ impl fmt::Debug for Outcome {
             Self::Evidence(evidence) => write!(f, "Evidence({})", evidence.is_some()),
             Self::BackupPlace(_) => f.write_str("BackupPlace"),
             Self::FileSaved { confirmed } => write!(f, "FileSaved({confirmed})"),
+            Self::Recovery(info) => write!(f, "Recovery({:?})", info.state),
+            Self::Checked(check) => write!(f, "Checked({})", check.identities.len()),
         }
     }
 }

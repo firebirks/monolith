@@ -871,14 +871,11 @@ impl<B: TorBackend + 'static> Cli<'_, B> {
             .messenger
             .restore_progress(&identity.identity)
             .map_err(|error| fail(console, command_error(error)))?;
+        // No contact has to be reached first: if the backup holds the
+        // last move, the newest sheet finishes the recovery on this device
+        // (`docs/STAGE4_1_RECOVERY.md` section 4.1, T4).
         if progress.reached.is_empty() {
-            console.say(words::FINISH_NONE);
-            self.next(
-                console,
-                "Try again while your contacts are online:",
-                &format!("identity recover {n}"),
-            );
-            return Err(Said);
+            console.say(words::FINISH_NO_CONTACT);
         }
         console.say(&words::sheet_to_use(words::lowest_sheet(
             progress.held.saturating_sub(1),
@@ -1332,11 +1329,6 @@ fn finish_failure<B: TorBackend + 'static>(
                 .is_some()
             {
                 Failure::OwnConflict
-            } else if messenger
-                .restore_progress(&identity.identity)
-                .is_ok_and(|progress| progress.reached.is_empty())
-            {
-                Failure::NoContactYet
             } else {
                 Failure::NotNow
             }
@@ -1737,14 +1729,14 @@ mod tests {
             script.all()
         );
 
-        // No contact to show the identity its history: nothing to finish
-        // yet, and no code is asked.
+        // No contact to show the identity its history: the device can
+        // finish on its own, once the user says the sheet is the newest.
         let mut script = Script::new(&[], &[PASSPHRASE]);
         let words = ["identity", "recover", "1", "--wait", "0"];
         assert!(run_on(&network, &restored, &words, &mut script).is_err());
         assert!(script.says(words::FINISH));
         assert!(script.says("No contact could be asked."));
-        assert!(script.says(words::FINISH_NONE), "{}", script.all());
+        assert!(script.says(words::FINISH_NO_CONTACT), "{}", script.all());
         assert!(!script.says("Recovery code: "));
         for dir in [dir, place, restored] {
             let _ = std::fs::remove_dir_all(&dir);

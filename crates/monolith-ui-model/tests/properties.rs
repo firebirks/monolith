@@ -644,6 +644,10 @@ impl Identity {
             conflict: false,
             key_changes: 0,
             key_change: monolith_ui_model::KeyChange::None,
+            restore: monolith_ui_model::RestoreState::None,
+            last_backup: None,
+            backup_needed: monolith_ui_model::BackupNeeded::None,
+            undoable: false,
         }
     }
 
@@ -1640,7 +1644,14 @@ impl Env {
             | Command::FinishRestore { .. }
             | Command::Conflict(_)
             | Command::BackupPlace
-            | Command::SaveBackup { .. } => Outcome::Failed(Failure::Unexpected),
+            | Command::SaveBackup { .. }
+            | Command::Recovery(_)
+            | Command::ConfirmRecovery(_)
+            | Command::EndWait(_)
+            | Command::DismissUndone(_)
+            | Command::DismissSummary(_)
+            | Command::PostponeBackup(_)
+            | Command::CheckBackup { .. } => Outcome::Failed(Failure::Unexpected),
             Command::SaveTransfer {
                 transfer,
                 destination,
@@ -2862,6 +2873,13 @@ fn write_of(command: &Command) -> Option<Write> {
         Command::Conflict(contact) => ("Conflict", Target::Contact(*contact)),
         Command::BackupPlace => ("BackupPlace", Target::None),
         Command::SaveBackup { .. } => ("SaveBackup", Target::None),
+        Command::Recovery(owner) => ("Recovery", Target::Identity(*owner)),
+        Command::ConfirmRecovery(owner) => ("ConfirmRecovery", Target::Identity(*owner)),
+        Command::EndWait(owner) => ("EndWait", Target::Identity(*owner)),
+        Command::DismissUndone(owner) => ("DismissUndone", Target::Identity(*owner)),
+        Command::DismissSummary(owner) => ("DismissSummary", Target::Identity(*owner)),
+        Command::PostponeBackup(owner) => ("PostponeBackup", Target::Identity(*owner)),
+        Command::CheckBackup { .. } => ("CheckBackup", Target::None),
     };
     Some(Write {
         command: name,

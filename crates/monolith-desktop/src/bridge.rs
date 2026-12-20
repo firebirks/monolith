@@ -374,7 +374,8 @@ fn sheet_done(result: Result<(), api::SheetError>) -> Finished {
 /// Why the end of a restore was refused, in the words of a restore
 /// (`docs/IDENTITY_LIFECYCLE.md` section 6.3): a sheet of a state no
 /// contact showed yet is ahead, and an identity cannot finish while a
-/// second history of it was shown or before any contact was reached.
+/// second history of it was shown. No contact has to be reached first
+/// (`docs/STAGE4_1_RECOVERY.md` section 4.1, T4).
 fn finish_failure<B: TorBackend + 'static>(
     messenger: &Messenger<B>,
     identity: &api::IdentityId,
@@ -385,11 +386,6 @@ fn finish_failure<B: TorBackend + 'static>(
         api::SheetError::NotNow => {
             if messenger.own_conflict(identity).ok().flatten().is_some() {
                 Failure::OwnConflict
-            } else if messenger
-                .restore_progress(identity)
-                .is_ok_and(|progress| progress.reached.is_empty())
-            {
-                Failure::NoContactYet
             } else {
                 Failure::NotNow
             }
@@ -715,6 +711,10 @@ impl<B: TorBackend + 'static> Running<B> {
                         conflict: summary.conflict,
                         key_changes: summary.key_changes,
                         key_change: convert::key_change(summary.key_change),
+                        restore: convert::restore_state(summary.restore),
+                        last_backup: summary.last_backup.map(convert::last_backup),
+                        backup_needed: convert::backup_needed(summary.backup_needed),
+                        undoable: summary.undoable,
                     })
                     .collect(),
             ),
@@ -746,6 +746,15 @@ impl<B: TorBackend + 'static> Running<B> {
                 Err(failure) => Outcome::Failed(failure),
             },
             Command::RestoreProgress(identity) => self.progress(identity),
+            Command::Recovery(identity) => match convert::identity_id(identity).and_then(|id| {
+                self.messenger
+                    .recovery(&id)
+                    .map(|view| convert::recovery_info(&id, view))
+                    .map_err(convert::command_error)
+            }) {
+                Ok(info) => Outcome::Recovery(Box::new(info)),
+                Err(failure) => Outcome::Failed(failure),
+            },
             Command::AskContacts(identity) => match convert::identity_id(identity).and_then(|id| {
                 self.messenger
                     .ask_contacts(&id)
@@ -1142,6 +1151,50 @@ impl<B: TorBackend + 'static> Running<B> {
                     })
                 })
             }
+            Command::ConfirmRecovery(identity) => {
+                let identity = convert::identity_id(identity)?;
+                Box::pin(async move { done(messenger.confirm_recovery(&identity).await) })
+            }
+            Command::EndWait(identity) => {
+                let identity = convert::identity_id(identity)?;
+                Box::pin(async move { done(messenger.finish_key_change(&identity).await) })
+            }
+            Command::DismissUndone(identity) => {
+                let identity = convert::identity_id(identity)?;
+                Box::pin(async move { done(messenger.dismiss_undone(&identity).await) })
+            }
+            Command::DismissSummary(identity) => {
+                let identity = convert::identity_id(identity)?;
+                Box::pin(async move { done(messenger.dismiss_summary(&identity).await) })
+            }
+            Command::PostponeBackup(identity) => {
+                let identity = convert::identity_id(identity)?;
+                Box::pin(async move { done(messenger.postpone_backup(&identity).await) })
+            }
+            Command::CheckBackup {
+                backup,
+                passphrase,
+                code,
+            } => Box::pin(async move {
+                // Read off the window's thread, as a backup to restore is: a
+                // regular file of this computer, of a bounded size.
+                let read = task::spawn_blocking(move || crate::files::read_backup(&backup)).await;
+                let mut bytes = match read {
+                    Ok(Ok(bytes)) => bytes,
+                    Ok(Err(failure)) => return Finished::Outcome(Outcome::Failed(failure)),
+                    Err(_) => return Finished::Outcome(Outcome::Failed(Failure::File)),
+                };
+                let code = code.as_deref().map(String::as_str);
+                Finished::Outcome(
+                    match messenger
+                        .check_backup(core::mem::take(&mut *bytes), &passphrase, code)
+                        .await
+                    {
+                        Ok(check) => Outcome::Checked(Box::new(convert::material_check(check))),
+                        Err(error) => Outcome::Failed(convert::check_error(error)),
+                    },
+                )
+            }),
             Command::BackupPlace => Box::pin(async move {
                 // The folders are looked at off the window's thread.
                 let place = task::spawn_blocking(|| suggested_place(BACKUP_NAME))

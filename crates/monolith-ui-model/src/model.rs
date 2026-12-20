@@ -25,9 +25,9 @@ use std::path::PathBuf;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::data::{
-    BlockedView, ContactStanding, ContactView, ConversationView, IdentityView, InvitationView,
-    MessageView, RequestMode, RequestView, RuntimeEvent, Service, Status, TorCheck, TransferReason,
-    TransferStatus, TransferView,
+    BlockedView, ContactStanding, ContactView, ConversationView, IdentityStanding, IdentityView,
+    InvitationView, MessageView, RecoveryInfo, RequestMode, RequestView, RestoreState,
+    RuntimeEvent, Service, Status, TorCheck, TransferReason, TransferStatus, TransferView,
 };
 use crate::failure::Failure;
 use crate::ids::{
@@ -1068,6 +1068,11 @@ enum Pending {
     Transfer(UiTransferId, TransferAction),
     /// The place a received file would be saved, for the save dialog.
     SavePlace(UiTransferId),
+    /// A command of the confirmation before the first show of a recovery.
+    Confirmation,
+    /// A command on the recovery of an identity without a dialog: Later
+    /// for a backup, a dismissal.
+    Recovery(UiIdentityId),
     Shutdown,
 }
 
@@ -1092,9 +1097,33 @@ impl fmt::Debug for Pending {
             Self::Offer { contact, .. } => write!(f, "Offer({contact:?})"),
             Self::Transfer(transfer, action) => write!(f, "Transfer({transfer:?}, {action:?})"),
             Self::SavePlace(transfer) => write!(f, "SavePlace({transfer:?})"),
+            Self::Confirmation => f.write_str("Confirmation"),
+            Self::Recovery(identity) => write!(f, "Recovery({identity:?})"),
             Self::Shutdown => f.write_str("Shutdown"),
         }
     }
+}
+
+/// The confirmation before the first show of a recovered identity
+/// (`docs/STAGE4_1_RECOVERY.md` section 4.3), over the dialog whose
+/// operation asked for it. The box is never ticked when it opens, and "Not
+/// now" is the default; once confirmed, that operation is asked again, as a
+/// new command.
+#[derive(Debug)]
+pub struct Confirmation {
+    /// The identity.
+    pub identity: UiIdentityId,
+    /// What the runtime said of the recovery, once read: the contacts not
+    /// told yet.
+    pub info: Option<Box<RecoveryInfo>>,
+    /// The user ticked that the recovery can then no longer be undone.
+    pub understood: bool,
+    /// The read of the recovery under way.
+    pub reading: Option<CommandId>,
+    /// The confirmation under way.
+    pub confirming: Option<CommandId>,
+    /// Why the last command failed.
+    pub error: Option<Failure>,
 }
 
 /// The state of the client. See the module documentation.
@@ -1132,6 +1161,8 @@ pub struct Model {
     /// Conversations whose messages were deleted, or whose contact or
     /// identity went, since the window last asked.
     forgotten: Vec<UiContactId>,
+    /// The confirmation before the first show of a recovery, while asked.
+    confirmation: Option<Confirmation>,
 }
 
 impl fmt::Debug for Model {
@@ -1164,6 +1195,7 @@ impl fmt::Debug for Model {
             .field("now", &self.now)
             .field("revisions", &self.revisions)
             .field("forgotten", &self.forgotten)
+            .field("confirmation", &self.confirmation)
             .finish_non_exhaustive()
     }
 }
@@ -1204,6 +1236,7 @@ impl Model {
             now: 0,
             revisions: 0,
             forgotten: Vec::new(),
+            confirmation: None,
         }
     }
 
@@ -1810,9 +1843,10 @@ impl Model {
 
     /// Opens `dialog`, unless one is open and waits for a command.
     pub fn open(&mut self, dialog: Dialog) {
-        if self.dialog.as_ref().and_then(Dialog::busy).is_some() {
+        if self.dialog.as_ref().and_then(Dialog::busy).is_some() || self.confirming() {
             return;
         }
+        self.confirmation = None;
         let needs = match &dialog {
             Dialog::OwnCard { identity, .. } => Some(Command::OwnCard(*identity)),
             Dialog::ShowInvitation { invitation, .. } => Some(Command::InvitationCard(*invitation)),
@@ -1834,8 +1868,182 @@ impl Model {
     /// Closes the open dialog, unless its action is under way. What it
     /// held (a card, a name) goes with it.
     pub fn close(&mut self) {
-        if self.dialog.as_ref().and_then(Dialog::busy).is_none() {
+        if self.dialog.as_ref().and_then(Dialog::busy).is_none() && !self.confirming() {
             self.dialog = None;
+            self.confirmation = None;
+        }
+    }
+
+    /// The confirmation before the first show of a recovery, while asked.
+    pub fn confirmation(&self) -> Option<&Confirmation> {
+        self.confirmation.as_ref()
+    }
+
+    /// Whether the confirmation was given and its answer waits.
+    fn confirming(&self) -> bool {
+        self.confirmation
+            .as_ref()
+            .is_some_and(|open| open.confirming.is_some())
+    }
+
+    /// Ticks or unticks the box of the confirmation.
+    pub fn set_confirmation_understood(&mut self, value: bool) {
+        if let Some(open) = self.confirmation.as_mut() {
+            open.understood = value;
+        }
+    }
+
+    /// Goes on, once the box is ticked and the contacts not told are known:
+    /// the confirmation is written, then the operation is asked again.
+    pub fn confirm_recovery(&mut self) {
+        let identity = match self.confirmation.as_ref() {
+            Some(open)
+                if open.understood
+                    && open.info.is_some()
+                    && open.reading.is_none()
+                    && open.confirming.is_none() =>
+            {
+                open.identity
+            }
+            _ => return,
+        };
+        let id = self.issue(Command::ConfirmRecovery(identity), Pending::Confirmation);
+        if let Some(open) = self.confirmation.as_mut() {
+            open.confirming = Some(id);
+            open.error = None;
+        }
+    }
+
+    /// "Not now": the operation is not done, nothing is written, and the
+    /// next such operation asks again. The dialog says why it was not done.
+    pub fn not_now(&mut self) {
+        if !self.confirming() {
+            self.confirmation = None;
+        }
+    }
+
+    /// The operation of the open dialog waits for the confirmation of the
+    /// recovery of `identity`: it is asked, with what the runtime says of
+    /// the contacts not told yet.
+    fn ask_confirmation(&mut self, identity: UiIdentityId) {
+        if self.confirming() {
+            return;
+        }
+        let id = self.issue(Command::Recovery(identity), Pending::Confirmation);
+        self.confirmation = Some(Confirmation {
+            identity,
+            info: None,
+            understood: false,
+            reading: Some(id),
+            confirming: None,
+            error: None,
+        });
+    }
+
+    fn confirmation_done(&mut self, command: CommandId, outcome: Outcome) {
+        let Some(open) = self.confirmation.as_mut() else {
+            return;
+        };
+        if open.reading == Some(command) {
+            open.reading = None;
+            match outcome {
+                Outcome::Recovery(info) => open.info = Some(info),
+                Outcome::Failed(failure) => open.error = Some(failure),
+                _ => {}
+            }
+        } else if open.confirming == Some(command) {
+            open.confirming = None;
+            let identity = open.identity;
+            match outcome {
+                Outcome::Done => {
+                    self.confirmation = None;
+                    self.identities_stale = true;
+                    self.mark_identity(identity);
+                    self.retry_confirmed(identity);
+                }
+                Outcome::Failed(failure) => open.error = Some(failure),
+                _ => {}
+            }
+        }
+    }
+
+    /// The operation of the open dialog that waited for the confirmation of
+    /// `identity`, asked again as a new command.
+    fn retry_confirmed(&mut self, identity: UiIdentityId) {
+        let Some(dialog) = self.dialog.as_mut() else {
+            return;
+        };
+        if dialog.identity() != Some(identity) || dialog.busy().is_some() {
+            return;
+        }
+        let due = |error: &Option<Failure>| matches!(error, Some(Failure::ConfirmationDue));
+        let read = match dialog {
+            Dialog::OwnCard {
+                identity,
+                card: None,
+                error,
+                ..
+            } if due(error) => {
+                *error = None;
+                Command::OwnCard(*identity)
+            }
+            Dialog::ShowInvitation {
+                invitation,
+                card: None,
+                error,
+                ..
+            } if due(error) => {
+                *error = None;
+                Command::InvitationCard(*invitation)
+            }
+            Dialog::AddContact { error, .. }
+            | Dialog::NewInvitation { error, .. }
+            | Dialog::AcceptRequest { error, .. }
+                if due(error) =>
+            {
+                *error = None;
+                self.confirm();
+                return;
+            }
+            _ => return,
+        };
+        let id = self.issue(read, Pending::Dialog);
+        if let Some(Dialog::OwnCard { busy, .. } | Dialog::ShowInvitation { busy, .. }) =
+            self.dialog.as_mut()
+        {
+            *busy = Some(id);
+        }
+    }
+
+    /// Later, for the backup `identity` asks for: it is asked again until
+    /// a backup is saved.
+    pub fn postpone_backup(&mut self, identity: UiIdentityId) {
+        if self.slices.contains_key(&identity) {
+            self.issue(
+                Command::PostponeBackup(identity),
+                Pending::Recovery(identity),
+            );
+        }
+    }
+
+    /// Dismisses the notice of a recovery of `identity` undone on this
+    /// device.
+    pub fn dismiss_undone(&mut self, identity: UiIdentityId) {
+        if self.slices.contains_key(&identity) {
+            self.issue(
+                Command::DismissUndone(identity),
+                Pending::Recovery(identity),
+            );
+        }
+    }
+
+    /// Dismisses the summary of the last recovery of `identity`.
+    pub fn dismiss_summary(&mut self, identity: UiIdentityId) {
+        if self.slices.contains_key(&identity) {
+            self.issue(
+                Command::DismissSummary(identity),
+                Pending::Recovery(identity),
+            );
         }
     }
 
@@ -2343,6 +2551,7 @@ impl Model {
             Update::Stopped => {
                 self.phase = Phase::Stopped;
                 self.dialog = None;
+                self.confirmation = None;
             }
         }
     }
@@ -2432,6 +2641,26 @@ impl Model {
                 }
             }
             Pending::Dialog => self.dialog_done(command, outcome),
+            Pending::Confirmation => self.confirmation_done(command, outcome),
+            Pending::Recovery(identity) => {
+                if let Outcome::Failed(failure) = outcome {
+                    self.failed(failure);
+                }
+                self.identities_stale = true;
+                self.mark_identity(identity);
+                let open = matches!(
+                    self.lifecycle(),
+                    Some(Lifecycle {
+                        identity: Some(shown),
+                        flow: Flow::Recovery { .. },
+                        busy: None,
+                        ..
+                    }) if *shown == identity
+                );
+                if open {
+                    self.refresh_recovery();
+                }
+            }
             Pending::Offer { contact, name } => self.offer_done(contact, name, outcome),
             Pending::Transfer(transfer, _) => {
                 self.mark_identity(transfer.identity());
@@ -2523,6 +2752,27 @@ impl Model {
     }
 
     fn set_identities(&mut self, mut list: Vec<IdentityView>) {
+        // A recovery that could still be undone and no longer can: any
+        // older sheet of the identity can now be destroyed
+        // (`docs/STAGE4_1_RECOVERY.md` section 4.6). Said once, for the
+        // first such identity.
+        let settled = list.iter().find(|view| {
+            !view.undoable
+                && view.standing == IdentityStanding::Active
+                && view.restore != RestoreState::InConflict
+                && self
+                    .identities
+                    .iter()
+                    .any(|before| before.id == view.id && before.undoable)
+        });
+        if let Some(view) = settled {
+            let text = Prose::said("The recovery of ")
+                .name(&present::identity_name(view))
+                .and(" can no longer be undone: any older recovery sheet of it can now be destroyed.");
+            if !self.ephemeral {
+                self.notice(NoticeKind::Info, text);
+            }
+        }
         list.sort_by(|a, b| {
             present::identity_name(a)
                 .to_lowercase()
@@ -2867,7 +3117,14 @@ impl Model {
             return;
         }
         if let Outcome::Failed(failure) = outcome {
+            let owner = dialog.identity();
             dialog.set_error(failure);
+            // The operation would show the new state of a recovered
+            // identity: the user is asked first (`docs/STAGE4_1_RECOVERY.md`
+            // section 4.3).
+            if let (Failure::ConfirmationDue, Some(owner)) = (failure, owner) {
+                self.ask_confirmation(owner);
+            }
             return;
         }
         if matches!(dialog, Dialog::Lifecycle(_)) {

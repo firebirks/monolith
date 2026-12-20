@@ -68,6 +68,7 @@ pub(super) fn identity_summary(identity: &LocalIdentity) -> IdentitySummary {
         restore,
         last_backup: identity.last_backup(),
         backup_needed: identity.backup_needed(),
+        undoable: records.open.as_ref().is_some_and(|open| !open.shown),
     }
 }
 
@@ -132,6 +133,7 @@ pub(super) fn recovery_view(identity: &LocalIdentity) -> RecoveryView {
     RecoveryView {
         state: restore_state(identity, &records),
         confirmation_due: identity.confirmation_due(),
+        undoable: open.is_some_and(|open| !open.shown),
         round: open.map(|open| match open.round {
             Round::NotBegun => FirstRound::NotBegun,
             Round::Begun => FirstRound::Begun,
@@ -612,6 +614,20 @@ impl<B: TorBackend + 'static> Runtime<B> {
         })
         .await
         .unwrap_or(Err(CheckError::Invalid))
+    }
+
+    /// The user dismissed the notice of a recovery of `identity` undone on
+    /// this device (T6a, `docs/STAGE4_1_RECOVERY.md` section 4.6).
+    pub async fn dismiss_undone(&self, identity: &IdentityId) -> Result<(), CommandError> {
+        let held = self.held(identity)?;
+        held.identity.dismiss_drop().await.map_err(store_error)
+    }
+
+    /// The user dismissed the summary of the last recovery of `identity`
+    /// (`docs/STAGE4_1_RECOVERY.md` section 4.2).
+    pub async fn dismiss_summary(&self, identity: &IdentityId) -> Result<(), CommandError> {
+        let held = self.held(identity)?;
+        held.identity.dismiss_summary().await.map_err(store_error)
     }
 }
 

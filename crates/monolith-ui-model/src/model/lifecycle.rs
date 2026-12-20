@@ -1,7 +1,9 @@
 //! The dialogs of the lifecycle of an identity (`docs/IDENTITY_LIFECYCLE.md`
 //! sections 5, 6 and 8): the recovery sheet, a move to new keys, the end of
 //! an identity, the end of a restore from a backup, a contact in conflict,
-//! and a backup of the profile.
+//! a backup of the profile, the details of a recovery and the end of its
+//! wait, and the check of a backup and a sheet
+//! (`docs/STAGE4_1_RECOVERY.md` sections 4 and 10).
 //!
 //! One dialog, [`Lifecycle`], holds the step the user is at. The code the
 //! user types back and the sheet shown are wiped when they are no longer
@@ -15,7 +17,10 @@ use std::path::PathBuf;
 use zeroize::{Zeroize, Zeroizing};
 
 use super::{Dialog, Model, NoticeKind, Pending};
-use crate::data::{EvidenceView, IdentityStanding, Recovery, RestoreView, SheetView};
+use crate::data::{
+    BackupNeeded, EvidenceView, IdentityStanding, MaterialCheckView, Recovery, RecoveryInfo,
+    RestoreState, RestoreView, SheetView,
+};
 use crate::failure::Failure;
 use crate::ids::{UiContactId, UiIdentityId};
 use crate::present;
@@ -116,6 +121,24 @@ pub enum Flow {
         /// A backup was saved; whether its name is durable.
         saved: Option<bool>,
     },
+    /// The details of a recovery, and the end of its wait.
+    Recovery {
+        /// What the runtime said, once read.
+        info: Option<Box<RecoveryInfo>>,
+        /// The user is about to stop waiting for the earlier contacts.
+        ending: bool,
+        /// The user ticked that they stop waiting for those contacts.
+        understood: bool,
+    },
+    /// Check a backup, and a sheet if one is typed, against this device.
+    Check {
+        /// The path of the backup typed.
+        place: String,
+        /// Its passphrase, typed.
+        passphrase: Zeroizing<String>,
+        /// What the check found.
+        result: Option<Box<MaterialCheckView>>,
+    },
 }
 
 /// What a command of a [`Lifecycle`] dialog asked for.
@@ -145,6 +168,12 @@ pub enum Asked {
     Place,
     /// The backup.
     Backup,
+    /// The details of a recovery.
+    Recovery,
+    /// The end of the wait.
+    EndWait,
+    /// The check of a backup and a sheet.
+    Check,
 }
 
 /// A dialog of the lifecycle of an identity.
@@ -216,6 +245,8 @@ impl fmt::Debug for Lifecycle {
             Flow::Finish { .. } => "Finish".to_owned(),
             Flow::Conflict { contact, .. } => format!("Conflict({contact:?})"),
             Flow::Backup { .. } => "Backup".to_owned(),
+            Flow::Recovery { ending, .. } => format!("Recovery({ending})"),
+            Flow::Check { .. } => "Check".to_owned(),
         };
         f.debug_struct("Lifecycle")
             .field("identity", &self.identity)
@@ -323,7 +354,9 @@ impl Model {
     pub fn set_understood(&mut self, value: bool) {
         if let Some(lifecycle) = self.lifecycle_mut() {
             match &mut lifecycle.flow {
-                Flow::Sheet { understood, .. } | Flow::End { understood, .. } => {
+                Flow::Sheet { understood, .. }
+                | Flow::End { understood, .. }
+                | Flow::Recovery { understood, .. } => {
                     *understood = value;
                 }
                 Flow::Finish { newest, .. } => *newest = value,
@@ -341,9 +374,80 @@ impl Model {
     /// page to print.
     pub fn lifecycle_place_mut(&mut self) -> Option<&mut String> {
         match &mut self.lifecycle_mut()?.flow {
-            Flow::Sheet { place, .. } | Flow::Backup { place, .. } => Some(place),
+            Flow::Sheet { place, .. } | Flow::Backup { place, .. } | Flow::Check { place, .. } => {
+                Some(place)
+            }
             _ => None,
         }
+    }
+
+    /// The passphrase typed into the check of a backup.
+    pub fn lifecycle_passphrase_mut(&mut self) -> Option<&mut Zeroizing<String>> {
+        match &mut self.lifecycle_mut()?.flow {
+            Flow::Check { passphrase, .. } => Some(passphrase),
+            _ => None,
+        }
+    }
+
+    /// Opens the details of the recovery of `identity`, and reads them.
+    pub fn open_recovery(&mut self, identity: UiIdentityId) {
+        self.open(Dialog::Lifecycle(Box::new(Lifecycle::new(
+            Some(identity),
+            Flow::Recovery {
+                info: None,
+                ending: false,
+                understood: false,
+            },
+        ))));
+        self.ask(Command::Recovery(identity), Asked::Recovery);
+    }
+
+    /// Reads the details of the recovery again.
+    pub fn refresh_recovery(&mut self) {
+        let identity = match self.lifecycle() {
+            Some(Lifecycle {
+                identity: Some(identity),
+                flow: Flow::Recovery { .. },
+                ..
+            }) => *identity,
+            _ => return,
+        };
+        self.ask(Command::Recovery(identity), Asked::Recovery);
+    }
+
+    /// Goes to the end of the wait, or back to the details. The box is
+    /// never ticked when the step opens (section 4.5).
+    pub fn recovery_step(&mut self, end_wait: bool) {
+        if let Some(lifecycle) = self.lifecycle_mut() {
+            if lifecycle.busy.is_some() {
+                return;
+            }
+            if let Flow::Recovery {
+                info,
+                ending,
+                understood,
+            } = &mut lifecycle.flow
+            {
+                // Offered only while some contact waits.
+                let waiting = info.as_ref().is_some_and(|info| !info.contacts.is_empty());
+                *ending = end_wait && waiting;
+                *understood = false;
+                lifecycle.error = None;
+            }
+        }
+    }
+
+    /// Opens the check of a backup and a sheet. Nothing it reads is
+    /// changed, and nothing is sent.
+    pub fn open_check(&mut self) {
+        self.open(Dialog::Lifecycle(Box::new(Lifecycle::new(
+            None,
+            Flow::Check {
+                place: String::new(),
+                passphrase: Zeroizing::new(String::new()),
+                result: None,
+            },
+        ))));
     }
 
     /// Opens the move of `identity` to new keys.
@@ -571,17 +675,19 @@ impl Model {
                 },
                 Asked::End,
             )),
-            // At least one contact showed its history of the identity: a
-            // sheet is never taken against nothing but the backup.
+            // No contact is needed: if the backup holds the last move, its
+            // newest sheet finishes the recovery on this device
+            // (`docs/STAGE4_1_RECOVERY.md` section 4.1, T4). A second
+            // history a contact showed stops it.
             (
                 Flow::Finish {
                     newest: true,
                     evidence: None,
-                    progress: Some(progress),
+                    progress: Some(_),
                     ..
                 },
                 Some(identity),
-            ) if !code.is_empty() && !progress.reached.is_empty() => Some((
+            ) if !code.is_empty() => Some((
                 Command::FinishRestore {
                     identity,
                     code: code.clone(),
@@ -598,6 +704,41 @@ impl Model {
                     Asked::Backup,
                 ))
             }
+            // The end of the wait, once the user ticked the box, for the
+            // contacts the confirmation listed.
+            (
+                Flow::Recovery {
+                    ending: true,
+                    understood: true,
+                    info: Some(info),
+                },
+                Some(identity),
+            ) if !info.contacts.is_empty() => Some((Command::EndWait(identity), Asked::EndWait)),
+            (Flow::Recovery { ending: false, .. }, _)
+            | (
+                Flow::Check {
+                    result: Some(_), ..
+                },
+                _,
+            ) => {
+                self.dialog = None;
+                return;
+            }
+            (
+                Flow::Check {
+                    place,
+                    passphrase,
+                    result: None,
+                },
+                _,
+            ) if !present::typed_path(place).is_empty() && !passphrase.is_empty() => Some((
+                Command::CheckBackup {
+                    backup: PathBuf::from(present::typed_path(place)),
+                    passphrase: passphrase.clone(),
+                    code: (!code.is_empty()).then(|| code.clone()),
+                },
+                Asked::Check,
+            )),
             _ => None,
         };
         if let Some((command, asked)) = next {
@@ -619,6 +760,7 @@ impl Model {
         let mut read_sheet = false;
         let mut notice: Option<&'static str> = None;
         let mut reread = false;
+        let mut read_recovery = false;
         match (asked, outcome) {
             (Some(Asked::Sheet), Outcome::Sheet(shown)) => {
                 if let Flow::Sheet { stage, sheet, .. } = &mut lifecycle.flow {
@@ -710,6 +852,37 @@ impl Model {
                 if let Flow::Backup { saved, .. } = &mut lifecycle.flow {
                     *saved = Some(confirmed);
                 }
+                // The marks of the last backup changed.
+                reread = true;
+            }
+            (Some(Asked::Recovery), Outcome::Recovery(read)) => {
+                if let Flow::Recovery { info, ending, .. } = &mut lifecycle.flow {
+                    // The end of the wait lists the contacts that wait now.
+                    *ending = *ending && !read.contacts.is_empty();
+                    *info = Some(read);
+                }
+            }
+            (Some(Asked::EndWait), Outcome::Done) => {
+                if let Flow::Recovery {
+                    ending, understood, ..
+                } = &mut lifecycle.flow
+                {
+                    *ending = false;
+                    *understood = false;
+                }
+                reread = true;
+                read_recovery = true;
+                notice = Some("You stopped waiting for your earlier contacts.");
+            }
+            (Some(Asked::Check), Outcome::Checked(found)) => {
+                lifecycle.code.zeroize();
+                if let Flow::Check {
+                    passphrase, result, ..
+                } = &mut lifecycle.flow
+                {
+                    passphrase.zeroize();
+                    *result = Some(found);
+                }
             }
             _ => {}
         }
@@ -725,6 +898,9 @@ impl Model {
                 self.mark_identity(identity);
             }
         }
+        if read_recovery {
+            self.refresh_recovery();
+        }
         if let Some(text) = notice {
             self.notice(NoticeKind::Success, text);
         }
@@ -739,14 +915,24 @@ impl Model {
             return None;
         }
         let view = self.identities.iter().find(|view| view.id == identity)?;
+        let restore = view.restore;
         match (view.standing, view.recovery) {
             (IdentityStanding::Ended, _) => Some(Attention::Ended),
             (IdentityStanding::Restoring, _) if view.conflict => Some(Attention::OwnConflict),
+            _ if restore == RestoreState::InConflict => Some(Attention::OwnConflict),
+            _ if restore == RestoreState::Undone => Some(Attention::Undone),
             (IdentityStanding::Restoring, _) => Some(Attention::Restoring),
             (IdentityStanding::Active, Recovery::Waiting) => Some(Attention::SheetWaiting),
             (IdentityStanding::Active, Recovery::WaitingElsewhere) => {
                 Some(Attention::SheetElsewhere)
             }
+            _ if matches!(restore, RestoreState::Recovered | RestoreState::Telling) => {
+                Some(Attention::Telling)
+            }
+            _ if view.backup_needed == BackupNeeded::Asked => Some(Attention::BackupAsked),
+            _ if restore == RestoreState::Told => Some(Attention::Told),
+            // Later keeps a notice until a backup is saved (section 10).
+            _ if view.backup_needed == BackupNeeded::Postponed => Some(Attention::BackupPostponed),
             (IdentityStanding::Active, Recovery::Confirmed | Recovery::Declined) => None,
         }
     }
@@ -779,8 +965,22 @@ pub enum Attention {
     SheetElsewhere,
     /// Restored from a backup: the recovery is to be finished.
     Restoring,
-    /// Restored, and a contact showed a second history of it.
+    /// Restored, and a contact showed a second history of it; or two
+    /// different moves of it exist after a recovery showed something.
     OwnConflict,
     /// Ended by its owner.
     Ended,
+    /// A recovery on this device was undone: the notice of
+    /// `docs/STAGE4_1_RECOVERY.md` section 4.6 stays until dismissed.
+    Undone,
+    /// Recovered on this device: earlier contacts are not told yet.
+    Telling,
+    /// It asks for a new backup after a change of keys.
+    BackupAsked,
+    /// The user chose Later for that backup: a notice stays until one is
+    /// saved.
+    BackupPostponed,
+    /// What became of the earlier contacts of the last recovery, until
+    /// dismissed.
+    Told,
 }

@@ -6,15 +6,18 @@ use core::time::Duration;
 
 use monolith_runtime::OpenError;
 use monolith_runtime::api::{
-    self, BackupError, CommandError, ConflictEvidence, ContactId, DeferReason, Event, IdentityId,
-    MessageRef, MessageStatus, RecoverySheet, RestoreProgress, SaveError, SendError, ServiceState,
-    SheetError, TransferError,
+    self, BackupError, CheckError, CommandError, ConflictEvidence, ContactId, DeferReason, Event,
+    IdentityId, MessageRef, MessageStatus, RecoverySheet, RestoreProgress, SaveError, SendError,
+    ServiceState, SheetError, TransferError,
 };
 use monolith_ui_model::{
-    ContactStanding, Deferral, EvidenceView, Failure, IdentityStanding, KeyChange, MessageView,
-    ReachedView, Recovery, RequestMode, RestoreView, Room, RuntimeEvent, Service, SheetView,
+    AttemptOutcome, BackupAgainst, BackupChanges, BackupNeeded, BackupStanding, ContactStanding,
+    Deferral, EarlierContact, EarlierStatus, EvidenceView, Failure, FirstRound, HeadAgainst,
+    IdentityCheckView, IdentityStanding, KeyChange, LastBackup, Listed, MaterialCheckView,
+    MessageView, ReachedView, Recovery, RecoveryCounts, RecoveryInfo, RequestMode, RestoreState,
+    RestoreView, Room, RuntimeEvent, Service, SheetCheckView, SheetMade, SheetStanding, SheetView,
     Status, TorCheck, TransferReason, TransferStatus, TransferView, UiContactId, UiIdentityId,
-    UiMessageId, UiTransferId,
+    UiMessageId, UiTransferId, UndoneView,
 };
 
 /// The handle of an identity.
@@ -237,6 +240,173 @@ pub(crate) fn restore_view(owner: &IdentityId, progress: RestoreProgress) -> Res
     }
 }
 
+/// Where a recovery stands, as the user is shown it.
+pub(crate) const fn restore_state(state: api::RestoreState) -> RestoreState {
+    match state {
+        api::RestoreState::InConflict => RestoreState::InConflict,
+        api::RestoreState::Undone => RestoreState::Undone,
+        api::RestoreState::Restoring => RestoreState::Restoring,
+        api::RestoreState::Recovered => RestoreState::Recovered,
+        api::RestoreState::Telling => RestoreState::Telling,
+        api::RestoreState::Told => RestoreState::Told,
+        api::RestoreState::None => RestoreState::None,
+    }
+}
+
+/// The last backup saved from this device.
+pub(crate) const fn last_backup(last: api::LastBackup) -> LastBackup {
+    LastBackup {
+        time: last.time,
+        standing: match last.standing {
+            api::BackupStanding::Matches => BackupStanding::Matches,
+            api::BackupStanding::Undone => BackupStanding::Undone,
+            api::BackupStanding::Changed(changes) => BackupStanding::Changed(BackupChanges {
+                moves: changes.moves,
+                connection_keys: changes.connection_keys,
+                added: changes.added,
+                removed: changes.removed,
+                before_told: changes.before_told,
+                other_stage: changes.other_stage,
+            }),
+        },
+    }
+}
+
+/// Whether an identity asks for a new backup.
+pub(crate) const fn backup_needed(needed: api::BackupNeeded) -> BackupNeeded {
+    match needed {
+        api::BackupNeeded::None => BackupNeeded::None,
+        api::BackupNeeded::Asked => BackupNeeded::Asked,
+        api::BackupNeeded::Postponed => BackupNeeded::Postponed,
+    }
+}
+
+fn sheets_made(sheets: api::Listed<api::SheetMade>) -> Listed<SheetMade> {
+    Listed {
+        listed: sheets
+            .listed
+            .into_iter()
+            .map(|sheet| SheetMade {
+                number: sheet.number,
+                time: sheet.time,
+            })
+            .collect(),
+        earlier: sheets.earlier,
+    }
+}
+
+fn backups_saved(backups: api::Listed<u64>) -> Listed<u64> {
+    Listed {
+        listed: backups.listed,
+        earlier: backups.earlier,
+    }
+}
+
+const fn earlier_status(status: api::EarlierStatus) -> EarlierStatus {
+    match status {
+        api::EarlierStatus::Prepared => EarlierStatus::Prepared,
+        api::EarlierStatus::Attempted { time, outcome } => EarlierStatus::Attempted {
+            time,
+            outcome: match outcome {
+                api::AttemptOutcome::NoAnswer => AttemptOutcome::NoAnswer,
+                api::AttemptOutcome::Refused => AttemptOutcome::Refused,
+                api::AttemptOutcome::Answered => AttemptOutcome::Answered,
+                api::AttemptOutcome::LaterMove => AttemptOutcome::LaterMove,
+            },
+        },
+        api::EarlierStatus::Sent => EarlierStatus::Sent,
+        api::EarlierStatus::Confirmed => EarlierStatus::Confirmed,
+    }
+}
+
+/// A recovery of the identity `owner`, in detail.
+pub(crate) fn recovery_info(owner: &IdentityId, view: api::RecoveryView) -> RecoveryInfo {
+    RecoveryInfo {
+        state: restore_state(view.state),
+        confirmation_due: view.confirmation_due,
+        undoable: view.undoable,
+        round: view.round.map(|round| match round {
+            api::FirstRound::NotBegun => FirstRound::NotBegun,
+            api::FirstRound::Begun => FirstRound::Begun,
+            api::FirstRound::Over => FirstRound::Over,
+        }),
+        contacts: view
+            .contacts
+            .into_iter()
+            .map(|earlier| EarlierContact {
+                contact: contact(owner, &earlier.contact),
+                status: earlier_status(earlier.status),
+            })
+            .collect(),
+        recognized: view.recognized,
+        sheets: sheets_made(view.sheets),
+        backups: backups_saved(view.backups),
+        summary: view.summary.map(|counts| RecoveryCounts {
+            told: counts.told,
+            removed: counts.removed,
+            not_waited: counts.not_waited,
+        }),
+        undone: view.undone.map(|undone| UndoneView {
+            time: undone.time,
+            sheets: sheets_made(undone.sheets),
+            backups: backups_saved(undone.backups),
+        }),
+    }
+}
+
+/// What the check of a backup and a sheet found.
+pub(crate) fn material_check(check: api::MaterialCheck) -> MaterialCheckView {
+    MaterialCheckView {
+        identities: check
+            .identities
+            .into_iter()
+            .map(|found| IdentityCheckView {
+                fingerprint: found.fingerprint,
+                identity: found.identity.as_ref().map(identity),
+                in_backup: found.in_backup,
+                against: found.against.map(|against| BackupAgainst {
+                    head: match against.head {
+                        api::HeadAgainst::Same => HeadAgainst::Same,
+                        api::HeadAgainst::Behind(moves) => HeadAgainst::Behind(moves),
+                        api::HeadAgainst::SecondHistory => HeadAgainst::SecondHistory,
+                        api::HeadAgainst::Undone => HeadAgainst::Undone,
+                        api::HeadAgainst::Ahead(moves) => HeadAgainst::Ahead(moves),
+                    },
+                    contacts_missing: against.contacts_missing,
+                    connection_keys_changed: against.connection_keys_changed,
+                }),
+            })
+            .collect(),
+        sheet: check.sheet.map(|sheet| match sheet {
+            api::SheetCheck::NoIdentity => SheetCheckView::NoIdentity,
+            api::SheetCheck::Of {
+                fingerprint,
+                standing,
+                finishes,
+            } => SheetCheckView::Of {
+                fingerprint,
+                standing: match standing {
+                    api::SheetStanding::Current(number) => SheetStanding::Current(number),
+                    api::SheetStanding::Used(number) => SheetStanding::Used(number),
+                    api::SheetStanding::Unknown => SheetStanding::Unknown,
+                },
+                finishes,
+            },
+        }),
+    }
+}
+
+/// A check of a backup that could not be made.
+pub(crate) fn check_error(error: CheckError) -> Failure {
+    match error {
+        CheckError::DoesNotOpen | CheckError::Invalid => Failure::BackupDoesNotOpen,
+        CheckError::Classical => Failure::EarlierBackup,
+        CheckError::TooLarge => Failure::FileTooLarge,
+        CheckError::ShuttingDown => Failure::ShuttingDown,
+        _ => Failure::Unexpected,
+    }
+}
+
 /// The two events behind a conflict.
 pub(crate) fn evidence(evidence: ConflictEvidence) -> EvidenceView {
     EvidenceView {
@@ -391,6 +561,7 @@ pub(crate) fn command_error(error: CommandError) -> Failure {
         // ended or not kept is removed before it is added again.
         CommandError::ContactEnded => Failure::ContactEndedCard,
         CommandError::NotNow => Failure::NotNow,
+        CommandError::ConfirmationDue => Failure::ConfirmationDue,
         _ => Failure::Unexpected,
     }
 }

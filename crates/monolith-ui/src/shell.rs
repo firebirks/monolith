@@ -130,6 +130,12 @@ fn identity_attention(ctx: &Context, app: &mut App) {
              stays readable.",
             None,
         ),
+        // Drawn by the screens of a recovery.
+        Attention::Undone
+        | Attention::Telling
+        | Attention::BackupAsked
+        | Attention::BackupPostponed
+        | Attention::Told => return,
     };
     let theme = theme::current(ctx);
     let mut clicked = false;
@@ -149,7 +155,12 @@ fn identity_attention(ctx: &Context, app: &mut App) {
                 app.model.open_sheet(identity, SheetPurpose::Waiting);
             }
             Attention::Restoring | Attention::OwnConflict => app.model.open_finish(identity),
-            Attention::Ended => {}
+            Attention::Ended
+            | Attention::Undone
+            | Attention::Telling
+            | Attention::BackupAsked
+            | Attention::BackupPostponed
+            | Attention::Told => {}
         }
     }
 }
