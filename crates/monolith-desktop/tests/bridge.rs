@@ -904,3 +904,189 @@ fn a_file_goes_from_one_identity_to_another_through_the_bridge_and_is_saved() {
     assert_eq!(driver.ask(Command::Shutdown), Outcome::Done);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Runs `future` on a runtime of the calling thread, as the command line
+/// does.
+fn block_on<F: core::future::Future>(future: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(future)
+}
+
+/// Waits until `condition` holds, for at most `PATIENCE`.
+async fn until(condition: impl Fn() -> bool) {
+    let deadline = Instant::now() + PATIENCE;
+    while !condition() {
+        assert!(Instant::now() < deadline, "it did not come about");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[test]
+fn new_connection_keys_of_a_contact_are_confirmed_through_the_bridge_exactly_as_shown() {
+    // P-4 as the desktop reaches it (`docs/STAGE4_1_RECOVERY.md` section
+    // 4.7): Alice and Bob talk. Alice recovers on a new device while Bob
+    // is offline, and stops waiting for him. Bob opens his profile in the
+    // desktop: his record of Alice shows new connection keys, with the
+    // code her identity shows. Keys other than those shown are refused and
+    // change nothing; confirmed as shown, the same record goes on and a
+    // message Alice queued for him arrives.
+    use monolith_runtime::{Messenger, api};
+    use std::sync::mpsc;
+
+    const PASSPHRASE: &str = "correct horse battery";
+    const SHUTDOWN: Duration = Duration::from_secs(10);
+    let network = MockNetwork::new();
+    let alice_dir = scratch("keys-alice");
+    let bob_dir = scratch("keys-bob");
+    let restored_dir = scratch("keys-restored");
+    let place = scratch("keys-backup");
+    std::fs::create_dir_all(&place).unwrap();
+    let backup = place.join("monolith-profile.backup");
+
+    let (alice, at_bob, code) = block_on(async {
+        let a = Messenger::create(&alice_dir, PASSPHRASE, network.backend()).unwrap();
+        let b = Messenger::create(&bob_dir, PASSPHRASE, network.backend()).unwrap();
+        let alice = a.create_identity(Some("Alice")).await.unwrap();
+        let bob = b.create_identity(Some("Bob")).await.unwrap();
+        let code = a.kit_sheet(&alice).unwrap().code.to_string();
+        a.confirm_kit(&alice, &code).await.unwrap();
+        b.set_request_mode(&bob, api::RequestMode::Open)
+            .await
+            .unwrap();
+        let card = b.own_card(&bob).unwrap();
+        let at_bob = a.add_contact(&alice, &card).await.unwrap().contact;
+        a.send_message(&alice, &at_bob, "hello").await.unwrap();
+        until(|| !b.requests(&bob).unwrap().is_empty()).await;
+        let request = b.requests(&bob).unwrap().remove(0);
+        let at_alice = b.accept_request(&request.request).await.unwrap();
+        b.set_contact_verified(&bob, &at_alice, true).await.unwrap();
+        until(|| {
+            a.messages(&alice, &at_bob, None, 10).unwrap()[0].status
+                == api::MessageStatus::Delivered
+        })
+        .await;
+        a.save_backup(&backup).await.unwrap();
+        a.shutdown(SHUTDOWN).await;
+        b.shutdown(SHUTDOWN).await;
+        (alice, at_bob, code)
+    });
+
+    // Alice's new device, on a thread of its own while Bob uses the
+    // desktop: she finishes the recovery with Bob offline, stops waiting
+    // for him, writes to him, and asks her contacts for a session until
+    // the test ends.
+    let bytes = std::fs::read(&backup).unwrap();
+    let (said, heard) = mpsc::channel();
+    let (stop, stopped) = mpsc::channel::<()>();
+    let alice_network = network.clone();
+    let alice_restored = restored_dir.clone();
+    let alice_thread = std::thread::spawn(move || {
+        block_on(async {
+            let a =
+                Messenger::restore(&alice_restored, &bytes, PASSPHRASE, alice_network.backend())
+                    .unwrap();
+            let _ = a.ask_contacts(&alice);
+            a.finish_restoring(&alice, &code).await.unwrap();
+            assert_eq!(a.pending_contacts(&alice).unwrap(), vec![at_bob]);
+            a.finish_key_change(&alice).await.unwrap();
+            assert!(a.pending_contacts(&alice).unwrap().is_empty());
+            a.send_message(&alice, &at_bob, "after the recovery")
+                .await
+                .unwrap();
+            let summary = a
+                .identities()
+                .into_iter()
+                .find(|summary| summary.identity == alice)
+                .unwrap();
+            said.send(summary.connection_code).unwrap();
+            while stopped.try_recv().is_err() {
+                let _ = a.ask_contacts(&alice);
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            a.shutdown(SHUTDOWN).await;
+        });
+    });
+    let alice_code = heard.recv_timeout(PATIENCE).unwrap();
+
+    let mut driver = Driver::start(&network, Some(bob_dir.clone()));
+    assert_eq!(
+        driver.update(),
+        Update::Started {
+            profile: ProfileOnDisk::Exists,
+            location: bob_dir.display().to_string(),
+        }
+    );
+    assert_eq!(
+        driver.ask(Command::OpenProfile {
+            passphrase: Zeroizing::new(PASSPHRASE.to_owned()),
+        }),
+        Outcome::ProfileOpen {
+            ephemeral: false,
+            message_store_missing: false,
+        }
+    );
+    let bob = match driver.ask(Command::LoadIdentities) {
+        Outcome::Identities(list) => list[0].id,
+        other => panic!("{other:?}"),
+    };
+    let waiting = until_snapshot(&mut driver, bob, |snapshot| {
+        snapshot.contacts[0].connection_change.is_some()
+    });
+    let contact = waiting.contacts[0].id;
+    let shown = waiting.contacts[0].connection_change.clone().unwrap();
+    assert_eq!(shown.code, alice_code);
+    assert!(!shown.from_card);
+    assert!(!shown.new_address);
+    assert!(waiting.contacts[0].verified);
+
+    // Keys other than those shown are refused, and change nothing.
+    let mut other = shown.clone();
+    other.key_state += 1;
+    assert_eq!(
+        driver.ask(Command::ConfirmConnectionChange {
+            contact,
+            shown: other,
+        }),
+        Outcome::Failed(Failure::NotTheChangeShown)
+    );
+    let still = snapshot(&mut driver, bob);
+    assert_eq!(still.contacts[0].connection_change, Some(shown.clone()));
+
+    // Confirmed as shown: the same record goes on, and Alice's message
+    // arrives in its conversation.
+    assert_eq!(
+        driver.ask(Command::ConfirmConnectionChange { contact, shown }),
+        Outcome::Done
+    );
+    let confirmed = until_snapshot(&mut driver, bob, |snapshot| {
+        snapshot.contacts[0].connection_change.is_none()
+    });
+    assert_eq!(confirmed.contacts.len(), 1);
+    assert_eq!(confirmed.contacts[0].id, contact);
+    assert!(confirmed.contacts[0].verified);
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        match driver.ask(Command::LoadMessages { contact, limit: 50 }) {
+            Outcome::Messages { messages, .. }
+                if messages
+                    .iter()
+                    .any(|view| view.text == "after the recovery" && !view.status.outgoing()) =>
+            {
+                break;
+            }
+            Outcome::Messages { .. } => {}
+            other => panic!("{other:?}"),
+        }
+        assert!(Instant::now() < deadline, "the message did not arrive");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(driver.ask(Command::Shutdown), Outcome::Done);
+    stop.send(()).unwrap();
+    alice_thread.join().unwrap();
+    for dir in [alice_dir, bob_dir, restored_dir, place] {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
