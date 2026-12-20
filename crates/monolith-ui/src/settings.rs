@@ -858,12 +858,14 @@ fn recovery_rows(ui: &mut Ui, theme: &Theme, card: &IdentityCard, action: &mut O
             } else {
                 "Replace the keys of this identity. Needs your newest recovery sheet."
             };
-            let moving = rows.row(
-                SettingsRow::new(("move-keys", id), "Move to new keys")
-                    .description(description)
-                    .icon(icons::REFRESH_CW)
-                    .navigates(),
-            );
+            let mut move_row = SettingsRow::new(("move-keys", id), "Move to new keys")
+                .description(description)
+                .icon(icons::REFRESH_CW);
+            // A row that leads nowhere while it waits shows no way on.
+            if !card.changing {
+                move_row = move_row.navigates();
+            }
+            let moving = rows.row(move_row);
             if moving.clicked() && !card.changing {
                 *action = Some(Action::Move(id));
             }
