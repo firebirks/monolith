@@ -4308,3 +4308,46 @@ that follow the decisions taken:
 No guarantee of the protocol changes beyond the change ADR 0021 declared.
 PQ-2 stays open and is required before any statement that Monolith is fit
 for sensitive communication.
+
+### 17.13 Stage 4.1: the completion of phase B (2026-12-20)
+
+The owner read the report of phase B on 08a9a11 and authorized its
+completion, on the local branch. Not authorized: a push, a merge, a
+tag, a release, Stage 5.
+
+Decided:
+
+- P-4, option C: the confirmation of new connection keys of a contact
+  (`PROTOCOL.md` section 11.4, rule 5) is exposed through the core, the
+  runtime, the UI model, the desktop and the command line, for the
+  contacts a user stopped waiting for after a recovery and for any key
+  change of Stage 3; the words of the end of the wait say what each
+  front end then offers. The confirmation is explicit and never
+  preselected, closing is not confirming, it covers exactly the change
+  shown, the contact is never deleted and added again, and a conflict
+  stays distinct (`STAGE4_1_RECOVERY.md` section 4.7).
+- P-1: a documentary alignment of `PROTOCOL.md` section 19.3 and ADR 0021
+  is proposed, with no change to a guarantee, for the owner to approve
+  (`STAGE4_1_IMPLEMENTATION.md`, normative proposals).
+- P-2: the change of connection keys ends before the identity is ended;
+  the design, the functional cases, the criteria and the words say so,
+  and say which step ends it. A change to a normative text is proposed
+  separately.
+- Criterion 15 and the register of sheets: the moves of the lost device,
+  the moves of the restored device and the restore of a backup saved
+  during a recovery are told apart, with what cannot be reached and
+  why; evidence at the level of the vault or the words is not called end
+  to end; 17 sheets and 33 backups are reported apart.
+- Atomicity: the restore of a backup saved during a recovery (T1b) and
+  the deletion of the identity are stopped at every write where the
+  existing tools allow, with no change to the product for the tests.
+- The intermittent failure of `transfers_between_two_runtimes_follow_the_model`
+  stays open and does not block this stage; its evidence is kept, and
+  its cause is a mandatory activity of Stage 5 before the public beta
+  (`IMPLEMENTATION_PLAN.md` section 5). No disabling, retry, longer
+  timeout or repetition stands in for it.
+- RC27 is a documented exception of the targeted mutation: the check
+  stays, 33 of its 34 faults are caught, and no code is changed to
+  make it caught.
+- The physical checks of the QR codes stay PENDING USER VALIDATION, and
+  PQ-2 stays open.

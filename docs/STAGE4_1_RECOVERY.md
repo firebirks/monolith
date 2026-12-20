@@ -8,7 +8,11 @@ first (fb629c8, section 17.11), then approved ADR 0021 and this design
 as committed in f11c851, decided RD11 to RD13 and set precisions on what
 the user is told (section 17.12). This version carries those decisions;
 section 14 lists them all. The report of phase B is
-`STAGE4_1_IMPLEMENTATION.md`. Stage 5 is not authorized. No document says
+`STAGE4_1_IMPLEMENTATION.md`. The completion of phase B, authorized on
+2026-12-20, adds the confirmation of new connection keys at a contact
+(section 4.7, cases 34 to 37, criteria 29 and 30), says which operations
+wait for a change of connection keys (section 4.3), and splits criteria
+15 and 25 by what can be reached. Stage 5 is not authorized. No document says
 that Monolith is fit for sensitive communication before the independent
 review of PQ-2.
 
@@ -235,13 +239,23 @@ the new state to someone waits for the user's confirmation.
 
 - The operations: showing, saving, copying or printing the identity's
   card or an invitation; adding a contact by its card; accepting a
-  contact's request; ending the identity; ending the wait (whose own
-  confirmation includes this one, section 4.5). Adding a contact whose
+  contact's request; ending the wait (whose own confirmation includes
+  this one, section 4.5). Adding a contact whose
   digest is kept asks nothing: it is pending again and is shown nothing
   new (transition R). Nothing else asks: not a
   message or a file to a contact added after the rotation (there is none
   before `shown`), not the sheet, a backup, a move to new keys or the
   check of the recovery material, none of which shows the new state.
+- Ending the identity is not among them, and neither is a move to new
+  keys: while contacts are pending the change of connection keys of T4
+  runs, and the core refuses both until it ends, as it has since Stage 3
+  for any change. Both front ends say so before asking for anything (no
+  sheet is typed in vain): the operation waits for the change of
+  connection keys; while earlier contacts wait, it ends when the user
+  ends the wait (section 4.5) or when every earlier contact was told and
+  connected with the new keys; once none waits, when every contact
+  connected with them. ADR 0021 item 5 still lists the end of the
+  identity; the report of phase B proposes its text be aligned (N2).
 - Confirmed: `shown` is written before the operation shows anything, and
   no later operation of this recovery asks again, since nothing is left
   to become irreversible. Declined or abandoned: the operation is not
@@ -323,9 +337,11 @@ section 11.4, applied while contacts are pending.
   cryptographic term, that:
   - Monolith will tell these contacts of the recovery without first
     checking with each of them that the sheet used was the newest one;
-  - each of them will have to accept the change on its own device before
-    the two can talk again, and Monolith can no longer do that for them;
-    giving them the new card by hand also works;
+  - each of them will see new connection keys for the identity, and
+    must confirm them on its own device before the two can talk again,
+    which Monolith can no longer do for them; its user can compare the
+    connection code shown there with the one this identity shows
+    (section 4.7); until then messages wait on both sides;
   - if the sheet used had already been used, for example on the lost
     device, these contacts may see the identity as in conflict and stop
     talking to it, and this recovery can then no longer be undone;
@@ -344,10 +360,11 @@ section 11.4, applied while contacts are pending.
 - Afterwards the contacts that were pending are reached as section 11.4
   says of contacts that did not promote before the old keys were dropped:
   the device dials them with the new keys, and each of their users is
-  asked to confirm them (rule 5); they can also fetch the new state with
-  their card of the old keys (section 18.2), which their users confirm
-  the same way; or the user gives them the new card by hand. Nothing is
-  kept about them beyond their records.
+  asked to confirm them (rule 5, section 4.7); they can also fetch the
+  new state with their card of the old keys (section 18.2), which their
+  users confirm the same way; or the user gives them the new card by
+  hand, which their users import into the record they hold and confirm
+  the same way. Nothing is kept about them beyond their records.
 
 ### 4.6 The undone recovery (T6a)
 
@@ -377,7 +394,11 @@ is told, and how:
 - The lists are bounded: the 16 most recent sheets and the 32 most recent
   backups are listed, with the count of those made earlier. When a list
   is not complete the notice says so, with how many are missing and that
-  their dates are not kept (point 3.3).
+  their dates are not kept (point 3.3). A drop lists one sheet only, the
+  one made at T4: a second sheet needs a move of the restored device or
+  a restore of a backup saved during the recovery, and neither can end
+  in a drop (criterion 15); the bound on sheets holds in the vault and
+  in the words.
 - How to go on: finish again with sheet number N or a later one, the
   sheet of the move the contact showed. If the user has no such sheet,
   someone else made that move, perhaps with a copy of the sheet: the
@@ -400,6 +421,63 @@ set and contacts pending) change:
   working.
 - Once the recovery can no longer be undone (`shown` set, or T8), one
   notice says that any older sheet of this identity can now be destroyed.
+
+### 4.7 New connection keys at a contact (P-4)
+
+`PROTOCOL.md` section 11.4, rule 5: other transport keys of an accepted
+contact, presented without an announcement, fetched, or imported with
+its card, become its pending successor, which becomes active only when
+the user confirms exactly that credential. After the end of the wait
+(section 4.5) this is what each contact that was pending meets; outside
+a recovery, a contact that missed a change of connection keys that
+ended by force, and a user who imports a newer card of an accepted
+contact. Until the confirmation the contact is not dialed with those
+keys, and messages wait on both sides. This is the side of the
+contact's user; nothing changes on the side of the identity that
+recovered.
+
+- What the contact's user sees: a notice in the conversation and a mark
+  in the list ("new keys to confirm"), told by an icon and words, not by
+  colour alone, which stay across restarts until the keys are confirmed
+  or no longer wait; the details of the contact say the same and offer
+  the review.
+- The review says, without cryptographic terms: who has new connection
+  keys, and why that happens (a recovery on another device, or a change
+  of keys this device did not take part in); the connection code of the
+  new keys, in six groups of four characters, to compare with the code
+  the contact's own device shows for its identity (`identity show`, or
+  the settings of the identity); whether the keys came with a card the
+  user imported, and whether the address of the contact changes; that
+  messages wait meanwhile, and that the user can decide later.
+- Confirmation: a box not checked ("These are the new keys of my
+  contact"), a button disabled until it is, the focus on "Not now";
+  closing the dialog is "Not now"; in the CLI only `confirm` goes on,
+  and anything else, an empty line or the end of the input leaves the
+  keys waiting. Monolith never confirms on its own, at a deadline, or
+  preselected.
+- Exactness: the command carries the change shown (code, card,
+  address, key state, epoch); the runtime reads the pending successor
+  again and refuses anything else as "not the change shown", with
+  nothing changed, and the review then shows the keys as they are now,
+  its box unchecked. The core confirms only that credential
+  (`confirm_pending`).
+- Effects: the pending successor becomes the active credential, the
+  sessions of the keys it replaces are withdrawn, and the contact is
+  dialed with the new keys. The record, its verified mark, its name, the
+  conversation and its history stay; the queued messages of both sides
+  are delivered once a session stands. Nothing is deleted and nothing is
+  added again.
+- Kept apart: a contact in conflict, or ended, is never shown as new
+  keys to confirm, and its confirmation is refused. A contact requested
+  and not yet accepted is judged by rule 6, not here.
+- The connection code of an identity is shown in its settings and by
+  `identity show`, unless the identity has ended: the code of the keys
+  it answers with, which its contacts compare.
+- The code is the first 15 bytes of the transport commitment of the
+  credential (`PROTOCOL.md` section 11.1), in the base32 the
+  fingerprints use (`monolith_identity::base32`): enough to tell two sets
+  of keys apart by eye. It is not the fingerprint of the identity, which
+  does not change.
 
 ## 5. Offline and back online
 
@@ -544,9 +622,13 @@ the head of the backup.
 | 28 | at the head | newest | some pending; a restart during the round | (no such state) | the round begins again; nothing is shown before it is over |
 | 29 | at the head | newest | the only pending contact deleted, then added again | (no such state) | T8 in the write of the deletion, nothing kept (the dialog says so first); added again: a contact added after the rotation, with no confirmation since none is pending (L7) |
 | 30 | at the head | newest | a pending contact blocked while another is pending, then unblocked and added again | (no such state) | pending again (R), as case 18 |
-| 31 | behind | used (k) | as 6, after more than 16 sheets or 32 backups since the restore | (no such state) | the notice lists the most recent ones and says how many earlier ones are not listed |
+| 31 | behind | used (k) | as 6, after more than 32 backups since the restore (more than one sheet cannot precede a drop: criterion 15) | (no such state) | the notice lists the most recent ones and says how many earlier ones are not listed |
 | 32 | at the head | newest | a show whose session breaks after the contact took the new state, before it was recorded | (no such state) | the contact stays pending; its next check gives pages that hold the rotation; shown again on the next session, then no longer pending |
 | 33 | at the head | newest | a pending contact gives pages that hold this device's rotation and a later move (L10) | (no such state) | not taken; the contact stays pending; nothing shown; its status says it showed a later move made elsewhere |
+| 34 | at the head | newest | a contact that was pending, after the end of the wait, back online; its user postpones, restarts, then confirms | the new keys wait at the contact with no way to confirm them; deleting the record and adding the new card makes a new conversation, and the queue of the old one is never sent | the change is shown at the contact and waits across restarts, messages waiting on both sides; confirmed exactly as shown, the same record and conversation go on and the queued messages are delivered (section 4.7) |
+| 35 | any | none | a contact that missed a change of connection keys that ended by force, outside a recovery | the new keys wait with no way to confirm them | the same as 34 |
+| 36 | any | none | the user imports a newer card of an accepted contact whose keys changed | the import changes nothing the user sees; the keys wait with no way to confirm them | the keys wait as keys from a card (rule 5); the same confirmation, which says they came with a card |
+| 37 | at the head | newest | the user asks to move to new keys, or to end the identity, while a change of connection keys runs | refused; the desktop gives no reason, the CLI asks for the sheet first | refused before anything is asked, with the reason and the step that ends the change (section 4.3) |
 
 ## 8. Transport keys after the recovery
 
@@ -573,7 +655,8 @@ what ends their use.
   until every accepted contact confirmed a session with the new keys, as
   for any change. Ending the wait (section 4.5) ends the change at once
   and erases them; the contacts that had not promoted are then reached as
-  section 11.4 says, through the new keys, which their users confirm.
+  section 11.4 says, through the new keys, which their users confirm
+  (section 4.7).
 
 ## 9. The Onion Service address (decision 12, RD4)
 
@@ -928,10 +1011,32 @@ needed; `--now` skips the wait; `--stop-waiting` ends the wait after its
 confirmation; `--dismiss` dismisses the notice of a drop or the summary.
 New: `profile check <backup file>` for the check of the recovery
 material, the passphrase and the code typed when asked. `identity card`,
-`contact add`, the acceptance of a request and `identity end` ask the
-confirmation of section 4.3 when it applies. `status` and `identity
+`contact add` and the acceptance of a request ask the confirmation of
+section 4.3 when it applies; `identity move` and `identity end` say why
+they wait while a change of connection keys runs. `status` and `identity
 show` say the state of section 4.2, the last backup and the sheet, and
 the pending contacts. On Windows the CLI still reads no secret.
+
+**Completion of phase B** (section 4.7):
+
+- core: `ContactSummary::connection_change` (the connection code of the
+  pending keys, whether they came with a card, whether the address
+  changes, their key state and epoch), `IdentitySummary::connection_code`,
+  and `Runtime::confirm_connection_change`, which refuses with
+  `NotTheChangeShown` anything but the change shown; a change of
+  connection keys goes on once a contact it waits for is removed or
+  blocked, and when the profile opens, as section 11.4 step 5 counts only
+  the contacts held;
+- runtime: `Messenger::confirm_connection_change`;
+- UI model: the view of the change, the command, the review with its
+  box, the notice and the words; the fuzz target `ui_model_sequence`
+  opens and confirms it;
+- desktop: the notice in the conversation, the mark in the list, the
+  line in the details, the review dialog, the connection code in the
+  settings of an identity, and why a move or the end waits;
+- CLI: `contact keys <n> <c>`; the lines of `status`, `contact list`,
+  `contact show` and `identity show`; `identity move` and `identity end`
+  say why they wait.
 
 **Documents**: once ADR 0021 is approved, `PROTOCOL.md`,
 `SECURITY_INVARIANTS.md` and `IDENTITY_LIFECYCLE.md` as it says;
@@ -965,6 +1070,12 @@ stage.
   the check's results and its "cannot be checked here" list; L5 in one
   sentence.
 - The printed page of the sheet (section 16).
+- In the completion: the notice, the details and the review of new
+  connection keys of a contact, and the connection code of an identity
+  (section 4.7); why a move or the end of the identity waits for a change
+  of connection keys, and what ends it (section 4.3); the confirmation
+  of the end of the wait and its summary say what the contacts must do
+  (section 4.5).
 
 The texts are drafted with the implementation, in `words.rs`, and are
 tested as the words of Stage 4 are (both front ends say the same
@@ -1060,15 +1171,28 @@ otherwise.
     longer pending.
 13. Restarts: a crash at each write of section 4 leaves a state from
     which the next start continues without showing anything it should
-    not (the existing crash-at-every-write harness).
+    not (the existing crash-at-every-write harness), the restore of a
+    backup saved during a recovery (T1b) and the deletion of the
+    identity included.
 14. After T4 the identity answers only with the new transport keys; a new
     contact gets a card of them; a pending contact is checked with the
     backup party, shown with the old-keys party after pages, and promotes
     the new keys at its next session; fetches under the old keys are not
     answered while contacts are pending, and under the new ones are.
-15. T6a after a second move, and after the switch: everything signed
-    since the restore is dropped and the identity answers with the
-    backup's keys again.
+15. T6a after the switch, by where the moves after the backup were made:
+    - moves of the lost device after the backup, one or two: everything
+      signed since the restore is dropped, and the identity answers with
+      the backup's keys again, restoring at the head the contact showed;
+    - moves of the restored device after T4: none can be made while a
+      drop is possible. A drop needs a pending contact; while one is
+      pending the change of connection keys of T4 runs and the device
+      rotates no more (section 4.3). The case cannot be reached; what is
+      shown is the refusal, with nothing changed;
+    - a backup saved during the recovery and restored (T1b), finished
+      again with the sheet the first device printed: two sheets are
+      listed, and a later event at a pending contact puts the identity
+      in conflict with itself (T6b), never a drop, since T1b counts the
+      rotation as shown.
 16. Cases 4, 5, 7, 9, 10, 12, 13 and 15 behave as section 7 says; the
     existing tests of the recovery stay green.
 17. Readiness: the marks follow every backup saved, move, recovery,
@@ -1106,10 +1230,16 @@ otherwise.
     telling, the end of the change of connection keys and the erasure
     are told apart, each from the stored state that holds it; nothing is
     called erased while the payload holds it.
-25. The lists of a drop (case 31, point 3.3): with 17 sheets and 33
-    backups since the restore, the 16 and 32 most recent are kept with
-    the count of the earlier ones, and the notice says that the lists are
-    incomplete and by how many; times strictly increase.
+25. The lists of a drop (case 31, point 3.3), with what is reachable
+    kept apart:
+    - backups: with 33 backups saved since the restore, a drop lists the
+      32 most recent and counts the earlier one, end to end;
+    - sheets: a drop lists one sheet only (criterion 15); with 17 sheets
+      the record of the vault keeps the 16 most recent and the count of
+      the earlier one, and the words say so, shown at those two levels
+      and not end to end;
+    - the notice says that a list is incomplete and by how many; times
+      strictly increase.
 26. No file name or path (RD13): a backup saved under a recognizable
     name leaves neither the name nor the folder in the payload.
 27. The times of the first round (point 3.4) are given in this design as
@@ -1120,6 +1250,24 @@ otherwise.
     the typed code are unchanged (the existing tests of the sheet and its
     vectors); the physical checks of `CHECKLIST_IT.md` that the change
     concerns are repeated by the owner: manual, PENDING USER VALIDATION.
+
+29. New connection keys at a contact (section 4.7, cases 34 to 36),
+    through the public interfaces of the runtime and of both front ends,
+    with two runtimes on the simulated network: after the end of the
+    wait and with the contact back online, the change is shown;
+    postponed, then after a restart, it still waits and nothing is
+    delivered; a change other than the one shown is refused with nothing
+    changed; confirmed exactly as shown, the record and the conversation
+    go on and the queued messages of both sides are delivered; the same
+    for a change ended by force outside a recovery, and for a card
+    imported for an accepted contact (rule 5); a contact in conflict is
+    never shown as new keys; not preselected (the box starts unchecked
+    with the focus on "Not now", closing confirms nothing, the CLI
+    confirms only on `confirm`).
+30. A move to new keys and the end of the identity while a change of
+    connection keys runs (case 37): refused by the core with nothing
+    written; both front ends say why before asking for anything, and
+    which step ends the change.
 
 Each criterion is shown by an identifiable test, or is said to be a
 manual check or a deferred one in the report of phase B, with its
