@@ -1309,10 +1309,11 @@ The quotas:
 - `MAX_STORED_EVENTS_PER_CONTACT`, 256 events (1.9 MB): a local quota of
   storage. The protocol sets no limit on the length of a log (PQ-13), and
   a later build can raise the quota with the same format.
-- Every contact counts 7487 bytes more than its encoding, the room of one
-  event and of the head of a log not kept: the evidence of a second
-  history or the mark of a log that did not fit never needs room the
-  contact was not given.
+- Every contact counts 7495 bytes more than its encoding, the room of one
+  event, of the head of a log not kept and of the count of a head it
+  showed a restoring identity (8 bytes, since payload version 4): the
+  evidence of a second history, the mark of a log that did not fit or the
+  head shown never needs room the contact was not given.
 
 About 1460 contacts of one event fit within 28 MiB; with 1000 of them
 there is room for about 1250 more events.
@@ -1343,6 +1344,30 @@ nothing else is lost:
   vault; a rotation or abandonment that would not fit is refused before
   anything is signed, so that no signed event exists that the device
   could not keep (S77).
+
+The state of a recovery on the device (payload version 4, Stage 4.1,
+`STAGE4_1_RECOVERY.md` section 11) is the user's own:
+
+- Each local identity counts 6243 bytes more, the state of version 4 at
+  its largest but for the digests: the record of a recovery (the
+  backup's credential, 5079 bytes, the head rotated from, `shown`, the
+  round, the salt, and the lists of sheets and backups, at most 16 and
+  32 entries, 261 bytes each), the record of a drop (531), the summary
+  (7), the marks of the last backup (58) and the backup request (1).
+  Like the change of transport keys, it is counted whether it is there
+  or not, so the rotation that ends a recovery (T4) needs room only for
+  its event, and that room is checked before anything is signed: a vault
+  without it refuses the recovery as it refuses a move.
+- Each contact counts 9 bytes more: 8 in its reserve, for the count of a
+  head it showed, and one byte of flags in its encoding.
+- A digest of a removed contact, 32 bytes, is counted in the write that
+  removes the contact's record, which frees more than it takes, so a
+  deletion or a block never fails for want of room. There are never more
+  digests than contacts waiting at T4.
+- The lists keep the most recent 16 sheets and 32 backups and count the
+  earlier ones; the front ends say when a list is incomplete and by how
+  many. Nothing of this state is cut to make room, and a contact added is
+  refused at 28 MiB less 64 KiB as before.
 
 The quotas are local and can be raised by a later build without a change
 of the protocol: the format stores what fits, and the quota is checked

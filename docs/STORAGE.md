@@ -345,8 +345,8 @@ device (`STAGE4_1_RECOVERY.md` section 11), in brackets below; version
     drop       time u64, sheets, backups
     summary    told u16, removed u16, not waited for u16
     marks      time u64, log count u64, transport commitment [32],
-               stage u8 (0 none, 1 restoring, 2 telling), added u32,
-               removed u32
+               stage u8 (0 none, 1 restoring, 2 telling, 3 undone),
+               added u32, removed u32
     active     1, card | 2, credential [5079]
     card       u16 length, the card as on the wire (section 11.2 of
                PROTOCOL.md)
@@ -969,6 +969,19 @@ Deleting a contact never makes room for "the same person with a new key".
 A later card or request with the same display name and a different identity
 key is a different, unknown identity and is shown as such.
 
+Deleting or blocking a contact that waits after a recovery on this
+device (`STAGE4_1_RECOVERY.md` section 11.2) removes its record and its
+mark as any deletion does. If another contact still waits, the same write
+adds to the record of the recovery the salted digest of the contact's
+identity (32 bytes) and nothing else of it: no name, alias, address,
+card, credential, log or time. The digest lets Monolith recognize the
+contact if the user adds it again while others wait, and goes in the
+write that adds it again. If no other contact waits, the write ends the
+recovery: no digest is made, and the salt, every digest, the backup's
+credential and the rest of the record of the recovery go with it. The
+dialog of the deletion says which of the two it is before anything is
+done.
+
 Deletion removes data from the current vault or store. It does not remove
 it from older copies, backups or freed disk blocks.
 
@@ -996,17 +1009,48 @@ creation, whose identities all restore (`IDENTITY_LIFECYCLE.md` section
 what a backup holds and what it does not (`STAGE4_FRONTENDS.md` section
 8).
 
+A backup carries the state of version 4 as it is when it is saved
+(`STAGE4_1_RECOVERY.md` section 11): a backup saved while contacts wait
+after a recovery holds the list of those contacts, the backup's
+credential, the salt and the digests of removed contacts, and the times
+of the sheets made and the backups saved since the restore; restored, its
+identities restore with those contacts still waiting (T1b). The words of
+a backup say so (`words::BACKUP_WHILE_WAITING`). The device keeps, per
+identity, the marks of the last backup it saved (its time, the log count,
+the commitment of the transport keys, the stage of a recovery and two
+counts of contacts), to say how that backup stands against the identity
+now; it keeps no file name, path or destination of any backup. The drop of
+a recovery (T6a) sets the stage of those marks to undone in its own write:
+the marks are reset at a restore, so they are those of a backup saved
+since the restore, which holds the recovery undone or the restore it came
+from. The log the device holds after the drop can be as long as the one
+undone, so the count alone does not tell it. The mark stays until the next
+backup is saved. After a
+move to new keys, the end of a recovery and the end of a change of
+connection keys an identity asks for a new backup until one is saved
+("Later" keeps a quieter notice). No backup is written anywhere on its
+own.
+
+The check of a backup and a sheet (`STAGE4_1_RECOVERY.md` section 10)
+opens a backup file in memory with its passphrase, and the code of a
+sheet if one is typed, and compares them with what the device holds. It
+writes nothing, sends nothing and records no result; the backup and the
+secrets are zeroized when it ends.
+
 There is no plaintext export of secrets. A command that prints or exports a
 private key does not exist in version 1.
 
 Hazards the interface must state, and where it states them since
-Stage 4 (`monolith_ui_model::words`): the first in `FINISH`, the second
-in `RESTORE`, the third in the failure of a backup that does not open:
+Stage 4 (`monolith_ui_model::words`): the first in `FINISH` and
+`FINISH_CONTACTS`, the second in `RESTORE`, the third in the failure of a
+backup that does not open:
 
 - A restored backup may hold an older head of the identity's log than
-  its contacts hold. Such a device signs no event until a contact has
-  shown it its log, and ends the restore with a rotation under the last
-  kit (`IDENTITY_LIFECYCLE.md` section 6, S77).
+  its contacts hold. Such a device signs no event at a head it does not
+  hold: it finishes the restore with a rotation under the kit of the head
+  it holds, on its own if no contact shows it a later head, and its
+  earlier contacts are told only after a check of each of them
+  (`IDENTITY_LIFECYCLE.md` section 6, `PROTOCOL.md` section 19.3, S77).
 - Two running copies of the same identity publish the same Onion Service
   and take connections away from each other.
 - An old backup can be opened with the passphrase it had when it was made.

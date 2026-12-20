@@ -493,3 +493,78 @@ ignored, on Rust 1.95.0, 1.100.1 and 1.87; Windows with the fixtures 1730
 passed, 0 failed, 3 ignored; release 575 (`STAGE4_FRONTENDS.md` section
 23.1). The first full run found one test of the core failing at every
 commit from 47f2422 on, fixed in the test by b26d17e (section 9.1).
+
+## 10. Stage 4.1
+
+Stage 4.1 (2026-12-19 to 2026-12-20, `STAGE4_1_IMPLEMENTATION.md`)
+implemented the recovery on the device of ADR 0021. It changed no test
+of the protocol, the session, the identity crate or the Tor adapter.
+
+### 10.1 Every test of the end of Stage 4
+
+`docs/regression/stage4_1-tests.tsv` has one row for every test function
+of the workspace at e723e49, the end of Stage 4, and one for every test
+function added since, found and compared as in section 9.1, with the
+same classes.
+
+| Package | At e723e49 | Unchanged | Adapted | Removed | Added |
+| --- | --- | --- | --- | --- | --- |
+| `monolith-cli` | 17 | 16 | 1 | 0 | 3 |
+| `monolith-core` | 489 | 478 | 11 | 0 | 74 |
+| `monolith-desktop` | 80 | 79 | 1 | 0 | 1 |
+| `monolith-identity` | 118 | 118 | 0 | 0 | 0 |
+| `monolith-protocol` | 276 | 276 | 0 | 0 | 0 |
+| `monolith-runtime` | 5 | 5 | 0 | 0 | 0 |
+| `monolith-session` | 168 | 168 | 0 | 0 | 0 |
+| `monolith-storage` | 104 | 101 | 3 | 0 | 5 |
+| `monolith-tor` | 68 | 68 | 0 | 0 | 0 |
+| `monolith-ui` | 150 | 149 | 1 | 0 | 6 |
+| `monolith-ui-kit` | 148 | 148 | 0 | 0 | 0 |
+| `monolith-ui-model` | 108 | 105 | 3 | 0 | 12 |
+| all | 1731 | 1711 | 20 | 0 | 101 |
+
+Of the 20 adapted tests, 15 keep their assertions: they follow a
+function that gained an argument, build values with the new fields,
+assert the sentence that replaces `FINISH_NONE` (which said that a
+contact must answer), list the new sentences among the plain ASCII
+words, refuse version 5 where they refused 4, count the largest
+identity with the new records, or also assert that neither the salt nor
+a digest of a removed contact is printed. Five assert what ADR 0021
+changed: a restored identity finishes without a contact (T4), its
+change of transport keys is switched at once, and a contact it held is
+shown a second history only after the user ends the wait; one of them,
+in the UI model, was renamed for it. The note of each row says which.
+No test was removed or weakened.
+
+### 10.2 Metrics
+
+| Metric | End of Stage 4 (e723e49) | End of Stage 4.1 | Class |
+| --- | --- | --- | --- |
+| Test functions | 1731 | 1832 | improvement in count |
+| Packages in `Cargo.lock` | 460 | 460 | unchanged |
+| Packages in `fuzz/Cargo.lock` | 90 | 90 | unchanged |
+| Compiled dependencies of `monolith-runtime` | | `zeroize` added, already built for the workspace | neutral |
+| `snow` | absent | absent | unchanged |
+| Vault | payload 3 | payload 4; payload 3 read and written as 4 at its first change | expected |
+| Room of an identity in the vault | | 6243 bytes more, 9 more per contact (`RESOURCE_LIMITS.md` section 14.4) | expected |
+| CPU time, memory, binary size, latency | not yet measured | not yet measured | not yet measured (section 3) |
+
+### 10.3 Test results
+
+Local, on Windows x86_64, on 40bb0ac, the last commit of code of the
+stage (`STAGE4_1_IMPLEMENTATION.md` section 14): the workspace with the
+fixtures, 1831 passed, 0 failed, 3 ignored (two need the private Tor
+network, one is a measurement), in 82 test binaries and 12 runs of
+documentation tests; the release tests of the identity, the protocol
+and the session, 575 passed; the workspace with Rust 1.87, 1700 passed, 0 failed, 3 ignored, without the fixtures.
+Every test of the table passed, unchanged, adapted or added.
+
+`transfers_between_two_runtimes_follow_the_model`
+(`monolith-core/tests/transfer_model.rs`, Phase 8, unchanged) failed
+once in an earlier run of this stage, with a transfer still being sent
+after the 48 hours of simulated time it is given. It did not fail again
+in 243 replays of its case nor in 1152 new random sequences, on the
+code of the stage and at e723e49 alike, and its cause is not found
+(`STAGE4_1_IMPLEMENTATION.md` section 15). It is recorded here as an
+open intermittent failure of an unchanged test, not as a regression of
+the stage.

@@ -55,9 +55,12 @@ baseline, the unreleased earlier design, which stays readable at commit
 c9071fc (tag `baseline-classical`). Since Stage 4 the desktop client and
 the command line show the lifecycle of an identity: its recovery sheet,
 moving to new keys, ending it, backups and recovery, and the states of
-contacts (`docs/STAGE4_FRONTENDS.md`). The test of Protocol v1 on a
-private Tor network (Stage 5) is not done, and reading its QR codes with
-phones has not been checked.
+contacts (`docs/STAGE4_FRONTENDS.md`). Since Stage 4.1 a device
+restored from a backup finishes the recovery of an identity with its
+newest recovery sheet, offline included, and tells each earlier contact
+once it has checked it (`docs/STAGE4_1_IMPLEMENTATION.md`). The test of
+Protocol v1 on a private Tor network (Stage 5) is not done, and reading
+its QR codes with phones has not been checked.
 
 ## What it is
 
@@ -99,6 +102,8 @@ The full list of limits is in `docs/THREAT_MODEL.md`, section 6.
 | `docs/CRYPTOGRAPHY.md` | Primitives, handshake, how keys are bound to identities |
 | `docs/IDENTITY_LIFECYCLE.md` | Rotation, the recovery kit, recovery and backups |
 | `docs/STAGE4_FRONTENDS.md` | The lifecycle in the desktop client and the command line |
+| `docs/STAGE4_1_RECOVERY.md` | The recovery of an identity on the device, without its contacts: the design |
+| `docs/STAGE4_1_IMPLEMENTATION.md` | The same: what was built and how it was checked |
 | `docs/IMPLEMENTATION_PLAN.md` | The stages from the classical baseline to Monolith Protocol v1 |
 | `docs/TOR_INTEGRATION.md` | How Monolith uses Tor |
 | `docs/TOR_CONTROL_SURFACE.md` | Every Tor control command used |

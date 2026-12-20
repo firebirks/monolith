@@ -36,6 +36,7 @@ LISTS = {
     "phase7w": "PHASE7_WINDOWS",
     "phase8": "PHASE8",
     "stage3": "STAGE3",
+    "stage4_1": "STAGE4_1",
 }
 
 # Files that change what any test builds or how the runner runs: every

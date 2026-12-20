@@ -10,7 +10,8 @@ Stage 3 (2026-12-18, `STAGE3_INTEGRATION.md`); the screens and the
 wording of the user's side since Stage 4 (2026-12-19,
 `STAGE4_FRONTENDS.md`), where the sentences of section 5.3 are said in
 the words of `monolith_ui_model::words` and a sheet is typed back, never
-scanned. "T:" names a test of
+scanned. The recovery on the device of ADR 0021 is implemented since
+Stage 4.1 (2026-12-20, `STAGE4_1_IMPLEMENTATION.md`). "T:" names a test of
 `research/pq-lab/tests/hybrid.rs` that shows the property in the lab
 model.
 

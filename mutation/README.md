@@ -13,8 +13,9 @@ key kept.
 ## Files
 
 - `faults.py`: the lists `PHASE1` to `PHASE8`, `PHASE7_WINDOWS` and
-  `PHASE8_WINDOWS` of code built on Windows only, and `STAGE3`, the rules
-  that the integration of Protocol v1 wired into the product. An entry
+  `PHASE8_WINDOWS` of code built on Windows only, `STAGE3`, the rules
+  that the integration of Protocol v1 wired into the product, and
+  `STAGE4_1`, the checks of the recovery on the device. An entry
   names the file, the exact text to replace and its replacement, and what
   the fault means. `expect` is `"caught"` or the reason why the fault
   survives. `RETIRED` names the faults that no longer apply, each with
@@ -28,6 +29,7 @@ key kept.
 
     python3 mutation/run.py all 3
     python3 mutation/run.py stage3 1
+    python3 mutation/run.py stage4_1 1
     python3 mutation/run.py phase8 3
     python3 mutation/run.py phase7 3
     python3 mutation/run.py phase7w 1
@@ -946,6 +948,49 @@ occurs once) and were not run in Stage 3. The targeted run of Stage 3 is
 the list `STAGE3`. Running the ported faults, whose code Stage 3 moved,
 is left to the verification of Stage 5, or to an earlier run if the
 owner authorizes it.
+
+## Stage 4.1 of Protocol v1
+
+`STAGE4_1` plants 34 faults, RC1 to RC34, in the checks of the recovery
+on the device (ADR 0021, `docs/STAGE4_1_RECOVERY.md` section 15,
+criterion 20): who shows a restoring identity a head (RC1, RC2, the
+observations O1 and O2), what a session of the backup party presents
+and sends (RC3, RC4), the rule of fetches while contacts are pending,
+after a restart too (RC5, RC6), the first round (RC7 to RC9), the show
+and `shown` (RC10 to RC12), the drop and the conflict with itself
+(RC13 to RC15), the confirmation in the core, the UI model and the
+command line (RC16 to RC20), the digest of a removed contact (RC21,
+RC22), the end of the wait and the change of keys (RC23 to RC27), the
+backup request (RC28), the lists and the stage of a recovery in the
+vault (RC29, RC30), and what removing a contact that waits says first
+(RC31, RC32), and the two guards of the end of the wait in the UI model
+(RC33, RC34). Every fault is expected to be caught but RC27.
+
+`python3 mutation/run.py stage4_1 <workers>` runs them with the tests of
+the crates each changes. The run of the stage ran, for each fault, only
+the test targets that check the recovery, two jobs and two test threads,
+on a clean worktree of the commit under test: the library and the
+tests `recovery`, `lifecycle` and `lifecycle_front_end` of
+`monolith-core`, the tests of `monolith-ui-model` and of `monolith-cli`,
+and the library of `monolith-storage`. The crash tests of
+`recovery_store.rs` take five minutes more a fault, and were added only
+in a second run for the faults the first left standing. The runner and
+its results are in the review archive of the stage.
+
+Runs of `STAGE4_1`, on Windows x86_64 with one worktree, two jobs and
+two test threads, on a machine shared with other work, on 2026-12-20:
+
+| Run | Commit | Faults | Caught | Survived |
+| --- | --- | --- | --- | --- |
+| 1 | `62640f2` | RC1 to RC32 | 29 | RC3 and RC4, a gap in the tests; RC27 |
+| 2 | `40bb0ac` | RC3, RC4, RC27, RC33, RC34 | RC3, RC4, RC33, RC34 | RC27, a second check |
+
+RC3 and RC4 change the two functions a running session of the backup
+party reads, and each alone kept the session quiet; `40bb0ac` tests each
+on its own. RC27 is expected to survive: the step of the end of the wait
+opens only while a contact waits (RC34) and details read again with
+nobody waiting leave it (RC33), so the guard it removes is a second
+check. Between the two commits only tests changed.
 
 ## Adding a fault
 

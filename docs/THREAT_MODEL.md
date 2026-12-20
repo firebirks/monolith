@@ -977,29 +977,34 @@ Threats that follow, each with its limit:
   kit, or a rotation by a device restored from a stale backup, produces a
   second history; contacts that see only one follow it, and duplicity is
   detected only where both reach one contact.
-- A used kit with a contact that is behind can lead to duplicity. A
-  device restored from a backup older than the last rotation does not hold
-  the head of its own log and signs nothing until it knows it (S77). It
-  asks its contacts, which give it the events it misses
-  (section 10.2). A contact that is itself behind shows the device a head
-  that is not the identity's, and a used kit that names that head would
-  then lead to a second event at the next sequence number, which contacts
-  that are up to date take as duplicity. The furthest log the contacts
-  give is a lower bound of the head, not a proof of it (`PROTOCOL.md`
-  section 19.3). Asking every reachable contact, refusing a kit that
-  matches an event below the head, and the user's confirmation that the
-  kit is the last one make this rare; nothing excludes it when every
-  contact the device reaches is behind, since Monolith has no witnesses
-  and no gossip.
+- A used kit with a backup behind it can lead to a second history
+  (ADR 0021). A device restored from a backup signs no event at a head it
+  does not hold (S77). It asks the contacts of the backup, which give it
+  the events it misses (section 10.2), and finishes with a rotation under
+  the kit of the furthest head it holds, on its own if no contact shows
+  it a later one. If that kit was already used elsewhere, the rotation is
+  a second event at that sequence number. It is shown to no contact the
+  identity held before a check of that contact, after a first round of
+  checks: a check that finds the later event first drops the recovery
+  (nothing was shown, so nothing is lost but what the device made since
+  the restore, which it lists for the user), and once something was
+  shown the identity is in conflict with itself and the user is told.
+  Offline, a used sheet with a backup behind it cannot be told from the
+  newest (L2 in section 12.1). The furthest head shown is a lower bound,
+  not a proof (`PROTOCOL.md` section 19.3); Monolith has no witnesses and
+  no gossip.
 - A stolen backup gives the current keys of its time. They speak for the
   identity until the owner's next rotation, which the owner then makes
   with the kit. A backup whose transport keys were retired at a contact
   is still enough there for the restoring device to get the missing
   events: the contact checks the credential with the key state it names,
   not with the standing of its transport keys. After a recovery the
-  device issues its new credential with new transport keys, so a thief of
-  the backup holds transport keys that no longer stand for the identity at
-  contacts that follow.
+  device answers at once with new transport keys, so contacts added after
+  it never hold keys a thief of the backup holds. Each contact the
+  identity held keeps the backup's keys until the device reaches it: a
+  thief that runs the service with them is reached instead of the owner
+  by such a contact that dials, and can compete for the Onion Service
+  address for good (L5 in section 12.1).
 - A device with no backup cannot recover. It holds no key that a contact
   accepts, so it cannot learn the head of its own log, and the typed kit
   names no event. Such an identity is lost; the user makes a new one
@@ -1547,6 +1552,42 @@ learns nothing of what R holds.
   0019 (R1 to R6), on 2026-12-07.
 - Before the kit is confirmed, the device holds the rotation keys; a user who
   declines the kit has an identity that can never rotate.
+- The recovery on the device (ADR 0021, Stage 4.1;
+  `STAGE4_1_RECOVERY.md` section 6 lists L1 to L11). Those that concern
+  an adversary:
+  - L2. Offline, a used sheet with a backup behind it cannot be told from
+    the newest: the device signs a second history. It is caught at the
+    first check of a contact that holds the later event, and dropped only
+    if nothing was shown yet; otherwise the identity is in conflict with
+    itself.
+  - L5. The thief of the old device or of the backup keeps the backup's
+    transport keys and the Onion Service key: a contact the identity held
+    that dials it reaches only the thief, if the thief runs the service,
+    until the identity reaches it; and the thief can compete for the
+    Onion Service address for good. The front ends say it in one
+    sentence (`words::NOT_TOLD_RISK`).
+  - L7. A contact added after the rotation that already held the
+    identity from elsewhere (added on the lost device after the backup,
+    reached by a thief, or deleted or blocked as the last waiting contact
+    and added again) is not told apart from a new contact; if it holds a
+    later event, it marks a conflict when it is shown the rotation.
+  - L9. The contacts the user stopped waiting for are shown the new state
+    without a check, after a confirmation that lists them: if the sheet
+    had been used, those that hold the later event mark a conflict. They
+    get the new keys without continuity and accept them on their side
+    (`PROTOCOL.md` section 11.4, rule 5). Neither front end of this
+    version offers that acceptance: such a contact talks with the identity
+    again only once its user deletes the record and adds the new card, a
+    new record and a new conversation (`STAGE4_1_IMPLEMENTATION.md`,
+    open problems).
+  - L10. A later state made from a copy of the profile: a waiting contact
+    can show the device pages that hold its own rotation and a later
+    move. A recovered identity does not take them, the contact stays
+    waiting and is shown nothing, and its status says what it showed.
+  - L11. The digest of a removed contact hides its identity from a reader
+    of the vault who does not know it; one who holds a candidate identity
+    can test it, since the salt is in the same vault, and so can a reader
+    of a backup saved while contacts wait.
 - A responder that cannot join the last 64 events of a longer log, and a
   responder that sends the later events to a peer behind its own log,
   show it by what they do (section 10.2).
