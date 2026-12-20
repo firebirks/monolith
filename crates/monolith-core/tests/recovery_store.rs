@@ -3,7 +3,9 @@
 //! `store.rs` does for the writes of Stage 3 (criterion 13 of section 15).
 //! A new process finds the state before the write or the state after it,
 //! and nothing else: a recovery finished or not, a contact pending or not,
-//! `shown` written or not, a drop made or not.
+//! `shown` written or not, a drop made or not. The restore of a backup
+//! saved during a recovery (T1b) and the deletion of the identity are
+//! stopped the same way.
 
 // Test code builds its own inputs.
 #![allow(
@@ -25,14 +27,18 @@ use common::{
     Node, SIGNING_PASSPHRASE, State, backup_of, befriend, both, confirm_both, connect, history,
     identity_of, node, node_from_backup_in, node_reopened, node_signing, send_first, state, step,
 };
-use monolith_core::identity::{AttemptOutcome, BackupNeeded, Installation, LastBackup, ReadKit};
+use monolith_core::identity::{
+    AttemptOutcome, BackupNeeded, Installation, InstallationError, LastBackup, ReadKit,
+};
 use monolith_core::link::LinkError;
 use monolith_identity::v1::{Identity, RecoveryKit};
 use monolith_protocol::v1::body::Message;
 use monolith_protocol::v1::session::Action;
-use monolith_storage::dir::{CrashOutcome, MemoryDir};
+use monolith_storage::StorageError;
+use monolith_storage::dir::{CrashOutcome, MemoryDir, VAULT, VAULT_NEW, VaultDir};
+use monolith_storage::kits;
 use monolith_storage::v1::{RecoveryRecords, Round};
-use monolith_storage::vault::Passphrase;
+use monolith_storage::vault::{Passphrase, Vault};
 use monolith_tor::MockNetwork;
 use tokio::sync::Mutex;
 
@@ -876,4 +882,175 @@ fn the_end_of_a_mark_on_a_session_of_the_new_keys_is_atomic() {
     );
     assert_eq!(before.pending.len(), 2);
     assert_eq!(after.pending, vec![identity_of(3)]);
+}
+
+/// What a new process finds in `dir` after a restore stopped by a crash.
+#[derive(Debug)]
+enum AfterRestore {
+    /// The profile, as `found` says.
+    Profile(Box<Found>),
+    /// No vault at all.
+    Nothing,
+    /// A `vault.new` alone that does not open: a creation stopped before
+    /// its file was complete, which `docs/STORAGE.md` section 3.5 has the
+    /// opening report and leave as it is.
+    Reported,
+}
+
+fn after_restore(dir: &MemoryDir) -> AfterRestore {
+    let left = dir.read(VAULT_NEW, u64::MAX).unwrap();
+    match Installation::open(
+        Box::new(dir.clone()),
+        &Passphrase::new(SIGNING_PASSPHRASE).unwrap(),
+    ) {
+        Ok(_) => AfterRestore::Profile(Box::new(found(dir))),
+        Err(InstallationError::Storage(StorageError::NotFound)) => AfterRestore::Nothing,
+        Err(InstallationError::Storage(
+            StorageError::BadFormat | StorageError::AuthenticationFailed,
+        )) => {
+            assert!(dir.read(VAULT, u64::MAX).unwrap().is_none());
+            assert!(left.is_some());
+            assert_eq!(dir.read(VAULT_NEW, u64::MAX).unwrap(), left);
+            AfterRestore::Reported
+        }
+        Err(error) => panic!("the profile does not open: {error}"),
+    }
+}
+
+#[test]
+fn restoring_a_backup_saved_during_a_recovery_is_atomic() {
+    // T1b is the restore of a backup (`Installation::restore_backup`, the
+    // path of Stage 4), which writes the vault of the new profile as one
+    // file. Stopped at every step under every crash outcome, a new process
+    // finds no profile, or the profile restored: Restoring at the backup's
+    // head, both contacts still pending, the rotation counted as shown. A
+    // crash before the file of the new vault was complete can also leave
+    // that file alone under the name `vault.new`, which does not open: the
+    // opening reports it and leaves it as it is (`docs/STORAGE.md`
+    // section 3.5), and no state of the profile is ever found in part.
+    run_exhaustive(async {
+        let dir = MemoryDir::new();
+        let _ = recovered_in(dir.clone()).await;
+        let copy = open(&dir).backup().unwrap().unwrap();
+        let passphrase = Passphrase::new(SIGNING_PASSPHRASE).unwrap();
+        let probe = MemoryDir::new();
+        drop(Installation::restore_backup(Box::new(probe.clone()), &copy, &passphrase).unwrap());
+        let total = probe.steps();
+        let after = found(&probe.restart(CrashOutcome::ALL[0]));
+        for outcome in CrashOutcome::ALL {
+            assert_eq!(found(&probe.restart(outcome)), after, "{outcome:?}");
+        }
+        assert!(after.state.identities[0].restoring);
+        let mut both = vec![identity_of(2), identity_of(3)];
+        both.sort_by_key(|peer| *peer.as_bytes());
+        assert_eq!(after.pending, both);
+        assert!(after.records.open.as_ref().unwrap().shown);
+        assert!(total >= 4, "{total}");
+        let (mut restored_profiles, mut reported) = (0, 0);
+        for step_number in 1..=total {
+            for outcome in CrashOutcome::ALL {
+                let dir = MemoryDir::new();
+                dir.crash_at(step_number);
+                let restored =
+                    Installation::restore_backup(Box::new(dir.clone()), &copy, &passphrase);
+                let succeeded = restored.is_ok();
+                drop(restored);
+                assert!(succeeded || dir.crashed(), "step {step_number}");
+                match after_restore(&dir.restart(outcome)) {
+                    AfterRestore::Nothing => assert!(!succeeded, "step {step_number} {outcome:?}"),
+                    AfterRestore::Reported => {
+                        assert!(!succeeded, "step {step_number} {outcome:?}");
+                        reported += 1;
+                    }
+                    AfterRestore::Profile(here) => {
+                        assert_eq!(
+                            untimed(*here),
+                            untimed(after.clone()),
+                            "step {step_number} {outcome:?}"
+                        );
+                        restored_profiles += 1;
+                    }
+                }
+            }
+        }
+        assert!(restored_profiles > 0);
+        assert!(restored_profiles + reported < total * 4);
+    });
+}
+
+/// What a new process finds of the profile in `dir` once it opened it:
+/// the state of `store.rs`, and how many kits the kit file holds then.
+fn found_with_kits(dir: &MemoryDir) -> (State, usize) {
+    let state = state(&open(dir));
+    let copy = dir.restart(CrashOutcome::ALL[0]);
+    let (vault, _, _) =
+        Vault::open(copy.clone(), &Passphrase::new(SIGNING_PASSPHRASE).unwrap()).unwrap();
+    let held = kits::read(&copy, &vault.kit_file_key().unwrap()).unwrap();
+    (state, held.len())
+}
+
+#[test]
+fn deleting_an_identity_during_a_recovery_is_atomic() {
+    // The deletion of the identity is the write of Stage 3: the vault
+    // first, then the kit file, the message store and the transfer store,
+    // and a crash in between leaves the rest to the next opening. Here the
+    // identity is recovered on the device with Bob pending, a digest kept
+    // for Carol and its new kit waiting in the kit file. Stopped at every
+    // step under every crash outcome, a new process finds the identity
+    // with all of that, or no identity, no kit and nothing of the recovery.
+    run_exhaustive(async {
+        let base = MemoryDir::new();
+        let _ = recovered_in(base.clone()).await;
+        open(&base).identities()[0]
+            .delete(&identity_of(3))
+            .await
+            .unwrap();
+        let before = found_with_kits(&base);
+        assert_eq!(before.0.identities.len(), 1);
+        assert_eq!(before.1, 1);
+        assert_eq!(
+            open(&base).identities()[0]
+                .recovery_records()
+                .open
+                .unwrap()
+                .removed
+                .len(),
+            1
+        );
+        let probe = base.restart(CrashOutcome::ALL[0]);
+        let installation = open(&probe);
+        let start = probe.steps();
+        let identity = installation.identities()[0].clone();
+        installation.delete_identity(&identity).await.unwrap();
+        drop((identity, installation));
+        let total = probe.steps() - start;
+        let after = found_with_kits(&probe.restart(CrashOutcome::ALL[0]));
+        for outcome in CrashOutcome::ALL {
+            assert_eq!(
+                found_with_kits(&probe.restart(outcome)),
+                after,
+                "{outcome:?}"
+            );
+        }
+        assert!(after.0.identities.is_empty());
+        assert_eq!(after.1, 0);
+        assert!(total >= 6, "{total}");
+        for step_number in 1..=total {
+            for outcome in CrashOutcome::ALL {
+                let dir = base.restart(CrashOutcome::ALL[0]);
+                let installation = open(&dir);
+                let identity = installation.identities()[0].clone();
+                dir.crash_at(dir.steps() + step_number);
+                let succeeded = installation.delete_identity(&identity).await.is_ok();
+                drop((identity, installation));
+                assert!(succeeded || dir.crashed(), "step {step_number}");
+                let here = found_with_kits(&dir.restart(outcome));
+                if here == before {
+                    assert!(!succeeded, "step {step_number} {outcome:?}");
+                } else {
+                    assert_eq!(here, after, "step {step_number} {outcome:?}");
+                }
+            }
+        }
+    });
 }
