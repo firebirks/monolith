@@ -131,6 +131,10 @@ pub struct IdentitySummary {
     /// nothing signed since the restore was shown
     /// (`docs/STAGE4_1_RECOVERY.md` section 4.6).
     pub undoable: bool,
+    /// The connection code of the keys the identity answers with, in the
+    /// form of [`ConnectionChange::code`]: what a contact asked to confirm
+    /// new keys of this identity compares with what it is shown.
+    pub connection_code: String,
 }
 
 /// Where a recovery of a local identity from a backup stands, as one of
@@ -533,6 +537,39 @@ pub enum Room {
     Profile,
 }
 
+/// New connection keys of a contact that wait for the user's
+/// confirmation (`docs/PROTOCOL.md` section 11.4, rule 5): the pending
+/// successor of its record. They are newer than what the record holds and
+/// came without an announcement through the keys that stand for the
+/// contact: presented by whoever dialed with them, fetched with the card
+/// held, or brought by a card the user added. Until the user confirms
+/// exactly these keys, sessions made with them are not the contact's and
+/// nothing is sent either way; nothing happens if the user never does.
+///
+/// The value names one credential:
+/// [`crate::runtime::Runtime::confirm_connection_change`] takes it back as
+/// it was shown and changes nothing if the keys that wait are no longer
+/// these.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ConnectionChange {
+    /// The connection code of the new keys: the first 15 bytes of their
+    /// transport commitment in base32, 24 characters in 6 groups of 4, as
+    /// the contact's own device shows the code of the keys it answers with
+    /// ([`IdentitySummary::connection_code`]).
+    pub code: String,
+    /// They came with a card the user added for this contact; otherwise
+    /// the contact presented them, or a fetch with the card held brought
+    /// them.
+    pub from_card: bool,
+    /// They come with another address than the one the contact is dialed
+    /// at; confirming them dials the new one.
+    pub new_address: bool,
+    /// The number of moves to new keys of the key state they are under.
+    pub key_state: u64,
+    /// Their epoch under that key state.
+    pub epoch: u64,
+}
+
 /// A contact, for a list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ContactSummary {
@@ -569,6 +606,11 @@ pub struct ContactSummary {
     /// (`docs/STAGE4_1_RECOVERY.md` section 4). Removing or blocking it
     /// says so first (section 11.2).
     pub waiting: bool,
+    /// New connection keys of the contact that wait for the user's
+    /// confirmation; `None` when none wait, and for a record that opens
+    /// no session (in conflict, ended, or not kept), whose keys the user
+    /// can no longer confirm.
+    pub connection_change: Option<ConnectionChange>,
 }
 
 /// A recovery sheet that waits for the user, to show it
@@ -785,6 +827,10 @@ pub enum CommandError {
     /// user has to confirm that first (`docs/STAGE4_1_RECOVERY.md` section
     /// 4.3). Nothing changed.
     ConfirmationDue,
+    /// The new keys of the contact that wait are not the ones the user was
+    /// shown: other keys arrived meanwhile, or none wait any more. Nothing
+    /// changed; read the contact again.
+    NotTheChangeShown,
 }
 
 impl fmt::Display for CommandError {
@@ -806,6 +852,7 @@ impl fmt::Display for CommandError {
             Self::ContactEnded => "the contact opens no session",
             Self::NotNow => "not now",
             Self::ConfirmationDue => "the recovery waits for the user's confirmation",
+            Self::NotTheChangeShown => "not the change shown",
         })
     }
 }
@@ -1462,8 +1509,8 @@ pub enum Event {
     /// What a local identity shows changed, durably: its recovery sheet,
     /// its standing, what its contacts showed it while it restores, a move
     /// to new keys, a change of its connection keys, or the standing, the
-    /// key changes or the waiting card of one of its contacts. Read the
-    /// identity and its contacts again.
+    /// key changes, the waiting card or the new keys that wait of one of
+    /// its contacts. Read the identity and its contacts again.
     IdentityChanged {
         /// Which.
         identity: IdentityId,

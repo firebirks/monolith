@@ -2041,6 +2041,7 @@ impl<B: TorBackend + 'static> Runtime<B> {
                 let fingerprint = peer;
                 let (standing, key_changes, card_waiting) =
                     lifecycle::contact_standing(view.held.as_ref());
+                let connection_change = lifecycle::connection_change(&view);
                 Some(ContactSummary {
                     contact,
                     fingerprint: fingerprint.to_compact_fingerprint(),
@@ -2056,6 +2057,7 @@ impl<B: TorBackend + 'static> Runtime<B> {
                     key_changes,
                     card_waiting,
                     waiting: pending.contains(&peer),
+                    connection_change,
                 })
             })
             .collect();

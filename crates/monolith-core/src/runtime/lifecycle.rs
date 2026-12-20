@@ -21,11 +21,12 @@ use monolith_storage::vault::Passphrase;
 use zeroize::Zeroizing;
 
 use crate::api::{
-    BackupError, CheckError, ConflictEvidence, ContactStanding, EarlierContact, FirstRound,
-    IdentityStanding, KeyChange, Listed, MaterialCheck, Reached, Recovery, RecoveryCounts,
-    RecoverySheet, RecoveryView, RestoreProgress, RestoreState, Room, SaveOutcome, SheetError,
-    SheetMade, UndoneRecovery,
+    BackupError, CheckError, ConflictEvidence, ConnectionChange, ContactStanding, EarlierContact,
+    FirstRound, IdentityStanding, KeyChange, Listed, MaterialCheck, Reached, Recovery,
+    RecoveryCounts, RecoverySheet, RecoveryView, RestoreProgress, RestoreState, Room, SaveOutcome,
+    SheetError, SheetMade, UndoneRecovery,
 };
+use crate::contacts::ContactView;
 use crate::identity::{ChangeState, KitStanding, ReadKit};
 use monolith_storage::v1::{Backups, RecoveryRecords, Sheets};
 
@@ -33,6 +34,10 @@ use monolith_storage::v1::{Backups, RecoveryRecords, Sheets};
 /// with a space or a hyphen between any two of them, and room besides.
 /// Longer input is a mistyped code, refused before it is decoded.
 const MAX_CODE_INPUT: usize = 256;
+
+/// The bytes of a transport commitment its connection code shows: 15, as
+/// many as a compact fingerprint shows of an identity, 120 bits.
+const CONNECTION_CODE_LEN: usize = 15;
 
 /// What a local identity shows a front end.
 pub(super) fn identity_summary(identity: &LocalIdentity) -> IdentitySummary {
@@ -69,7 +74,35 @@ pub(super) fn identity_summary(identity: &LocalIdentity) -> IdentitySummary {
         last_backup: identity.last_backup(),
         backup_needed: identity.backup_needed(),
         undoable: records.open.as_ref().is_some_and(|open| !open.shown),
+        connection_code: connection_code(identity.credential().transport_commitment()),
     }
+}
+
+/// The connection code of the transport keys of `commitment`, their
+/// transport commitment (`docs/PROTOCOL.md` section 11.1): its first 15
+/// bytes in base32, in groups of four, as a compact fingerprint.
+pub(super) fn connection_code(commitment: &[u8; 32]) -> String {
+    let (head, _) = commitment.split_at(CONNECTION_CODE_LEN);
+    grouped(&monolith_identity::base32::encode(head))
+}
+
+/// The new connection keys of the contact of `view` that wait for the
+/// user: its pending successor (`docs/PROTOCOL.md` section 11.4, rule 5).
+/// None for a record that opens no session, which takes no confirmation.
+pub(super) fn connection_change(view: &ContactView) -> Option<ConnectionChange> {
+    let held = view.held.as_ref()?;
+    if held.ended().is_some() {
+        return None;
+    }
+    let credentials = held.credentials();
+    let pending = credentials.pending_successor()?;
+    Some(ConnectionChange {
+        code: connection_code(pending.transport_commitment()),
+        from_card: credentials.pending_was_imported(),
+        new_address: view.dial.as_ref() != Some(pending.endpoint()),
+        key_state: pending.sequence(),
+        epoch: pending.epoch().get(),
+    })
 }
 
 /// The state of a recovery the user is shown
@@ -193,7 +226,11 @@ pub(super) fn opens_no_session(held: Option<&HeldIdentity>) -> bool {
 /// The digest of an event, as a front end shows it: base32 in groups of
 /// four, as a fingerprint.
 fn digest_text(event: &KeyEvent) -> String {
-    let text = monolith_identity::base32::encode(&event.digest());
+    grouped(&monolith_identity::base32::encode(&event.digest()))
+}
+
+/// `text` in groups of four characters, as a fingerprint.
+fn grouped(text: &str) -> String {
     let mut grouped = String::with_capacity(text.len().saturating_add(text.len() / 4));
     for (index, character) in text.chars().enumerate() {
         if index > 0 && index % 4 == 0 {
@@ -472,6 +509,67 @@ impl<B: TorBackend + 'static> Runtime<B> {
             .unwrap_or(Err(CommandError::ShuttingDown))
     }
 
+    /// Confirms the new connection keys of the contact of the record
+    /// `contact` (`docs/PROTOCOL.md` section 11.4, rule 5): `shown`, as
+    /// [`Runtime::contacts`] gave them and the user was shown them. They
+    /// become the keys that stand for the contact, the keys before them are
+    /// retired and their sessions withdrawn, and the address that comes
+    /// with them is the one dialed. The record, its conversation and its
+    /// queue stay; a session is asked for at once, and the queue goes on
+    /// it as on any session. Durable when this returns.
+    ///
+    /// Fails with [`CommandError::NotTheChangeShown`] when the keys that wait
+    /// are not `shown` (other keys arrived since, or none wait), and with
+    /// [`CommandError::ContactEnded`] for a record that opens no session;
+    /// nothing changed then.
+    pub async fn confirm_connection_change(
+        &self,
+        identity: &IdentityId,
+        contact: &ContactId,
+        shown: &ConnectionChange,
+    ) -> Result<(), CommandError> {
+        let held = self.held(identity)?;
+        let contact = *contact;
+        let shown = shown.clone();
+        let inner = self.inner.clone();
+        self.inner
+            .detached(async move {
+                // The contact is named here, where nothing awaited
+                // separates it from the change.
+                let peer = Self::peer_of(&held, &contact)?;
+                let view = held
+                    .identity
+                    .contact(&peer)
+                    .ok_or(CommandError::UnknownContact)?;
+                let Some(record) = view.held.as_ref() else {
+                    return Err(CommandError::NotTheChangeShown);
+                };
+                if record.ended().is_some() {
+                    return Err(CommandError::ContactEnded);
+                }
+                let pending = record.credentials().pending_successor().cloned();
+                let (Some(pending), Some(waiting)) = (pending, connection_change(&view)) else {
+                    return Err(CommandError::NotTheChangeShown);
+                };
+                if waiting != shown {
+                    return Err(CommandError::NotTheChangeShown);
+                }
+                // The store confirms only the credential that waits: keys
+                // that arrived since this was read are not taken.
+                held.identity
+                    .confirm_pending(&pending)
+                    .await
+                    .map_err(|error| match error {
+                        StoreError::NotThatCredential => CommandError::NotTheChangeShown,
+                        other => store_error(other),
+                    })?;
+                let _ = inner.connect(&held, contact, peer);
+                Ok(())
+            })
+            .await
+            .unwrap_or(Err(CommandError::ShuttingDown))
+    }
+
     /// The earlier contacts of `identity` that are pending after a
     /// recovery on this device (`docs/STAGE4_1_RECOVERY.md` section 4.5),
     /// by their records: the list the confirmation of the end of the wait
@@ -641,13 +739,23 @@ const fn backup_error(error: monolith_storage::export::ExportError) -> BackupErr
     }
 }
 
+/// What one contact record showed a front end: its record, standing, key
+/// changes, waiting card and new keys that wait.
+type ShownContact = (
+    ContactId,
+    ContactStanding,
+    Option<u64>,
+    bool,
+    Option<ConnectionChange>,
+);
+
 /// What one local identity showed a front end, last time: what
 /// [`Event::IdentityChanged`] is raised for when it changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Shown {
     summary: IdentitySummary,
     progress: Vec<(Identity, u64)>,
-    contacts: Vec<(ContactId, ContactStanding, Option<u64>, bool)>,
+    contacts: Vec<ShownContact>,
     recovery: RecoveryView,
 }
 
@@ -659,7 +767,8 @@ fn shown(identity: &LocalIdentity) -> Shown {
             let view = identity.contact(&peer);
             let (standing, key_changes, waiting) =
                 contact_standing(view.as_ref().and_then(|view| view.held.as_ref()));
-            (contact, standing, key_changes, waiting)
+            let change = view.as_ref().and_then(connection_change);
+            (contact, standing, key_changes, waiting, change)
         })
         .collect();
     Shown {
@@ -673,8 +782,9 @@ fn shown(identity: &LocalIdentity) -> Shown {
 impl<B: TorBackend + 'static> Inner<B> {
     /// Tells a front end, once a write of the vault is durable, which local
     /// identities show something else than they did: their sheet, their
-    /// standing, their restore, a change of keys, or the standing of a
-    /// contact ([`Event::IdentityChanged`]). What changed is read again.
+    /// standing, their restore, a change of keys, or the standing or the
+    /// new keys of a contact ([`Event::IdentityChanged`]). What changed is
+    /// read again.
     pub(super) async fn follow_identities(self: Arc<Self>) {
         let mut changes = self.installation.vault_changes();
         let mut shutdown = self.shutdown.subscribe();

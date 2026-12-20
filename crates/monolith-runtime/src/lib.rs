@@ -15,11 +15,11 @@ use std::path::Path;
 pub use monolith_core::api;
 use monolith_core::api::{
     AddedContact, BackupError, BlockedRef, BlockedSummary, CheckError, CommandError,
-    ConflictEvidence, ContactId, ContactSummary, ConversationSummary, Event, IdentityId,
-    IdentitySummary, InvitationRef, InvitationSummary, MaterialCheck, MessageRef, MessageView,
-    RecoverySheet, RecoveryView, RequestMode, RequestRef, RequestSummary, RestoreProgress,
-    SaveError, SaveOutcome, SendError, ServiceState, SheetError, TorCheck, TransferError,
-    TransferRef, TransferView,
+    ConflictEvidence, ConnectionChange, ContactId, ContactSummary, ConversationSummary, Event,
+    IdentityId, IdentitySummary, InvitationRef, InvitationSummary, MaterialCheck, MessageRef,
+    MessageView, RecoverySheet, RecoveryView, RequestMode, RequestRef, RequestSummary,
+    RestoreProgress, SaveError, SaveOutcome, SendError, ServiceState, SheetError, TorCheck,
+    TransferError, TransferRef, TransferView,
 };
 use monolith_core::budget::Budgets;
 use monolith_core::identity::{Installation, InstallationError};
@@ -611,6 +611,19 @@ impl<B: TorBackend + 'static> Messenger<B> {
     /// section 4.5): the front end confirms it first, listing them.
     pub async fn finish_key_change(&self, identity: &IdentityId) -> Result<(), CommandError> {
         self.runtime.finish_key_change(identity).await
+    }
+
+    /// Confirms the new connection keys of the contact of the record
+    /// `contact`, as the user was shown them: [`Runtime::confirm_connection_change`].
+    pub async fn confirm_connection_change(
+        &self,
+        identity: &IdentityId,
+        contact: &ContactId,
+        shown: &ConnectionChange,
+    ) -> Result<(), CommandError> {
+        self.runtime
+            .confirm_connection_change(identity, contact, shown)
+            .await
     }
 
     /// Where a recovery of `identity` from a backup stands, in detail

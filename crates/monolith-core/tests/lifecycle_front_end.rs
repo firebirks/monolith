@@ -29,15 +29,16 @@ use common::{
 };
 use monolith_core::api::{
     AttemptOutcome, BackupAgainst, BackupChanges, BackupError, BackupNeeded, BackupStanding,
-    CheckError, CommandError, ContactId, ContactStanding, ContactSummary, EarlierContact,
-    EarlierStatus, Event, FirstRound, HeadAgainst, IdentityId, IdentityStanding, IdentitySummary,
-    KeyChange, MessageStatus, Recovery, RecoveryCounts, RequestMode, RestoreState, SaveOutcome,
-    SendError, ServiceState, SheetCheck, SheetError, SheetStanding, TransferError,
+    CheckError, CommandError, ConnectionChange, ContactId, ContactStanding, ContactSummary,
+    EarlierContact, EarlierStatus, Event, FirstRound, HeadAgainst, IdentityId, IdentityStanding,
+    IdentitySummary, KeyChange, MessageStatus, Recovery, RecoveryCounts, RequestMode, RestoreState,
+    SaveOutcome, SendError, ServiceState, SheetCheck, SheetError, SheetStanding, TransferError,
 };
 use monolith_core::budget::Budgets;
 use monolith_core::identity::{Installation, InstallationError, ReadKit};
 use monolith_core::runtime::{Runtime, RuntimeOptions};
 use monolith_identity::v1::{KIT_QR_LEN, KIT_TYPED_LEN, RecoveryKit};
+use monolith_protocol::v1::VerifiedCredential;
 use monolith_storage::dir::{CrashOutcome, KITS, MemoryDir, VAULT, VaultDir};
 use monolith_storage::vault::{KdfParams, Passphrase, Vault, read_backup};
 use monolith_tor::{Bootstrap, MockNetwork, MockTorBackend};
@@ -148,6 +149,46 @@ async fn event(events: &mut broadcast::Receiver<Event>, matches: impl Fn(&Event)
         .expect("the event came");
 }
 
+/// The connection code of the transport keys of `credential`, written
+/// here as `docs/PROTOCOL.md` section 11.1 and the API say it apart from
+/// the runtime's own code: the first 15 bytes of their transport
+/// commitment in base32, in groups of four.
+fn code_of(credential: &VerifiedCredential) -> String {
+    let text = monolith_identity::base32::encode(&credential.transport_commitment()[..15]);
+    text.as_bytes()
+        .chunks(4)
+        .map(|group| core::str::from_utf8(group).unwrap())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The status of the message of `contact` whose text is `text`, if one is
+/// there.
+fn status_of(
+    runtime: &Runtime<MockTorBackend>,
+    id: &IdentityId,
+    contact: &ContactId,
+    text: &str,
+) -> Option<MessageStatus> {
+    runtime
+        .messages(id, contact, None, 50)
+        .unwrap()
+        .into_iter()
+        .find(|message| message.text == text)
+        .map(|message| message.status)
+}
+
+/// The texts of the conversation of `contact`, oldest first.
+fn texts_of(
+    runtime: &Runtime<MockTorBackend>,
+    id: &IdentityId,
+    contact: &ContactId,
+) -> Vec<String> {
+    let mut messages = runtime.messages(id, contact, None, 50).unwrap();
+    messages.sort_by_key(|message| message.reference.sequence);
+    messages.into_iter().map(|message| message.text).collect()
+}
+
 /// `code` with one character changed to another of the alphabet.
 fn mistyped(code: &str) -> String {
     let mut characters: Vec<char> = code.chars().collect();
@@ -189,6 +230,45 @@ async fn befriend_runtimes(a: &Peer, b: &Peer) -> (ContactId, ContactId) {
     })
     .await;
     (at_a, at_b)
+}
+
+/// A profile in a folder of memory with one new identity: what a user
+/// runs on one device, to close and open again.
+async fn persistent(network: &MockNetwork) -> (Peer, MemoryDir) {
+    let dir = MemoryDir::new();
+    let installation =
+        Installation::create(Box::new(dir.clone()), &passphrase(), KdfParams::FLOOR).unwrap();
+    (Peer::new_in(network, installation).await, dir)
+}
+
+/// Closes the app of `peer`: its runtime stops, and its identity is
+/// offline until the profile is opened again.
+async fn close(peer: Peer) -> IdentityId {
+    peer.runtime.shutdown(Duration::from_secs(5)).await;
+    peer.id
+}
+
+/// Opens again the profile of `dir`, from what it wrote last, and waits
+/// for the service of its identity `id`.
+async fn open(network: &MockNetwork, dir: &MemoryDir, id: IdentityId) -> (Peer, MemoryDir) {
+    let dir = dir.restart(CrashOutcome::ALL[0]);
+    let (installation, _) = Installation::open(Box::new(dir.clone()), &passphrase()).unwrap();
+    let runtime = Runtime::start(installation, network.backend(), Budgets::new(), options());
+    until(|| runtime.service_state(&id) == Ok(ServiceState::Available)).await;
+    (Peer { runtime, id }, dir)
+}
+
+/// A backup of the profile of `peer`, saved as a user saves one.
+async fn saved_backup(peer: &Peer) -> Vec<u8> {
+    let folder = scratch(&format!("backup-{}", peer.summary().fingerprint));
+    let path = folder.join("profile.backup");
+    assert_eq!(
+        peer.runtime.save_backup(&path).await,
+        Ok(SaveOutcome::Saved)
+    );
+    let backup = std::fs::read(&path).unwrap();
+    let _ = std::fs::remove_dir_all(&folder);
+    backup
 }
 
 #[test]
@@ -466,6 +546,25 @@ fn a_contact_in_conflict_shows_the_two_events_and_can_only_be_removed() {
         );
         assert_eq!(evidence.other.replace(' ', ""), text(other_digest));
         assert_ne!(evidence.held.as_deref(), Some(evidence.other.as_str()));
+
+        // A conflict is not new keys to confirm: none are shown, and none
+        // can be confirmed.
+        assert_eq!(listed[0].connection_change, None);
+        let any = ConnectionChange {
+            code: code_of(&backup.identity.credential()),
+            from_card: false,
+            new_address: false,
+            key_state: 1,
+            epoch: 1,
+        };
+        assert_eq!(
+            runtime.confirm_connection_change(&me, &contact, &any).await,
+            Err(CommandError::ContactEnded)
+        );
+        assert_eq!(
+            runtime.contacts(&me).unwrap()[0].standing,
+            ContactStanding::Conflict
+        );
 
         // Nothing would leave, and no card changes the record.
         assert_eq!(
@@ -781,9 +880,13 @@ fn the_end_of_the_wait_lists_the_pending_contacts_and_reaches_them_with_the_new_
     // Section 4.5 (RD10, RD12): the list the confirmation shows, then T9.
     // The contact that was pending gets the new state with its card, and
     // the new keys wait there for its user (`docs/PROTOCOL.md` section
-    // 11.4, rule 5): no message goes either way until then. The front ends
-    // have no command for that confirmation; what works in them is a new
-    // record made from the new card.
+    // 11.4, rule 5): no message goes either way until then. A card of the
+    // new state that the user adds to the same record brings the same keys
+    // as the user's own, and confirms nothing (rule 5). The confirmation
+    // itself is
+    // `a_contact_no_longer_waited_for_confirms_the_new_keys_and_the_conversation_goes_on`;
+    // a new record made from the new card also talks, in a new
+    // conversation.
     run_paused(async {
         let network = MockNetwork::new();
         let (runtime, id, bob, at_alice, at_bob, code) = restored_runtime(&network).await;
@@ -843,6 +946,17 @@ fn the_end_of_the_wait_lists_the_pending_contacts_and_reaches_them_with_the_new_
             ContactStanding::Active
         );
         // The new keys wait for Bob's user: nothing is delivered.
+        until(|| {
+            contact(&bob.runtime, &bob.id, &at_bob)
+                .connection_change
+                .is_some()
+        })
+        .await;
+        let presented = contact(&bob.runtime, &bob.id, &at_bob)
+            .connection_change
+            .unwrap();
+        assert_eq!(presented.code, summary(&runtime, &id).connection_code);
+        assert!(!presented.from_card);
         tokio::time::sleep(Duration::from_secs(1200)).await;
         assert_eq!(
             status(&bob.runtime, &bob.id, &at_bob, "from bob"),
@@ -853,12 +967,30 @@ fn the_end_of_the_wait_lists_the_pending_contacts_and_reaches_them_with_the_new_
             Some(MessageStatus::Queued)
         );
         // Importing the new card for the record that holds the old keys
-        // changes nothing either (rule 5: an import is never a change of
-        // keys of an accepted contact).
+        // does not confirm them either (rule 5: a card imported for an
+        // accepted contact brings a pending successor, never active keys).
+        // Once its credential is fetched, the keys that wait are the same,
+        // now from the card the user added, which no key a peer presents
+        // can displace.
         let new_card = runtime.own_card(&id).unwrap();
         assert_ne!(new_card, old_card);
         bob.runtime.add_contact(&bob.id, &new_card).await.unwrap();
         let _ = bob.runtime.connect(&bob.id, &at_bob);
+        until(|| {
+            contact(&bob.runtime, &bob.id, &at_bob)
+                .connection_change
+                .is_some_and(|keys| keys.from_card)
+        })
+        .await;
+        let imported = contact(&bob.runtime, &bob.id, &at_bob)
+            .connection_change
+            .unwrap();
+        assert_eq!(imported.code, presented.code);
+        assert_eq!(
+            (imported.key_state, imported.epoch),
+            (presented.key_state, presented.epoch)
+        );
+        assert!(!contact(&bob.runtime, &bob.id, &at_bob).card_waiting);
         tokio::time::sleep(Duration::from_secs(1200)).await;
         assert_eq!(
             status(&bob.runtime, &bob.id, &at_bob, "from bob"),
@@ -885,6 +1017,266 @@ fn the_end_of_the_wait_lists_the_pending_contacts_and_reaches_them_with_the_new_
         .await;
         assert_eq!(status(&runtime, &id, &at_alice, "from bob"), None);
         runtime.shutdown(Duration::from_secs(5)).await;
+    });
+}
+
+#[test]
+fn a_contact_no_longer_waited_for_confirms_the_new_keys_and_the_conversation_goes_on() {
+    // P-4, through the runtime as both front ends use it
+    // (`docs/STAGE4_1_IMPLEMENTATION.md` section 15): Alice and Bob talk.
+    // Alice loses her device and recovers on a new one while Bob is
+    // offline, and ends the wait for him (T9). Bob comes back: his record
+    // of Alice shows new connection keys to confirm, with the code her
+    // identity shows, and nothing goes either way. He leaves them, closes
+    // the app and opens it again: they still wait. Keys other than those
+    // shown are refused, and change nothing. He confirms them: the same
+    // record and conversation go on, still verified, the messages queued
+    // on both sides are delivered, and new ones go too.
+    run_paused(async {
+        let network = MockNetwork::new();
+        let (alice, alice_dir) = persistent(&network).await;
+        let (bob, bob_dir) = persistent(&network).await;
+        let (at_alice, at_bob) = befriend_runtimes(&alice, &bob).await;
+        bob.runtime
+            .send_message(&bob.id, &at_bob, "hi alice")
+            .await
+            .unwrap();
+        until(|| {
+            status_of(&alice.runtime, &alice.id, &at_alice, "hi alice")
+                == Some(MessageStatus::Received)
+        })
+        .await;
+        bob.runtime
+            .set_contact_verified(&bob.id, &at_bob, true)
+            .await
+            .unwrap();
+        let before = contact(&bob.runtime, &bob.id, &at_bob);
+        assert_eq!(before.connection_change, None);
+        assert_eq!(before.key_changes, Some(0));
+
+        // Alice saves a backup, and her device is lost.
+        let code = alice.code();
+        let backup = saved_backup(&alice).await;
+        let id = close(alice).await;
+        drop(alice_dir);
+
+        // Bob writes to her, then goes offline.
+        bob.runtime
+            .send_message(&bob.id, &at_bob, "where are you")
+            .await
+            .unwrap();
+        let bob_id = close(bob).await;
+
+        // Alice recovers on a new device and ends the wait for Bob.
+        let (restored, _) =
+            Installation::restore_backup(Box::new(MemoryDir::new()), &backup, &passphrase())
+                .unwrap();
+        let runtime = Runtime::start(restored, network.backend(), Budgets::new(), options());
+        until(|| runtime.service_state(&id) == Ok(ServiceState::Available)).await;
+        runtime.finish_restoring(&id, &code).await.unwrap();
+        assert_eq!(runtime.pending_contacts(&id).unwrap(), vec![at_alice]);
+        runtime.finish_key_change(&id).await.unwrap();
+        assert!(runtime.pending_contacts(&id).unwrap().is_empty());
+        runtime
+            .send_message(&id, &at_alice, "back on a new device")
+            .await
+            .unwrap();
+        let alice_code = summary(&runtime, &id).connection_code;
+        assert_eq!(
+            alice_code,
+            code_of(&runtime.local_identity(&id).unwrap().credential())
+        );
+
+        // Bob comes back: his record of Alice shows her new keys, with the
+        // code her identity shows.
+        let (bob, bob_dir) = open(&network, &bob_dir, bob_id).await;
+        until(|| {
+            contact(&bob.runtime, &bob.id, &at_bob)
+                .connection_change
+                .is_some()
+        })
+        .await;
+        let waiting = contact(&bob.runtime, &bob.id, &at_bob);
+        let shown = waiting.connection_change.clone().unwrap();
+        assert_eq!(shown.code, alice_code);
+        assert!(!shown.from_card);
+        // A recovery keeps the address of the identity (RD4).
+        assert!(!shown.new_address);
+        assert_eq!(shown.key_state, 1);
+        assert_eq!(waiting.key_changes, Some(1));
+        assert_eq!(waiting.standing, ContactStanding::Active);
+        assert!(waiting.verified);
+        // Nothing goes either way while they wait (rule 5).
+        tokio::time::sleep(Duration::from_secs(1200)).await;
+        assert_eq!(
+            status_of(&bob.runtime, &bob.id, &at_bob, "where are you"),
+            Some(MessageStatus::Queued)
+        );
+        assert_eq!(
+            status_of(&runtime, &id, &at_alice, "back on a new device"),
+            Some(MessageStatus::Queued)
+        );
+        assert_eq!(
+            status_of(&bob.runtime, &bob.id, &at_bob, "back on a new device"),
+            None
+        );
+
+        // Postponed: Bob closes the app and opens it again, and the same
+        // keys still wait.
+        let bob_id = close(bob).await;
+        let (bob, _bob_dir) = open(&network, &bob_dir, bob_id).await;
+        assert_eq!(
+            contact(&bob.runtime, &bob.id, &at_bob).connection_change,
+            Some(shown.clone())
+        );
+
+        // Keys other than those shown are refused, and change nothing.
+        let mut later = shown.clone();
+        later.epoch += 1;
+        let mut other = shown.clone();
+        other.code = "AAAA AAAA AAAA AAAA AAAA AAAA".to_owned();
+        for wrong in [later, other] {
+            assert_eq!(
+                bob.runtime
+                    .confirm_connection_change(&bob.id, &at_bob, &wrong)
+                    .await,
+                Err(CommandError::NotTheChangeShown)
+            );
+        }
+        assert_eq!(
+            contact(&bob.runtime, &bob.id, &at_bob).connection_change,
+            Some(shown.clone())
+        );
+
+        // Confirmed: the same record, its conversation and its queue go on.
+        bob.runtime
+            .confirm_connection_change(&bob.id, &at_bob, &shown)
+            .await
+            .unwrap();
+        let confirmed = contact(&bob.runtime, &bob.id, &at_bob);
+        assert_eq!(confirmed.connection_change, None);
+        assert!(confirmed.verified);
+        assert_eq!(confirmed.standing, ContactStanding::Active);
+        assert_eq!(
+            bob.runtime
+                .confirm_connection_change(&bob.id, &at_bob, &shown)
+                .await,
+            Err(CommandError::NotTheChangeShown)
+        );
+        until(|| {
+            status_of(&runtime, &id, &at_alice, "where are you") == Some(MessageStatus::Received)
+        })
+        .await;
+        until(|| {
+            status_of(&bob.runtime, &bob.id, &at_bob, "where are you")
+                == Some(MessageStatus::Delivered)
+        })
+        .await;
+        until(|| {
+            status_of(&bob.runtime, &bob.id, &at_bob, "back on a new device")
+                == Some(MessageStatus::Received)
+        })
+        .await;
+        bob.runtime
+            .send_message(&bob.id, &at_bob, "good to have you back")
+            .await
+            .unwrap();
+        until(|| {
+            status_of(&runtime, &id, &at_alice, "good to have you back")
+                == Some(MessageStatus::Received)
+        })
+        .await;
+        assert_eq!(
+            texts_of(&bob.runtime, &bob.id, &at_bob),
+            [
+                "hello",
+                "hi alice",
+                "where are you",
+                "back on a new device",
+                "good to have you back"
+            ]
+        );
+        assert_eq!(bob.runtime.contacts(&bob.id).unwrap().len(), 1);
+        bob.runtime.shutdown(Duration::from_secs(5)).await;
+        runtime.shutdown(Duration::from_secs(5)).await;
+    });
+}
+
+#[test]
+fn new_keys_of_a_change_ended_without_a_recovery_are_confirmed_the_same_way() {
+    // The change of connection keys of `docs/PROTOCOL.md` section 11.4,
+    // outside a recovery. The product begins one only when a recovery
+    // ends, so this one is begun through the core, as the development node
+    // does; everything else goes through the runtime. Bob is offline while
+    // Alice's identity announces its new keys and while her user ends the
+    // change: he never gets them through the keys he holds, so they wait
+    // for him, and once he confirms them the conversation goes on.
+    run_paused(async {
+        let network = MockNetwork::new();
+        let alice = Peer::new(&network).await;
+        let (bob, bob_dir) = persistent(&network).await;
+        let (at_alice, at_bob) = befriend_runtimes(&alice, &bob).await;
+        let bob_id = close(bob).await;
+        alice
+            .runtime
+            .local_identity(&alice.id)
+            .unwrap()
+            .begin_change()
+            .await
+            .unwrap();
+        assert_eq!(alice.summary().key_change, KeyChange::Announcing);
+        alice.runtime.finish_key_change(&alice.id).await.unwrap();
+        assert_eq!(alice.summary().key_change, KeyChange::None);
+        alice
+            .runtime
+            .send_message(&alice.id, &at_alice, "new keys here")
+            .await
+            .unwrap();
+
+        let (bob, _) = open(&network, &bob_dir, bob_id).await;
+        until(|| {
+            contact(&bob.runtime, &bob.id, &at_bob)
+                .connection_change
+                .is_some()
+        })
+        .await;
+        let waiting = contact(&bob.runtime, &bob.id, &at_bob);
+        let shown = waiting.connection_change.clone().unwrap();
+        assert_eq!(shown.code, alice.summary().connection_code);
+        assert!(!shown.from_card);
+        assert!(!shown.new_address);
+        assert_eq!((shown.key_state, shown.epoch), (0, 2));
+        assert_eq!(waiting.key_changes, Some(0));
+        tokio::time::sleep(Duration::from_secs(1200)).await;
+        assert_eq!(
+            status_of(&alice.runtime, &alice.id, &at_alice, "new keys here"),
+            Some(MessageStatus::Queued)
+        );
+
+        bob.runtime
+            .confirm_connection_change(&bob.id, &at_bob, &shown)
+            .await
+            .unwrap();
+        until(|| {
+            status_of(&bob.runtime, &bob.id, &at_bob, "new keys here")
+                == Some(MessageStatus::Received)
+        })
+        .await;
+        bob.runtime
+            .send_message(&bob.id, &at_bob, "got them")
+            .await
+            .unwrap();
+        until(|| {
+            status_of(&alice.runtime, &alice.id, &at_alice, "got them")
+                == Some(MessageStatus::Received)
+        })
+        .await;
+        assert_eq!(
+            texts_of(&bob.runtime, &bob.id, &at_bob),
+            ["hello", "new keys here", "got them"]
+        );
+        bob.runtime.shutdown(Duration::from_secs(5)).await;
+        alice.runtime.shutdown(Duration::from_secs(5)).await;
     });
 }
 
