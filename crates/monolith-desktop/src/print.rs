@@ -21,15 +21,18 @@ pub const SHEET_MODULE_TENTHS_MM: usize = 8;
 /// The quiet zone around a code, in modules, as the QR standard asks.
 pub const QUIET_ZONE: usize = 4;
 
-/// What the page says of itself.
-const WARNINGS: [&str; 6] = [
+/// What the page says of itself. When a sheet is destroyed and when it is
+/// kept follows `docs/STAGE4_1_RECOVERY.md` section 4.6.
+const WARNINGS: [&str; 7] = [
     "Secret. This is not your card: never send it or show it to anyone.",
     "Anyone who has this sheet and a backup of your profile can take over this identity.",
     "Keep it away from the device that runs Monolith. Do not photograph it, and do not keep it \
      in a file, a message or a folder copied to the cloud.",
     "A recovery needs this sheet and a backup of your profile.",
-    "When you move to new keys, Monolith gives you a new sheet: destroy this one then, since it \
-     could still be used to pass for you.",
+    "Once this sheet is used to move to new keys or to recover this identity, it never works \
+     again: destroy it then, since with an old backup it could still be used to pass for you.",
+    "After a recovery made with another sheet, keep this one until Monolith says that older \
+     sheets can be destroyed.",
     "Once this page is printed, delete its file and empty the trash. The print queue may keep a \
      copy for a while.",
 ];
@@ -164,6 +167,16 @@ mod tests {
         let page = sheet_page(&[1; 109], "ABCD", 1, "<script>x</script>\"'&", "AAAA BBBB").unwrap();
         assert!(!page.contains("<script"));
         assert!(page.contains("&lt;script&gt;x&lt;/script&gt;&quot;&#39;&amp;"));
+    }
+
+    #[test]
+    fn the_page_says_when_the_sheet_is_destroyed_and_when_it_is_kept() {
+        let page = sheet_page(&[4; 109], "ABCD", 2, "Personal", "AAAA").unwrap();
+        for line in WARNINGS {
+            assert!(page.contains(&escaped(line)), "{line}");
+        }
+        assert!(page.contains("it never works again: destroy it then"));
+        assert!(page.contains("keep this one until Monolith says that older sheets can be"));
     }
 
     #[test]
