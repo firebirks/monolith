@@ -6333,6 +6333,63 @@ mod tests {
     }
 
     #[test]
+    fn a_session_of_the_backup_party_presents_the_backup_and_is_sent_no_update() {
+        // `PROTOCOL.md` section 19.3 and criterion 5 of
+        // `docs/STAGE4_1_RECOVERY.md`: once a restore finished on the
+        // device with a contact pending, a session made with the backup's
+        // party presents the backup's state and is sent no update of the
+        // new one; a session of the new keys presents the new state and is
+        // sent its update. A running session reads both, and either alone
+        // keeps it quiet, so each is checked here on its own.
+        run(async {
+            use monolith_storage::dir::MemoryDir;
+            let passphrase = Passphrase::new("the backup party").unwrap();
+            let installation =
+                Installation::create(Box::new(MemoryDir::new()), &passphrase, KdfParams::FLOOR)
+                    .unwrap();
+            let identity = installation
+                .create_identity(
+                    endpoint(1),
+                    Some(&OnionServiceSecret::from_bytes(&[1; ONION_SECRET_LEN])),
+                    None,
+                )
+                .await
+                .unwrap();
+            let sheet = identity.kit_sheet().unwrap();
+            identity.confirm_kit(sheet.kit()).await.unwrap();
+            identity.import(&stranger(3)).await.unwrap();
+            let backup = installation.backup().unwrap().unwrap();
+            drop(identity);
+            drop(installation);
+            let (restored, _) =
+                Installation::restore_backup(Box::new(MemoryDir::new()), &backup, &passphrase)
+                    .unwrap();
+            let identity = restored.identities()[0].clone();
+            let of_the_backup = identity.card();
+            identity
+                .finish_restoring(&ReadKit::Sheet(sheet))
+                .await
+                .unwrap();
+            assert_eq!(identity.pending_contacts().len(), 1);
+            assert!(lock(&identity.keys).is_backup(&of_the_backup));
+            let new = identity.card();
+            assert_ne!(new, of_the_backup);
+            assert_eq!(identity.presented_state_on(&of_the_backup), (1, false));
+            assert!(identity.current_update_on(&of_the_backup).is_none());
+            assert_eq!(identity.presented_state_on(&new), (2, false));
+            // The update is that of the new key state, with the credential
+            // that presents it (section 11.4: the new transport keys go as
+            // the successor).
+            let update = identity.current_update_on(&new).unwrap();
+            assert_eq!(update.page().count(), 2);
+            assert_eq!(
+                update.credential(),
+                lock(&identity.keys).party.credential().credential()
+            );
+        });
+    }
+
+    #[test]
     fn a_device_shown_a_second_history_of_itself_signs_no_event_there() {
         // S77 and section 19.3, condition 3: a contact showed an event of
         // the identity at the next sequence number that is not its own. The

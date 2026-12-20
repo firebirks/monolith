@@ -446,6 +446,40 @@ fn the_end_of_the_wait_needs_the_box_and_a_contact_waiting() {
 }
 
 #[test]
+fn the_end_of_the_wait_goes_back_to_the_details_once_nobody_waits() {
+    // Section 4.5: the last contact was told while the user read the end
+    // of the wait, box ticked. The details read again list nobody: the
+    // step goes back to the details, and confirming sends nothing and
+    // closes the dialog.
+    let view = recovered();
+    let mut model = ready(&view, false);
+    model.open_recovery(identity(1));
+    answer_all(&mut model, |command| match command {
+        Command::Recovery(_) => Some(Outcome::Recovery(info(true))),
+        _ => None,
+    });
+    model.recovery_step(true);
+    model.set_understood(true);
+    model.refresh_recovery();
+    let sent = answer_all(&mut model, |command| match command {
+        Command::Recovery(_) => Some(Outcome::Recovery(info(false))),
+        _ => None,
+    });
+    assert_eq!(sent, vec![Command::Recovery(identity(1))]);
+    match &model.lifecycle().unwrap().flow {
+        Flow::Recovery { ending, info, .. } => {
+            assert!(!*ending);
+            assert!(info.as_ref().unwrap().contacts.is_empty());
+        }
+        _ => panic!("not the details of a recovery"),
+    }
+    model.confirm();
+    let sent: Vec<Command> = model.take_commands().into_iter().map(|(_, c)| c).collect();
+    assert!(writes(&sent).is_empty(), "{sent:?}");
+    assert!(model.dialog().is_none());
+}
+
+#[test]
 fn a_check_asks_for_a_file_and_a_passphrase_changes_nothing_and_forgets_them() {
     // Section 10 (RD7): no network, nothing written; the passphrase and the
     // code are wiped once the answer is shown.
