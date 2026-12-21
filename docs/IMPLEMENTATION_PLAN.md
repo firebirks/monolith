@@ -35,11 +35,14 @@ three alignments of normative texts with what was built, and the push of
 the branch (section 17.14). The independent
 review of PQ-2 stays required
 before Monolith is called fit for sensitive communication (section 5).
-Stages 5 and 6 are not authorized. Each stage starts only on the owner's
-brief, as every phase of the product has (release convergence rules:
-finite gates, no open-ended verification). The plan replaces the
-migration plan written on 2026-12-05 for a "version 2" beside version 1
-(ADR 0016).
+The push ended at da8f9c5, and the remote CI (run 50860424284) passed on
+it at the first attempt. The same day the owner accepted Stage 4.1,
+ordered Stage 5 in five parts and authorized the first, 5A, alone
+(section 5.1; `DESIGN_QUESTIONS.md` section 17.15). Stages 5B to 5E and 6
+are not authorized. Each stage starts only on the owner's brief, as every
+phase of the product has (release convergence rules: finite gates, no
+open-ended verification). The plan replaces the migration plan written on
+2026-12-05 for a "version 2" beside version 1 (ADR 0016).
 
 ## 1. Principle
 
@@ -165,6 +168,25 @@ protocol numberings are independent.
 | 4.1 Autonomous recovery | the end of a recovery from a backup and the newest kit with no contact reached, offline included; each contact the identity held checked before it is shown the new state; a head shown only by a contact of the backup that admits the backup's credential, or by pages; the change of transport keys after a recovery switched at once; a confirmation before the first operation that makes the new state public while contacts wait, and the user's end of the wait; the state of the backup and of the kit for the user, a request for a backup after every change of keys, and a check of the recovery material with no lasting effect; vault payload version 4. Phase A designed it and amended `PROTOCOL.md` section 19.3 and S77 (ADR 0021, accepted, `STAGE4_1_RECOVERY.md`); phase B implements it (`STAGE4_1_IMPLEMENTATION.md`), and its completion adds the confirmation of new connection keys of a contact (`PROTOCOL.md` section 11.4, rule 5) through the runtime and both front ends | Stage 4; the owner's briefs of 2026-12-19, 2026-12-20 and 2026-12-21 (`DESIGN_QUESTIONS.md` sections 17.10 to 17.14) | the acceptance criteria of `STAGE4_1_RECOVERY.md` section 15; the vectors and wire formats unchanged |
 | 5 Verification | the regression of section 3; the private Tor network test extended (first contact, reconnection, a log of more than 8 events, rotation, conflict, restore, recovery with the kit); the intermittent failure of the property test `transfers_between_two_runtimes_follow_the_model` (`crates/monolith-core/tests/transfer_model.rs`), open since Stage 4.1 (`STAGE4_1_IMPLEMENTATION.md`, its saved case and runs kept in the review archive of that stage): its cause found and fixed, or shown to lie in the test, with no retry, longer timeout, disabled case or repetition standing in for that | Stage 4 | the full test, fuzz and Tor network gates pass on the candidate; the regression table is complete; the cause of the intermittent failure of the transfer model is documented and its saved case passes for that reason, before the first public beta |
 | 6 First public beta | the first public beta of Monolith, 0.2.0-beta.1, on Monolith Protocol v1; `RELEASE.md` and `BETA_TESTING.md` revised for it | Stage 5 | the release checklist of `RELEASE.md` |
+
+### 5.1 The parts of Stage 5
+
+The owner ordered the activities of Stage 5 in five parts (2026-12-21).
+The parts order the work of row 5 above; they add nothing to its
+acceptance criteria and replace none of them, which all hold at the end
+of 5E. Each part starts only on the owner's authorization.
+
+| Part | Work | State |
+| --- | --- | --- |
+| 5A Stability and reliability of transfers | the cause of the intermittent failure of `transfers_between_two_runtimes_follow_the_model`, its fix and its regression test; the functional checks of transfers | authorized 2026-12-21 (`STAGE5A_TRANSFER_RELIABILITY.md`) |
+| 5B Integration on the private Tor network | the private Tor network test extended as row 5 says | not authorized |
+| 5C Full regressions and fuzzing campaigns | the regression of section 3, the full test and fuzz gates | not authorized |
+| 5D Performance, memory, traffic and sizes | the measurements left for an idle machine (`REGRESSION.md` section 3) | not authorized |
+| 5E Final check of the beta candidate | the gates of row 5 on the candidate | not authorized |
+
+The command line on Windows (the reading of secrets) is an activity of
+its own, in none of the parts; it ends before the final check of the
+beta candidate.
 
 The independent review (PQ-2) is not a stage and gates none: no reviewer
 has been engaged. It stays required before Monolith is described as fit

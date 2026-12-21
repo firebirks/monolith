@@ -33,8 +33,8 @@ intermittent failure of the transfer model, and RC27. Not covered: push,
 merge, tag, release and Stage 5. On 2026-12-21 the owner approved the
 completion and the alignments N1 to N3, and authorized the commit of
 documents that applies them and the push of this branch alone (section
-17.14). This report was finished before that push and does not record the
-result of the remote CI. The reading of secrets on the Windows command
+17.14). This report was finished before that push; the result of the
+remote CI was added after it, in section 18.1. The reading of secrets on the Windows command
 line is a separate proposal and is not part of it.
 
 ## 1. Summary
@@ -704,7 +704,7 @@ is `crates/monolith-ui-model/src/words.rs`.
 | 18 | the vault: payload 3 read and written as 4 at the first change, left as 3 otherwise; payload 4; a full vault refuses the recovery with nothing signed; fuzz seeds for both | `v1::a_payload_of_version_3_is_read_and_written_as_version_4`, `identities::a_vault_of_stage_4_is_left_as_it_is_until_its_first_change`, `v1::the_state_of_a_recovery_is_read_back_as_it_was_written`, `v1::every_byte_of_the_state_of_a_recovery_is_checked`, `identity.rs::a_full_vault_refuses_the_recovery_with_nothing_signed`; fuzz seeds of `vault_payload` (`recovered.bin`, `v3_one_identity.bin`, `v3_two_identities.bin`), run by `tests/fuzz-seeds.sh` | verified |
 | 19 | no change to the vectors, wire formats or primitives; no `snow`; no `unsafe`; Rust 1.87 | section 14: the vectors unchanged since e723e49 and 9520cef, with their SHA-256; no `snow` in either lock file; no `unsafe`; `cargo +1.87` checks and tests the workspace. `monolith-protocol`, `monolith-session`, `monolith-identity` and `monolith-tor` are unchanged since e723e49 (`git diff --stat` empty): the wire formats and primitives are those of Stage 3 | verified |
 | 20 | targeted mutation of the new checks: every mutant caught | section 11: 47 faults, RC1 to RC47, in four runs; 46 caught, each by a test that failed; RC27 survives as a second check, a documented exception kept with its guard (33 of the 34 faults of phase B, all 13 of the completion); runs 1 and 3 each found a gap in the tests, filled in 40bb0ac and 272a8bc | verified; RC27 a documented exception |
-| 21 | the full local checks of Stage 4; the remote CI once the push is authorized; the report and the review archive | section 14 (local checks, all passed); section 19 (archive, its manifest checked once written); the remote CI: deferred, no push was authorized | verified locally; the remote CI deferred |
+| 21 | the full local checks of Stage 4; the remote CI once the push is authorized; the report and the review archive | section 14 (local checks, all passed); section 19 (archive, its manifest checked once written); the remote CI, after the push of 2026-12-21: run 50860424284 on da8f9c5, 15 of 15 jobs passed at the first attempt (section 18) | verified locally; verified by the remote CI on da8f9c5 |
 | 22 | the life of a digest | made only while another stays pending and removed when added again: `rec::a_pending_contact_removed_while_another_waits_leaves_only_a_digest_and_is_pending_again`, `rec::the_payload_keeps_only_the_digest_of_a_pending_contact_removed_while_another_waits`; gone after T8, T9, T6a and the deletion of the identity: the same test, `rec::the_end_of_the_wait_erases_the_old_keys_the_backup_credential_the_salt_and_the_digests`, `rec::a_drop_takes_its_salt_digests_and_new_keys_out_of_the_payload_and_its_notice_survives_a_restart`, `rec::a_digest_survives_a_restart_and_a_backup_restored_and_goes_with_the_identity`; kept across T6b: `rec::a_new_contact_shown_first_leaves_the_identity_in_conflict_and_it_goes_on_with_that_contact`; across a restart and T1b: `rec::a_digest_survives_a_restart_and_a_backup_restored_and_goes_with_the_identity` | verified |
 | 23 | the status of each earlier contact: each only after its write; "Update sent" only once the successor was written; "Confirmed" only after a session with the new keys | `rec::each_earlier_contact_says_where_it_stands`, `rec::a_show_broken_after_the_contact_took_the_new_state_is_made_again_at_its_next_check` (pending until the successor is recorded) | verified |
 | 24 | the milestones told apart, each from its stored state; nothing called erased while the payload holds it | `model::each_state_of_a_recovery_has_its_notice_from_the_stored_state_alone`, `fe::the_end_of_the_wait_lists_the_pending_contacts_and_reaches_them_with_the_new_keys` (the end of the wait, then the end of the change and the request); the erasure is said by `END_WAIT_DONE` once the write of T9 returned and by `TELLING_DONE` from the stored summary, and that write erases it (`rec::the_end_of_the_wait_erases_the_old_keys_the_backup_credential_the_salt_and_the_digests`) | verified |
@@ -1263,6 +1263,24 @@ ADR 0021 is in the scope of PQ-2 (`THREAT_MODEL.md` section 12.2, item
   any distribution of the printed page.
 - PQ-2 stays mandatory before any statement that Monolith is fit for
   sensitive communication.
+
+### 18.1 The push and its result
+
+Added on 2026-12-21, after the push, with the first commit of Stage 5A.
+The row of criterion 21 and the sentence of the introduction on the push
+were changed for it; the rest stands as it was delivered.
+
+- Local checks: those of section 14, on 272a8bc. The commits after it, up
+  to da8f9c5, change documents only.
+- Remote checks: the owner authorized the push of the branch alone
+  (`DESIGN_QUESTIONS.md` section 17.14). It ended at da8f9c5. The remote
+  CI on it, run 50860424284, passed 15 of 15 jobs at the first attempt.
+- Manual checks: the reading of the QR codes with phones stays PENDING
+  USER VALIDATION (section 13). No remote or local check stands in for
+  it.
+
+RC27 stays an accepted exception, a redundant check (46 of 47 faults
+caught). PQ-2 stays open.
 
 ## 19. Review archive
 

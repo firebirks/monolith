@@ -4387,3 +4387,30 @@ Authorized: one commit of documents that applies N1 to N3, then a normal
 push of the branch `implementation/protocol-v1` alone, and the remote CI.
 Not authorized: any other branch, a merge, a tag, a release, a rewrite of
 the history, a corrective commit after the push, Stage 5.
+
+### 17.15 Stage 4.1 accepted, and Stage 5A (2026-12-21)
+
+The branch was pushed at da8f9c5, and the remote CI passed on it at the
+first attempt (run 50860424284, 15 of 15 jobs). The owner accepted
+Stage 4.1.
+
+Decided:
+
+- Stage 5 is worked in five parts, 5A to 5E (`IMPLEMENTATION_PLAN.md`
+  section 5.1). They order the activities already planned and replace no
+  acceptance criterion.
+- The command line on Windows is an activity of its own, to be finished
+  before the final check of the beta candidate.
+
+Authorized: Stage 5A alone, on the local branch. It finds the cause of the
+intermittent failure of `transfers_between_two_runtimes_follow_the_model`
+by a reproducible method, fixes a defect of the transfers of the product
+or an error of the test, with a permanent regression test, and checks the
+functional cases of transfers. A fix that needs a change of the
+specification, of the wire format or of the architecture is proposed
+first. No automatic retry, arbitrary longer timeout, smaller number of
+cases, removed assertion, disabled test, excluded seed or repetition until
+it passes stands in for the fix.
+
+Not authorized: a push, a merge, a tag, a release, Stages 5B to 5E and 6,
+the command line on Windows.
