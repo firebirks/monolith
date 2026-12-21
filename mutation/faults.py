@@ -2748,6 +2748,9 @@ STAGE5A = [
     fault("TR5", CORE + "link.rs", "the memory of what was read while a write waited is kept",
           ("            self.bytes = Vec::new();\n",
            "            self.bytes.clear();\n")),
+    fault("TR6", CORE + "link.rs", "what was taken of the bytes read while a write waited still counts",
+          ("        self.bytes.drain(..self.taken.min(self.bytes.len()));\n        self.taken = 0;\n",
+           "")),
 ]
 
 

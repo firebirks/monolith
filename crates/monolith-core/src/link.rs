@@ -481,9 +481,11 @@ struct ReadAhead {
 
 impl ReadAhead {
     /// Reads what the stream has now, until it has nothing, it ends, or
-    /// `MAX_READ_AHEAD` bytes are held. Never waits: when the stream has
-    /// nothing, the task is woken once it does.
+    /// `MAX_READ_AHEAD` bytes are held that no receive took. Never waits:
+    /// when the stream has nothing, the task is woken once it does.
     fn fill<S: AsyncRead + Unpin>(&mut self, stream: &mut S, cx: &mut Context<'_>) {
+        self.bytes.drain(..self.taken.min(self.bytes.len()));
+        self.taken = 0;
         while !self.ended {
             let held = self.bytes.len();
             let room = MAX_READ_AHEAD.saturating_sub(held).min(READ_CHUNK);
@@ -2725,6 +2727,34 @@ mod tests {
             assert_eq!(*read.lock().unwrap(), MAX_READ_AHEAD);
             assert_eq!(link.ahead.bytes.len(), MAX_READ_AHEAD);
             assert!(link.is_over());
+        });
+    }
+
+    #[test]
+    fn the_read_ahead_counts_only_what_no_receive_took_yet() {
+        // A write waits, part of what was read is taken, and the next write
+        // waits: it finds the whole limit less what is still unread.
+        run(async {
+            let read = Arc::new(Mutex::new(0));
+            let mut stream = Endless { read: read.clone() };
+            let mut ahead = ReadAhead::default();
+            poll_fn(|cx| {
+                ahead.fill(&mut stream, cx);
+                Poll::Ready(())
+            })
+            .await;
+            assert_eq!(*read.lock().unwrap(), MAX_READ_AHEAD);
+            let mut buffer = [0; READ_CHUNK];
+            for _ in 0..3 {
+                assert_eq!(ahead.take(&mut buffer), READ_CHUNK);
+            }
+            poll_fn(|cx| {
+                ahead.fill(&mut stream, cx);
+                Poll::Ready(())
+            })
+            .await;
+            assert_eq!(*read.lock().unwrap(), MAX_READ_AHEAD + 3 * READ_CHUNK);
+            assert_eq!(ahead.bytes.len(), MAX_READ_AHEAD);
         });
     }
 
