@@ -38,7 +38,7 @@ use monolith_core::budget::Budgets;
 use monolith_core::identity::{Installation, InstallationError, ReadKit};
 use monolith_core::runtime::{Runtime, RuntimeOptions};
 use monolith_identity::v1::{KIT_QR_LEN, KIT_TYPED_LEN, RecoveryKit};
-use monolith_protocol::v1::VerifiedCredential;
+use monolith_protocol::v1::{Ended, Standing, VerifiedCredential};
 use monolith_storage::dir::{CrashOutcome, KITS, MemoryDir, VAULT, VaultDir};
 use monolith_storage::vault::{KdfParams, Passphrase, Vault, read_backup};
 use monolith_tor::{Bootstrap, MockNetwork, MockTorBackend};
@@ -580,6 +580,93 @@ fn a_contact_in_conflict_shows_the_two_events_and_can_only_be_removed() {
         assert_eq!(
             runtime.conflict(&me, &contact),
             Err(CommandError::UnknownContact)
+        );
+        drop((backup.service, carol.service));
+    });
+}
+
+#[test]
+fn a_contact_in_conflict_with_new_keys_waiting_shows_none_and_none_can_be_confirmed() {
+    // `docs/STAGE4_1_RECOVERY.md` section 4.7: a conflict stays apart from
+    // new keys. Bob holds new connection keys of Alice that wait for him
+    // (`docs/PROTOCOL.md` section 11.4, rule 5) when another event 1 of
+    // hers reaches him: the record is in conflict, and the keys that
+    // waited are still in it. The record shows no keys to confirm, and
+    // even the exact keys that wait are not confirmed.
+    run(async {
+        let network = MockNetwork::new();
+        let alice = node_signing(&network, 1, 1, 1).await;
+        let bob_dir = MemoryDir::new();
+        let passphrase = Passphrase::new("new keys then a conflict").unwrap();
+        let installation =
+            Installation::create(Box::new(bob_dir.clone()), &passphrase, KdfParams::FLOOR).unwrap();
+        let mut bob = node_in(installation, &network, 2, 2, 1).await;
+        let mut carol = node(&network, 3).await;
+        befriend(&alice, &mut bob).await;
+        befriend(&alice, &mut carol).await;
+        let id = alice.id();
+        let copy = backup_of(&alice);
+        let first = || ReadKit::Typed(RecoveryKit::from_secret(history(1).kit.secret()).unwrap());
+        alice.identity.rotate(&first()).await.unwrap();
+        let (at_alice, at_bob) = connect(&alice, &mut bob).await;
+        drop((at_alice.unwrap(), at_bob.unwrap()));
+        // Alice changes her connection keys while Bob is away, and ends the
+        // change herself: Bob is then dialed with keys he must confirm.
+        alice.identity.begin_change().await.unwrap();
+        let change = alice.identity.change_id().unwrap();
+        assert!(alice.identity.switch_change(change, true).await.unwrap());
+        assert!(alice.identity.finish_change(change, true).await.unwrap());
+        let (at_alice, at_bob) = connect(&alice, &mut bob).await;
+        assert_eq!(
+            at_bob.unwrap().admission.standing,
+            Standing::PendingSuccessor
+        );
+        drop(at_alice);
+        let successor = alice.identity.credential();
+        let held = bob.identity.contact(&id).unwrap().held.unwrap();
+        assert_eq!(held.credentials().pending_successor(), Some(&successor));
+        drop(alice);
+        // A backup of Alice ends its restore with the kit of the inception,
+        // another event 1, and reaches Bob.
+        let backup = node_from_backup(&network, 1, &copy).await;
+        let (backup_link, carol_link) = confirm_both(&backup, &mut carol).await;
+        drop((backup_link, carol_link));
+        backup.identity.finish_restoring(&first()).await.unwrap();
+        let change = backup.identity.change_id().unwrap();
+        assert!(backup.identity.finish_change(change, true).await.unwrap());
+        let (_, at_bob) = connect(&backup, &mut bob).await;
+        assert!(at_bob.is_err());
+        let held = bob.identity.contact(&id).unwrap().held.unwrap();
+        assert_eq!(held.ended(), Some(Ended::Conflict));
+        assert_eq!(held.credentials().pending_successor(), Some(&successor));
+
+        let runtime = Runtime::start(
+            bob.installation,
+            network.backend(),
+            Budgets::new(),
+            options(),
+        );
+        let me = bob.identity.id();
+        let contact = bob.identity.contact_id(&id).unwrap();
+        let listed = runtime.contacts(&me).unwrap();
+        assert_eq!(listed[0].standing, ContactStanding::Conflict);
+        assert_eq!(listed[0].connection_change, None);
+        let exact = ConnectionChange {
+            code: code_of(&successor),
+            from_card: false,
+            new_address: false,
+            key_state: successor.sequence(),
+            epoch: successor.epoch().get(),
+        };
+        assert_eq!(
+            runtime
+                .confirm_connection_change(&me, &contact, &exact)
+                .await,
+            Err(CommandError::ContactEnded)
+        );
+        assert_eq!(
+            runtime.contacts(&me).unwrap()[0].standing,
+            ContactStanding::Conflict
         );
         drop((backup.service, carol.service));
     });
