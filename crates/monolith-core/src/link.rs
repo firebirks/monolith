@@ -2728,11 +2728,13 @@ mod tests {
         });
     }
 
-    /// A stream that has `input` to read and then ends, and takes a write
-    /// only at the second time of asking.
+    /// A stream that has `input` to read and then fails, once: a socket
+    /// may report its error to one read only. It takes a write only at the
+    /// second time of asking.
     struct Late {
         input: Vec<u8>,
         asked: bool,
+        failed: bool,
     }
 
     impl AsyncRead for Late {
@@ -2741,6 +2743,13 @@ mod tests {
             _: &mut Context<'_>,
             buffer: &mut ReadBuf<'_>,
         ) -> Poll<std::io::Result<()>> {
+            if self.input.is_empty() {
+                if self.failed {
+                    return Poll::Pending;
+                }
+                self.failed = true;
+                return Poll::Ready(Err(std::io::ErrorKind::ConnectionReset.into()));
+            }
             let n = buffer.remaining().min(self.input.len());
             let taken: Vec<u8> = self.input.drain(..n).collect();
             buffer.put_slice(&taken);
@@ -2773,7 +2782,7 @@ mod tests {
 
     #[test]
     fn what_was_read_while_a_write_waited_is_received_before_the_end_of_the_stream() {
-        // The stream ended while the write waited: every message that came
+        // The stream failed while the write waited: every message that came
         // before is received first, and then the link ends as it does when
         // a receive sees the end itself. A write that finds room at once
         // reads nothing.
@@ -2782,7 +2791,12 @@ mod tests {
                 let (mut alice, bob) = confirmed();
                 let mut input = alice.send(&saying("one"), now()).unwrap();
                 input.extend(alice.send(&saying("two"), now()).unwrap());
-                let mut link = link_of(Late { input, asked }, bob, Withdrawal::new(), None);
+                let stream = Late {
+                    input,
+                    asked,
+                    failed: false,
+                };
+                let mut link = link_of(stream, bob, Withdrawal::new(), None);
                 link.send(&chat()).await.unwrap();
                 assert_eq!(link.ahead.bytes.is_empty(), asked);
                 assert_eq!(link.ahead.ended, !asked);
