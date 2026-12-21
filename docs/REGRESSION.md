@@ -497,8 +497,10 @@ commit from 47f2422 on, fixed in the test by b26d17e (section 9.1).
 ## 10. Stage 4.1
 
 Stage 4.1 (2026-12-19 to 2026-12-20, `STAGE4_1_IMPLEMENTATION.md`)
-implemented the recovery on the device of ADR 0021. It changed no test
-of the protocol, the session, the identity crate or the Tor adapter.
+implemented the recovery on the device of ADR 0021, and in the
+completion of its phase B the confirmation of new connection keys of a
+contact. It changed no test of the protocol, the session, the identity
+crate or the Tor adapter.
 
 ### 10.1 Every test of the end of Stage 4
 
@@ -509,38 +511,42 @@ same classes.
 
 | Package | At e723e49 | Unchanged | Adapted | Removed | Added |
 | --- | --- | --- | --- | --- | --- |
-| `monolith-cli` | 17 | 16 | 1 | 0 | 3 |
-| `monolith-core` | 489 | 478 | 11 | 0 | 74 |
-| `monolith-desktop` | 80 | 79 | 1 | 0 | 1 |
+| `monolith-cli` | 17 | 16 | 1 | 0 | 5 |
+| `monolith-core` | 489 | 478 | 11 | 0 | 85 |
+| `monolith-desktop` | 80 | 79 | 1 | 0 | 2 |
 | `monolith-identity` | 118 | 118 | 0 | 0 | 0 |
 | `monolith-protocol` | 276 | 276 | 0 | 0 | 0 |
 | `monolith-runtime` | 5 | 5 | 0 | 0 | 0 |
 | `monolith-session` | 168 | 168 | 0 | 0 | 0 |
 | `monolith-storage` | 104 | 101 | 3 | 0 | 5 |
 | `monolith-tor` | 68 | 68 | 0 | 0 | 0 |
-| `monolith-ui` | 150 | 149 | 1 | 0 | 6 |
+| `monolith-ui` | 150 | 147 | 3 | 0 | 9 |
 | `monolith-ui-kit` | 148 | 148 | 0 | 0 | 0 |
-| `monolith-ui-model` | 108 | 105 | 3 | 0 | 12 |
-| all | 1731 | 1711 | 20 | 0 | 101 |
+| `monolith-ui-model` | 108 | 105 | 3 | 0 | 15 |
+| all | 1731 | 1709 | 22 | 0 | 121 |
 
-Of the 20 adapted tests, 15 keep their assertions: they follow a
+Of the 22 adapted tests, 17 keep their assertions: they follow a
 function that gained an argument, build values with the new fields,
 assert the sentence that replaces `FINISH_NONE` (which said that a
 contact must answer), list the new sentences among the plain ASCII
 words, refuse version 5 where they refused 4, count the largest
 identity with the new records, or also assert that neither the salt nor
-a digest of a removed contact is printed. Five assert what ADR 0021
+a digest of a removed contact is printed; two views of the settings
+are drawn in a taller window, since each identity now shows its
+connection code. Five assert what ADR 0021
 changed: a restored identity finishes without a contact (T4), its
 change of transport keys is switched at once, and a contact it held is
 shown a second history only after the user ends the wait; one of them,
-in the UI model, was renamed for it. The note of each row says which.
+in the UI model, was renamed for it; one of them also asserts, since
+the completion, that a contact in conflict shows no new connection keys
+and that none can be confirmed for it. The note of each row says which.
 No test was removed or weakened.
 
 ### 10.2 Metrics
 
 | Metric | End of Stage 4 (e723e49) | End of Stage 4.1 | Class |
 | --- | --- | --- | --- |
-| Test functions | 1731 | 1832 | improvement in count |
+| Test functions | 1731 | 1852 | improvement in count |
 | Packages in `Cargo.lock` | 460 | 460 | unchanged |
 | Packages in `fuzz/Cargo.lock` | 90 | 90 | unchanged |
 | Compiled dependencies of `monolith-runtime` | | `zeroize` added, already built for the workspace | neutral |
@@ -551,20 +557,26 @@ No test was removed or weakened.
 
 ### 10.3 Test results
 
-Local, on Windows x86_64, on 40bb0ac, the last commit of code of the
-stage (`STAGE4_1_IMPLEMENTATION.md` section 14): the workspace with the
-fixtures, 1831 passed, 0 failed, 3 ignored (two need the private Tor
-network, one is a measurement), in 82 test binaries and 12 runs of
-documentation tests; the release tests of the identity, the protocol
-and the session, 575 passed; the workspace with Rust 1.87, 1700 passed, 0 failed, 3 ignored, without the fixtures.
-Every test of the table passed, unchanged, adapted or added.
+Local, on Windows x86_64, on 272a8bc, the last commit of code of the
+stage after the completion of phase B (`STAGE4_1_IMPLEMENTATION.md`
+section 14), in a clean worktree with a target directory of its own:
+the workspace with the fixtures, 1851 passed, 0 failed, 3 ignored (two
+need the private Tor network, one is a measurement), in 82 test
+binaries and 12 runs of documentation tests; the release tests of the
+identity, the protocol and the session, 575 passed; the workspace with
+Rust 1.87, without the fixtures, 1717 passed, 0 failed, 3 ignored.
+Every test of the table passed, unchanged, adapted or added. At 40bb0ac,
+the code delivered at 08a9a11, the same runs gave 1831, 575 and 1700
+passed.
 
 `transfers_between_two_runtimes_follow_the_model`
 (`monolith-core/tests/transfer_model.rs`, Phase 8, unchanged) failed
 once in an earlier run of this stage, with a transfer still being sent
 after the 48 hours of simulated time it is given. It did not fail again
 in 243 replays of its case nor in 1152 new random sequences, on the
-code of the stage and at e723e49 alike, and its cause is not found
-(`STAGE4_1_IMPLEMENTATION.md` section 15). It is recorded here as an
-open intermittent failure of an unchanged test, not as a regression of
-the stage.
+code of the stage and at e723e49 alike, and it passed in the runs above;
+its cause is not found (`STAGE4_1_IMPLEMENTATION.md` section 15). It is
+recorded here as an open intermittent failure of an unchanged test, not
+as a regression of the stage. By the owner's decision it does not block
+Stage 4.1; finding its cause is a mandatory activity of Stage 5, before
+the public beta (`IMPLEMENTATION_PLAN.md`).

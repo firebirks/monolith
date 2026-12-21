@@ -264,7 +264,7 @@ monolith-core	crates/monolith-core/tests/lifecycle.rs	a_sheet_that_does_not_name
 monolith-core	crates/monolith-core/tests/lifecycle.rs	an_abandoned_identity_signs_nothing_and_its_contact_ends_the_record	UNCHANGED	
 monolith-core	crates/monolith-core/tests/lifecycle_front_end.rs	a_backup_restores_a_restoring_profile_that_recovers_with_the_last_sheet	ADAPTED	same name and file; the refusal to finish without a contact is gone (T4); the identity answers with the new keys at once and Bob, pending, is shown the move at a check after the first round; the end of the change once Bob confirms is asserted as before
 monolith-core	crates/monolith-core/tests/lifecycle_front_end.rs	a_classical_backup_is_refused_and_nothing_is_written	UNCHANGED	
-monolith-core	crates/monolith-core/tests/lifecycle_front_end.rs	a_contact_in_conflict_shows_the_two_events_and_can_only_be_removed	ADAPTED	same name and file; the backup is a copy of the profile and the user ends the wait (T9) before Bob is shown the other event 1; same assertions on the conflict
+monolith-core	crates/monolith-core/tests/lifecycle_front_end.rs	a_contact_in_conflict_shows_the_two_events_and_can_only_be_removed	ADAPTED	same name and file; the backup is a copy of the profile and the user ends the wait (T9) before Bob is shown the other event 1; same assertions on the conflict, and since the completion of phase B also that a contact in conflict shows no new connection keys and that none can be confirmed for it (ContactEnded, standing still Conflict)
 monolith-core	crates/monolith-core/tests/lifecycle_front_end.rs	a_declined_sheet_is_erased_and_never_shown_again	UNCHANGED	
 monolith-core	crates/monolith-core/tests/lifecycle_front_end.rs	a_move_to_new_keys_shows_a_new_sheet_and_reaches_the_contact	UNCHANGED	
 monolith-core	crates/monolith-core/tests/lifecycle_front_end.rs	a_new_identity_shows_its_sheet_until_the_user_types_it_back	UNCHANGED	
@@ -567,7 +567,7 @@ monolith-desktop	crates/monolith-desktop/src/window.rs	the_first_frame_is_cleare
 monolith-desktop	crates/monolith-desktop/src/window.rs	the_icon_is_square_and_opaque_in_the_middle	UNCHANGED	
 monolith-desktop	crates/monolith-desktop/src/window.rs	the_saved_size_of_the_window_is_its_size_on_the_screen_whatever_the_zoom	UNCHANGED	
 monolith-desktop	crates/monolith-desktop/src/window.rs	the_title_changes_with_the_count_and_attention_is_asked_only_in_the_background	UNCHANGED	
-monolith-desktop	crates/monolith-desktop/src/window.rs	the_title_counts_what_waits_over_all_identities	ADAPTED	same name and file; the identities it builds have the fields of Stage 4.1 (restore state, last backup, backup request, undoable); same assertions
+monolith-desktop	crates/monolith-desktop/src/window.rs	the_title_counts_what_waits_over_all_identities	ADAPTED	same name and file; the identities it builds have the fields of Stage 4.1 (restore state, last backup, backup request, undoable, connection code); same assertions
 monolith-desktop	crates/monolith-desktop/tests/boundary.rs	the_desktop_reaches_the_core_only_through_the_runtime	UNCHANGED	
 monolith-desktop	crates/monolith-desktop/tests/boundary.rs	the_ui_crates_reach_no_monolith_crate_but_each_other	UNCHANGED	
 monolith-desktop	crates/monolith-desktop/tests/boundary.rs	the_ui_model_depends_on_no_toolkit	UNCHANGED	
@@ -1489,7 +1489,7 @@ monolith-ui-model	crates/monolith-ui-model/src/present.rs	a_typed_path_loses_the
 monolith-ui-model	crates/monolith-ui-model/src/present.rs	an_over_long_cluster_is_replaced	UNCHANGED	
 monolith-ui-model	crates/monolith-ui-model/src/present.rs	invisible_and_direction_marks_are_shown	UNCHANGED	
 monolith-ui-model	crates/monolith-ui-model/src/present.rs	more_lines_than_the_limit_collapse_unless_expanded	UNCHANGED	
-monolith-ui-model	crates/monolith-ui-model/src/present.rs	names_fall_back_to_the_fingerprint	ADAPTED	same name and file; the ContactView it builds has the new field waiting (a contact that waits in a recovery on this device), false here; same assertions
+monolith-ui-model	crates/monolith-ui-model/src/present.rs	names_fall_back_to_the_fingerprint	ADAPTED	same name and file; the ContactView it builds has the new fields waiting (a contact that waits in a recovery on this device), false here, and connection_change (new connection keys to confirm), none here; same assertions
 monolith-ui-model	crates/monolith-ui-model/src/present.rs	sizes_are_shown_in_units_of_a_thousand_rounded_down	UNCHANGED	
 monolith-ui-model	crates/monolith-ui-model/src/present.rs	tag_and_other_format_characters_are_shown	UNCHANGED	
 monolith-ui-model	crates/monolith-ui-model/src/present.rs	times_are_short_and_relative	UNCHANGED	
@@ -1674,7 +1674,7 @@ monolith-ui	crates/monolith-ui/tests/views.rs	an_ended_conversation_says_once_th
 monolith-ui	crates/monolith-ui/tests/views.rs	an_ended_or_unfollowed_contact_is_said_in_words_and_its_composer_sends_nothing	UNCHANGED	
 monolith-ui	crates/monolith-ui/tests/views.rs	an_identity_has_the_same_colour_in_the_list_and_in_the_settings	UNCHANGED	
 monolith-ui	crates/monolith-ui/tests/views.rs	an_identity_not_made_for_want_of_tor_says_so_in_the_words_of_the_platform	UNCHANGED	
-monolith-ui	crates/monolith-ui/tests/views.rs	an_identity_that_blocked_nobody_says_so_in_one_line	UNCHANGED	
+monolith-ui	crates/monolith-ui/tests/views.rs	an_identity_that_blocked_nobody_says_so_in_one_line	ADAPTED	same name and file; the window is 2400 pixels tall where it was 2000, since each identity now shows its connection code and the page is longer; same assertions
 monolith-ui	crates/monolith-ui/tests/views.rs	an_identity_without_contacts_is_offered_them_once	UNCHANGED	
 monolith-ui	crates/monolith-ui/tests/views.rs	an_identity_without_contacts_offers_its_card	UNCHANGED	
 monolith-ui	crates/monolith-ui/tests/views.rs	an_offer_to_revoke_goes_once_another_identity_is_shown	UNCHANGED	
@@ -1728,10 +1728,12 @@ monolith-ui	crates/monolith-ui/tests/views.rs	the_tor_details_close_at_the_left_
 monolith-ui	crates/monolith-ui/tests/views.rs	the_tor_details_say_where_tor_comes_from_and_what_it_does_not_hide	UNCHANGED	
 monolith-ui	crates/monolith-ui/tests/views.rs	the_tor_settings_say_when_they_are_saved_and_how_they_take_effect	UNCHANGED	
 monolith-ui	crates/monolith-ui/tests/views.rs	tor_is_said_the_same_in_its_details_and_in_the_settings	UNCHANGED	
-monolith-ui	crates/monolith-ui/tests/views.rs	under_nobody_no_text_says_that_an_invitation_brings_a_request	UNCHANGED	
+monolith-ui	crates/monolith-ui/tests/views.rs	under_nobody_no_text_says_that_an_invitation_brings_a_request	ADAPTED	same name and file; the window is 2400 pixels tall where it was 2000, since each identity now shows its connection code and the page is longer; same assertions
 monolith-ui	crates/monolith-ui/tests/views.rs	what_is_typed_while_a_message_is_queued_stays_in_the_composer	UNCHANGED	
 monolith-cli	crates/monolith-cli/src/user.rs	a_backup_and_a_sheet_are_checked_against_the_device_with_nothing_changed	ADDED	
 monolith-cli	crates/monolith-cli/src/user.rs	a_recovery_with_a_contact_waiting_asks_yes_before_it_shows_and_before_it_stops_waiting	ADDED	
+monolith-cli	crates/monolith-cli/src/user.rs	moving_or_ending_waits_for_a_change_of_keys_and_says_what_ends_it	ADDED	
+monolith-cli	crates/monolith-cli/src/user.rs	new_connection_keys_are_reviewed_and_confirmed_only_when_typed	ADDED	
 monolith-cli	crates/monolith-cli/src/user.rs	the_ways_of_a_recovery_are_words_of_their_own	ADDED	
 monolith-core	crates/monolith-core/src/identity.rs	a_full_vault_refuses_the_recovery_with_nothing_signed	ADDED	
 monolith-core	crates/monolith-core/src/identity.rs	a_session_of_the_backup_party_presents_the_backup_and_is_sent_no_update	ADDED	
@@ -1740,7 +1742,14 @@ monolith-core	crates/monolith-core/tests/lifecycle.rs	a_contact_added_since_the_
 monolith-core	crates/monolith-core/tests/lifecycle.rs	a_session_a_contact_opened_shows_no_head_to_a_restored_identity	ADDED	
 monolith-core	crates/monolith-core/tests/lifecycle.rs	the_contacts_held_when_the_user_marks_a_restore_are_those_of_the_backup	ADDED	
 monolith-core	crates/monolith-core/tests/lifecycle.rs	the_marks_of_a_restore_are_kept_across_a_restart_and_go_when_it_ends	ADDED	
+monolith-core	crates/monolith-core/tests/lifecycle_front_end.rs	a_change_of_keys_due_while_nothing_watched_ends_when_the_profile_opens	ADDED	
+monolith-core	crates/monolith-core/tests/lifecycle_front_end.rs	a_change_of_keys_goes_on_once_the_contact_it_waits_for_is_removed	ADDED	
+monolith-core	crates/monolith-core/tests/lifecycle_front_end.rs	a_contact_in_conflict_with_new_keys_waiting_shows_none_and_none_can_be_confirmed	ADDED	
+monolith-core	crates/monolith-core/tests/lifecycle_front_end.rs	a_contact_no_longer_waited_for_confirms_the_new_keys_and_the_conversation_goes_on	ADDED	
 monolith-core	crates/monolith-core/tests/lifecycle_front_end.rs	a_pending_contact_is_checked_again_on_its_schedule	ADDED	
+monolith-core	crates/monolith-core/tests/lifecycle_front_end.rs	a_switched_change_of_keys_ends_once_the_contact_it_waits_for_is_removed	ADDED	
+monolith-core	crates/monolith-core/tests/lifecycle_front_end.rs	new_keys_from_a_card_imported_for_an_accepted_contact_are_confirmed_the_same_way	ADDED	
+monolith-core	crates/monolith-core/tests/lifecycle_front_end.rs	new_keys_of_a_change_ended_without_a_recovery_are_confirmed_the_same_way	ADDED	
 monolith-core	crates/monolith-core/tests/lifecycle_front_end.rs	the_check_of_a_backup_and_a_sheet_records_nothing	ADDED	
 monolith-core	crates/monolith-core/tests/lifecycle_front_end.rs	the_check_of_the_material_writes_and_dials_nothing_and_no_file_name_is_kept	ADDED	
 monolith-core	crates/monolith-core/tests/lifecycle_front_end.rs	the_end_of_the_wait_lists_the_pending_contacts_and_reaches_them_with_the_new_keys	ADDED	
@@ -1748,6 +1757,7 @@ monolith-core	crates/monolith-core/tests/lifecycle_front_end.rs	the_first_round_
 monolith-core	crates/monolith-core/tests/lifecycle_front_end.rs	the_last_backup_is_described_against_the_state_now	ADDED	
 monolith-core	crates/monolith-core/tests/recovery.rs	a_backup_behind_finished_with_the_newest_sheet_is_refused_with_nothing_written	ADDED	
 monolith-core	crates/monolith-core/tests/recovery.rs	a_backup_restored_with_no_contact_reached_is_finished_on_the_device	ADDED	
+monolith-core	crates/monolith-core/tests/recovery.rs	a_backup_saved_during_a_recovery_restored_again_meets_a_later_event_in_conflict	ADDED	
 monolith-core	crates/monolith-core/tests/recovery.rs	a_backup_saved_while_contacts_are_pending_keeps_them_pending	ADDED	
 monolith-core	crates/monolith-core/tests/recovery.rs	a_backup_saved_while_contacts_were_pending_is_said_to_be_before_they_were_told	ADDED	
 monolith-core	crates/monolith-core/tests/recovery.rs	a_backup_whose_kit_was_declined_stays_restoring_and_usable	ADDED	
@@ -1789,6 +1799,7 @@ monolith-core	crates/monolith-core/tests/recovery.rs	the_end_of_the_wait_erases_
 monolith-core	crates/monolith-core/tests/recovery.rs	the_first_round_leaves_out_deleted_contacts_counts_refusals_and_lets_a_new_contact_talk	ADDED	
 monolith-core	crates/monolith-core/tests/recovery.rs	the_marks_of_the_last_backup_are_kept_across_a_restart_and_not_restored	ADDED	
 monolith-core	crates/monolith-core/tests/recovery.rs	the_payload_keeps_only_the_digest_of_a_pending_contact_removed_while_another_waits	ADDED	
+monolith-core	crates/monolith-core/tests/recovery.rs	the_restored_device_makes_no_move_of_its_own_while_contacts_wait	ADDED	
 monolith-core	crates/monolith-core/tests/recovery.rs	the_rotation_is_dropped_whichever_contact_answers_first	ADDED	
 monolith-core	crates/monolith-core/tests/recovery.rs	the_rotation_is_shown_to_a_pending_contact_only_at_a_check_after_the_first_round	ADDED	
 monolith-core	crates/monolith-core/tests/recovery.rs	the_user_who_ends_the_change_of_keys_ends_the_wait	ADDED	
@@ -1797,17 +1808,20 @@ monolith-core	crates/monolith-core/tests/recovery_store.rs	a_conflict_of_the_ide
 monolith-core	crates/monolith-core/tests/recovery_store.rs	a_show_returns_its_update_only_once_shown_is_durable	ADDED	
 monolith-core	crates/monolith-core/tests/recovery_store.rs	adding_again_a_contact_removed_while_another_waits_is_atomic	ADDED	
 monolith-core	crates/monolith-core/tests/recovery_store.rs	confirming_a_recovery_is_atomic	ADDED	
+monolith-core	crates/monolith-core/tests/recovery_store.rs	deleting_an_identity_during_a_recovery_is_atomic	ADDED	
 monolith-core	crates/monolith-core/tests/recovery_store.rs	dismissing_the_notice_of_a_drop_is_atomic	ADDED	
 monolith-core	crates/monolith-core/tests/recovery_store.rs	ending_the_wait_is_atomic	ADDED	
 monolith-core	crates/monolith-core/tests/recovery_store.rs	finishing_a_recovery_on_the_device_is_atomic	ADDED	
 monolith-core	crates/monolith-core/tests/recovery_store.rs	noting_a_backup_saved_is_atomic	ADDED	
 monolith-core	crates/monolith-core/tests/recovery_store.rs	removing_a_pending_contact_while_another_waits_is_atomic	ADDED	
 monolith-core	crates/monolith-core/tests/recovery_store.rs	removing_the_last_pending_contact_is_atomic	ADDED	
+monolith-core	crates/monolith-core/tests/recovery_store.rs	restoring_a_backup_saved_during_a_recovery_is_atomic	ADDED	
 monolith-core	crates/monolith-core/tests/recovery_store.rs	the_end_of_a_mark_on_a_session_of_the_new_keys_is_atomic	ADDED	
 monolith-core	crates/monolith-core/tests/recovery_store.rs	the_end_of_a_show_is_atomic	ADDED	
 monolith-core	crates/monolith-core/tests/recovery_store.rs	the_end_of_the_first_round_is_atomic	ADDED	
 monolith-core	crates/monolith-core/tests/recovery_store.rs	undoing_a_recovery_is_atomic	ADDED	
 monolith-desktop	crates/monolith-desktop/src/print.rs	the_page_says_when_the_sheet_is_destroyed_and_when_it_is_kept	ADDED	
+monolith-desktop	crates/monolith-desktop/tests/bridge.rs	new_connection_keys_of_a_contact_are_confirmed_through_the_bridge_exactly_as_shown	ADDED	
 monolith-storage	crates/monolith-storage/src/v1/tests.rs	a_payload_of_version_3_is_read_and_written_as_version_4	ADDED	
 monolith-storage	crates/monolith-storage/src/v1/tests.rs	a_state_no_recovery_makes_is_refused	ADDED	
 monolith-storage	crates/monolith-storage/src/v1/tests.rs	every_byte_of_the_state_of_a_recovery_is_checked	ADDED	
@@ -1815,6 +1829,9 @@ monolith-storage	crates/monolith-storage/src/v1/tests.rs	the_lists_of_a_recovery
 monolith-storage	crates/monolith-storage/src/v1/tests.rs	the_state_of_a_recovery_is_read_back_as_it_was_written	ADDED	
 monolith-ui-model	crates/monolith-ui-model/src/words.rs	a_count_says_one_and_many_apart	ADDED	
 monolith-ui-model	crates/monolith-ui-model/src/words.rs	the_words_of_a_recovery_name_no_cryptographic_term	ADDED	
+monolith-ui-model	crates/monolith-ui-model/tests/lifecycle.rs	a_conflict_is_not_new_keys_to_confirm	ADDED	
+monolith-ui-model	crates/monolith-ui-model/tests/lifecycle.rs	keys_that_changed_or_went_are_not_confirmed	ADDED	
+monolith-ui-model	crates/monolith-ui-model/tests/lifecycle.rs	new_connection_keys_are_confirmed_only_as_shown_and_only_with_the_box_ticked	ADDED	
 monolith-ui-model	crates/monolith-ui-model/tests/recovery.rs	a_check_asks_for_a_file_and_a_passphrase_changes_nothing_and_forgets_them	ADDED	
 monolith-ui-model	crates/monolith-ui-model/tests/recovery.rs	a_confirmation_given_is_written_then_the_operation_is_asked_again	ADDED	
 monolith-ui-model	crates/monolith-ui-model/tests/recovery.rs	a_removal_says_what_is_kept_of_a_contact_that_waits	ADDED	
@@ -1826,8 +1843,11 @@ monolith-ui-model	crates/monolith-ui-model/tests/recovery.rs	the_end_of_the_wait
 monolith-ui-model	crates/monolith-ui-model/tests/recovery.rs	the_words_of_a_recovery_promise_no_duration	ADDED	
 monolith-ui-model	crates/monolith-ui-model/tests/recovery.rs	the_words_of_the_last_backup_never_call_it_safe_or_up_to_date	ADDED	
 monolith-ui	crates/monolith-ui/tests/views.rs	a_backup_is_asked_for_and_the_last_one_is_described_against_now	ADDED	
+monolith-ui	crates/monolith-ui/tests/views.rs	a_move_or_the_end_says_why_it_waits_while_the_connection_keys_change	ADDED	
 monolith-ui	crates/monolith-ui/tests/views.rs	a_recovery_on_this_device_says_who_is_told_and_asks_before_showing_it	ADDED	
 monolith-ui	crates/monolith-ui/tests/views.rs	an_undone_recovery_lists_what_it_knows_and_says_what_it_cannot_know	ADDED	
+monolith-ui	crates/monolith-ui/tests/views.rs	new_connection_keys_of_a_contact_are_said_in_words_and_confirmed_only_once_ticked	ADDED	
 monolith-ui	crates/monolith-ui/tests/views.rs	removing_or_blocking_a_contact_that_waits_says_what_is_kept_first	ADDED	
 monolith-ui	crates/monolith-ui/tests/views.rs	the_check_of_a_backup_says_what_it_found_and_what_it_cannot_check	ADDED	
+monolith-ui	crates/monolith-ui/tests/views.rs	the_mark_of_new_keys_says_the_words_of_the_model	ADDED	
 monolith-ui	crates/monolith-ui/tests/views.rs	the_questions_of_a_recovery_start_on_the_way_out_and_go_on_only_once_ticked	ADDED	
