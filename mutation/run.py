@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Runs the mutation suite. See README.md in this directory.
 
-Usage: python3 mutation/run.py <phase1|...|phase8|phase7w|phase8w|stage3|stage4_1|all> <workers> [fault id ...]
+Usage: python3 mutation/run.py <phase1|...|phase8|phase7w|phase8w|stage3|stage4_1|stage5a|all> <workers> [fault id ...]
 
 Each fault of faults.py is applied to a copy of the committed HEAD, one at
 a time; the tests of the affected crates run; the file is restored. The
@@ -524,6 +524,7 @@ def run_main():
         "phase8w": faults.PHASE8_WINDOWS,
         "stage3": faults.STAGE3,
         "stage4_1": faults.STAGE4_1,
+        "stage5a": faults.STAGE5A,
     }.get(
         phase,
         faults.PHASE1
@@ -535,7 +536,8 @@ def run_main():
         + faults.PHASE7
         + faults.PHASE8
         + faults.STAGE3
-        + faults.STAGE4_1,
+        + faults.STAGE4_1
+        + faults.STAGE5A,
     )
     # The faults whose code was removed or rewritten (faults.RETIRED) run
     # in no list.

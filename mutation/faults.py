@@ -2730,6 +2730,26 @@ STAGE4_1 = [
            "            let _ = row.new_keys;\n")),
 ]
 
+# Stage 5A, a write that waits for room while the peer writes too
+# (`docs/STAGE5A_TRANSFER_RELIABILITY.md`).
+STAGE5A = [
+    fault("TR1", CORE + "link.rs", "a write that waits for room reads nothing",
+          ("            Some(&mut self.ahead),\n",
+           "            None,\n")),
+    fault("TR2", CORE + "link.rs", "what is read while a write waits passes its limit",
+          ("            let room = MAX_READ_AHEAD.saturating_sub(held).min(READ_CHUNK);\n",
+           "            let room = (2 * MAX_READ_AHEAD).saturating_sub(held).min(READ_CHUNK);\n")),
+    fault("TR3", CORE + "link.rs", "a stream that failed while a write waited is read again",
+          ("            if self.ahead.ended {\n",
+           "            if false {\n")),
+    fault("TR4", CORE + "link.rs", "what was read while a write waited is lost",
+          ("            self.end = self.ahead.take(self.buffer.as_mut_slice());\n",
+           "            let _ = self.ahead.take(self.buffer.as_mut_slice());\n            self.end = 0;\n")),
+    fault("TR5", CORE + "link.rs", "the memory of what was read while a write waited is kept",
+          ("            self.bytes = Vec::new();\n",
+           "            self.bytes.clear();\n")),
+]
+
 
 # Faults that no longer apply. The switch to Protocol v1 (Stage 3) removed
 # the classical code some of them changed; for others the rule moved into
