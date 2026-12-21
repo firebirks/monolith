@@ -4,8 +4,12 @@ This document reports phase B of Stage 4.1: the implementation of
 ADR 0021 and of the design `STAGE4_1_RECOVERY.md`. A device restored
 from a backup now finishes the recovery of an identity with its newest
 sheet on its own, offline included, and tells each contact the identity
-held of the new state only once a check of that contact allows it. It is
-written for whoever checks the work: every claim names the code, the
+held of the new state only once a check of that contact allows it. The
+completion of phase B adds the other side: a contact whose connection
+keys changed, after a recovery or any change of keys it missed, is shown
+the new keys with a code to compare, and its user confirms exactly
+those, in either front end, with the conversation kept. It is written
+for whoever checks the work: every claim names the code, the
 test or the command behind it, and says which of five kinds of evidence
 it rests on:
 
@@ -20,11 +24,15 @@ PQ-2 has not been done, and stays required before Monolith is called fit
 for sensitive communication (`IMPLEMENTATION_PLAN.md` section 5).
 
 Scope, as the owner authorized it on 2026-12-20 (`DESIGN_QUESTIONS.md`
-section 17.12): the whole local implementation on the branch
+sections 17.12 and 17.13): the whole local implementation on the branch
 `implementation/protocol-v1`, its tests, its documents and the review
-archive. Not covered: push, merge, tag, release and Stage 5. Nothing of
-this stage was pushed. The reading of secrets on the Windows command line
-is a separate proposal and is not part of it.
+archive, then the completion of phase B: P-4 (option C), the alignment
+proposals of P-1 and P-2, criterion 15 and the register of sheets, the
+atomicity of T1b and of the deletion of the identity, the record of the
+intermittent failure of the transfer model, and RC27. Not covered: push,
+merge, tag, release and Stage 5. Nothing of this stage was pushed. The
+reading of secrets on the Windows command line is a separate proposal
+and is not part of it.
 
 ## 1. Summary
 
@@ -44,33 +52,59 @@ is a separate proposal and is not part of it.
   `snow`.
 - **The vault**: payload version 4 (section 7). A vault of Stage 4
   (payload 3) is read, and written as version 4 at its first change.
-- **Tests**: 1731 test functions at e723e49; 1711 unchanged, 20 adapted
-  with what they check, 0 removed, 101 added (section 10). The full
-  run on 40bb0ac: 1831 passed, 0 failed, and 3 ignored, the same three
+- **New connection keys at a contact** (verified, sections 8, 9 and
+  15): the core, the runtime, the UI model, the desktop and the command
+  line show a contact whose connection keys changed, with the connection
+  code of the new keys, and confirm exactly the change shown, never on
+  their own. The record and the conversation go on, and the queued
+  messages of both sides are delivered. The same holds for a change of
+  keys outside a recovery and for a card imported for an accepted
+  contact (`PROTOCOL.md` section 11.4, rule 5). Criterion 9 now holds in
+  the front ends too.
+- **A move or the end while keys change** (verified, criterion 30):
+  refused as before, and both front ends now say why before asking for
+  the sheet, and which step ends the change.
+- **A fault of liveness found and fixed** (verified, section 15): a
+  change of connection keys could wait for ever for a contact the user
+  had removed, and one due while the profile was closed did not end when
+  it opened.
+- **Tests**: 1731 test functions at e723e49; 1709 unchanged, 22 adapted
+  with what they check, 0 removed, 121 added (section 10). The full
+  run on 272a8bc: 1851 passed, 0 failed, and 3 ignored, the same three
   as at the end of Stage 4 (section 14).
-- **Mutation** (verified, section 11): 34 faults planted in the new
-  checks; 33 caught, after two gaps in the tests were filled; RC27
-  survives as a second check that no reachable state exercises.
-- **Two open problems** (section 15). P-4 needs the owner's decision
-  before a public beta: a contact the user stopped waiting for cannot,
-  in either front end, accept the new keys it is given. Criterion 9
-  holds at the level of the core. And a property test of the transfers
+- **Atomicity** (verified, section 9, criterion 13): the restore of a
+  backup saved during a recovery (T1b) and the deletion of the identity
+  are now stopped at every write as well, under every crash outcome.
+- **Mutation** (verified, section 11): 47 faults planted in the new
+  checks; 46 caught, each by a test that failed. RC27 survives as a
+  documented second check (33 of the 34 faults of phase B, all 13 of
+  the completion). The first run of the completion found one more gap,
+  a contact in conflict that still held new keys (RC36), filled in
+  272a8bc.
+- **For the owner's approval** (section 6.1): three alignments of
+  normative texts with what is built, none changing a guarantee or a
+  byte on the wire: N1, `PROTOCOL.md` section 19.3 (P-1); N2, ADR 0021
+  item 5 (P-2); N3, `IDENTITY_LIFECYCLE.md` section 8 (P-4). None is
+  applied.
+- **Open, not blocking** (section 15): a property test of the transfers
   of Phase 8 failed once, and has not failed since in 1152 new random
   sequences, on the code of this stage and at e723e49, nor in 243
-  replays of its case; its cause is not found, and it is a condition of
-  the push.
+  replays of its case; its cause is not found. Its evidence is kept, and
+  finding its cause is a mandatory activity of Stage 5 before the first
+  public beta (`IMPLEMENTATION_PLAN.md` section 5).
 - **Manual and pending**: the physical checks of the printed sheet,
   PENDING USER VALIDATION (section 13); the remote CI, after a push the
-  owner authorizes.
+  owner authorizes; PQ-2.
 
 ## 2. State of the repository
 
 - Branch `implementation/protocol-v1`, local. Base of the stage: e723e49
   (end of Stage 4, pushed). Phase A ended at f11c851. Phase B is the
   commits after f11c851: the 18 of the table below, then the commits of
-  the documents. The code is final at 40bb0ac; the commits after it
-  change documents, the regression table and the mutation runner with
-  its list of faults (`mutation/`), and no file that is built.
+  the documents, delivered at 08a9a11 with the code final at 40bb0ac.
+  The completion of phase B is the commits after 08a9a11, in the second
+  table. The code is final at 272a8bc; the commits after it change
+  documents and the regression table, and no file that is built.
 - Nothing was pushed, merged, tagged or released. `baseline-classical`
   is untouched.
 - Every commit has author and committer `firebirks`, and no trailer.
@@ -95,7 +129,24 @@ is a separate proposal and is not part of it.
 | 6224ba7 | 10 to 12 | what removing or blocking a contact that waits says first (section 11.2), in the UI model, the desktop and the command line |
 | 62640f2 | 14 | tests of the cases of section 7 and of a crash at every write |
 | 40bb0ac | 14 | the tests that the targeted mutation showed were missing (section 11) |
-| 0797dbe and the commits after it | 13, 14 | documents, regression table, the mutation runner and its list, this report |
+| 0797dbe, 536bb21, 4ebccb8, 08a9a11 | 13, 14 | documents, regression table, the mutation runner and its list, this report |
+
+The completion of phase B (`DESIGN_QUESTIONS.md` section 17.13):
+
+| Commit | Point of the authorization | What |
+| --- | --- | --- |
+| 12388e5 | P-4 | the core and the runtime: the new connection keys of a contact (`ContactSummary::connection_change`), the connection code of an identity, `confirm_connection_change`, which refuses anything but the change shown |
+| d190b6d | P-4 | a change of connection keys goes on once a contact it waits for is removed, and when the profile opens (section 15) |
+| ed35963 | criterion 15 | a restored device makes no move of its own while contacts wait; a backup saved during a recovery, restored and finished again, meets a later event in conflict |
+| e42f377 | atomicity | the restore of a backup saved during a recovery (T1b) and the deletion of the identity, stopped at every step |
+| ffab0c0 | P-4, P-2 | the UI model and the desktop: the notice, the mark, the details, the review and its confirmation, the connection code of an identity, why a move or the end waits; the fuzz target and a seed |
+| 40ae8e2 | P-4, P-2 | the command line: `contact keys`, the lines of `status`, `contact list`, `contact show`, `identity show`; why `identity move` and `identity end` wait |
+| 7bae11a | P-2 | the row of a move shows no way on while it waits |
+| f665159 | criterion 20 | the faults RC35 to RC47 of the mutation |
+| 7210237 | P-4 | the confirmation through the bridge of the desktop, end to end |
+| bea190c | P-4 | new keys that came with a card imported for an accepted contact, confirmed as shown and nothing else |
+| 272a8bc | P-4, criterion 20 | a contact in conflict that still holds new keys waiting for it shows none, and none can be confirmed (the fault RC36, section 11) |
+| ce3ca35 and the documents after it | all | the design, the decisions, the plan, the regression table and this report |
 
 ## 3. Traceability against f11c851
 
@@ -115,13 +166,20 @@ normative documents after f11c851, and why:
 | `RESOURCE_LIMITS.md` | 0797dbe | section 14.4: the room of the state of a recovery, 6243 bytes per identity and 9 per contact |
 | `THREAT_MODEL.md` | 0797dbe | the used kit with a backup behind it; the stolen backup; L2, L5, L7, L9, L10 and L11 in section 12.1 |
 | `REGRESSION.md`, `regression/stage4_1-tests.tsv` | 0797dbe | section 10 and the table of every test |
+| `STAGE4_1_RECOVERY.md` | ce3ca35 | the completion: section 4.3 (neither the end nor a move is asked while the change of keys runs, and what ends it), 4.5 (the words of the end of the wait), 4.6 (a drop lists one sheet), 4.7 (new connection keys at a contact), case 31 and cases 34 to 37, section 12, criteria 13, 15 and 25 split by what can be reached, criteria 29 and 30 |
+| `DESIGN_QUESTIONS.md` | ce3ca35 | section 17.13, the decisions of the completion |
+| `IMPLEMENTATION_PLAN.md` | ce3ca35 | the row of Stage 4.1; the cause of the intermittent failure of the transfer model, a mandatory activity of Stage 5 |
+| `REGRESSION.md`, `regression/stage4_1-tests.tsv` | after ce3ca35 | the counts and the notes of the completion |
 
 Unchanged since f11c851, as the authorization requires: the primitives,
 the wire formats, the vectors, P12, S77 as an invariant, the Onion
 Service address and every earlier decision. No text of the
 specification was changed by the implementation: the precisions of
 section 6 are within the approved texts, and each is stated for the
-owner.
+owner. The completion changed no normative text: `PROTOCOL.md`, ADR
+0021, `SECURITY_INVARIANTS.md` and `IDENTITY_LIFECYCLE.md` are unchanged
+since 08a9a11, and the three alignments it proposes wait for the owner
+(section 6.1).
 
 ## 4. What was built, by component
 
@@ -185,6 +243,48 @@ seeds `recovered.bin`, `v3_one_identity.bin`, `v3_two_identities.bin`);
 `ui_model_sequence` drives the new commands (seed `recovery.bin`).
 Extended fuzzing is for Stage 5.
 
+**The completion of phase B** (design section 4.7; each behaviour
+verified by the tests of sections 8 and 9):
+
+- `monolith-core`: `api::ConnectionChange`, the new keys of a contact
+  as the user sees them (the connection code, whether they came with a
+  card the user imported, whether the address changes, their key state
+  and epoch); `ContactSummary::connection_change`, read from the pending
+  successor of the record and never given for a contact in conflict or
+  ended; `IdentitySummary::connection_code`, the code of the keys the
+  identity answers with; `Runtime::confirm_connection_change`, which
+  reads the pending successor again, refuses with
+  `CommandError::NotTheChangeShown` anything other than the change
+  shown, and confirms only that credential (`LocalIdentity::confirm_pending`,
+  unchanged since Stage 3). The code is the first 15 bytes of the
+  transport commitment (`PROTOCOL.md` section 11.1) in the base32 of
+  the fingerprints, six groups of four. `runtime.rs`: a change of
+  connection keys is advanced once a record is ended or removed, and
+  when an identity is added at the opening of the profile (section 15).
+- `monolith-runtime`: `Messenger::confirm_connection_change`.
+- `monolith-ui-model`: `ConnectionChangeView`, `IdentityView::connection_code`,
+  the command `ConfirmConnectionChange { contact, shown }`, the failure
+  `NotTheChangeShown`, the flow `Flow::Connection` (its box unticked,
+  ticked only while keys are shown, unticked again when the keys shown
+  change, and the identity read again after `NotTheChangeShown`), the
+  mark `SidebarRow::new_keys` and the words `NEW_KEYS_*`,
+  `CONNECTION_CODE`, `not_while_changing`.
+- `monolith-ui` and `monolith-ui-kit`: the notice in the conversation
+  with "Review", the mark in the list (an icon of a key and the words
+  "new keys to confirm", `RowStatus::NewKeys`), the line and the button
+  in the details of the contact, the review dialog, the connection code
+  in the settings of an identity, and the rows of a move and of the end
+  that say why they wait (P-2); seven scenes (section 12).
+- `monolith-desktop`: the bridge passes the command to the runtime and
+  converts the views.
+- `monolith-cli`: `contact keys <n> <c>` shows the change and confirms
+  it only on `confirm`; `status`, `contact list`, `contact show` and
+  `identity show` say what waits and show the codes; `identity move` and
+  `identity end` say why they wait before asking for the sheet.
+- Fuzzing: `ui_model_sequence` makes views with new keys, opens the
+  review, confirms, answers `NotTheChangeShown`, and checks that the box
+  is ticked only while keys are shown (seed `new_keys.bin`).
+
 ## 5. States and what the user sees
 
 The six states of design section 4.2, in its order of precedence, each
@@ -239,13 +339,24 @@ so that the owner can judge it.
   already hold (verified,
   `the_rotation_is_shown_to_a_pending_contact_only_at_a_check_after_the_first_round`,
   `pages_that_agree_with_the_log_lead_to_the_show_on_the_session_right_after`).
+  The text of section 19.3 and the code differ only in where the
+  successor goes; the completion compared them again and proposes the
+  alignment N1 (section 6.1).
 - **P-2. Ending the identity during a recovery.** RD2 lists the end of
   the identity among the operations that ask for the confirmation. While
   contacts are pending the change of transport keys is in progress, and
-  the core refuses the end of the identity until the change ends, as
-  before. Ending the change while contacts are pending is T9, whose
-  confirmation lists them. So the end of the identity never needs a
-  confirmation of its own.
+  the core refuses the end of the identity, and a move to new keys, until
+  the change ends, as it has since Stage 3 for any change. Ending the
+  change while contacts are pending is T9, whose confirmation lists them.
+  So the end of the identity never needs a confirmation of its own. In
+  phase B the front ends asked for the sheet first and then said
+  "not now"; since the completion both say before anything is asked that
+  the operation waits for the change of connection keys, and which step
+  ends it: the end of the wait while earlier contacts wait, or every
+  contact connecting with the new keys (design section 4.3, criterion
+  30, `words::not_while_changing`). The design, the cases, the criteria
+  and the words follow this; ADR 0021 item 5 still names the end of the
+  identity, and its alignment is proposed as N2 (section 6.1).
 - **P-3. The summary after T9** counts as told only the contacts shown
   before the end of the wait; those still pending are counted as no
   longer waited for.
@@ -263,7 +374,136 @@ so that the owner can judge it.
   are defined in `api.rs`, which a structural test keeps free of any
   type of the protocol (`a_front_end_reaches_no_authority`).
 
-P-4 is an open problem, in section 15.
+- **P-4. New connection keys at a contact**, an open problem of phase B
+  (section 15), decided by the owner as option C and built in the
+  completion: the confirmation through every layer, and the words of the
+  end of the wait that say what the contacts then do (design sections
+  4.5 and 4.7). `IDENTITY_LIFECYCLE.md` section 8 says nothing yet of
+  new connection keys of a contact; N3 proposes the text.
+
+### 6.1 Normative proposals, for the owner's approval
+
+None of these texts is applied. Each aligns a normative text with what
+is built and tested; none changes a byte of a structure or a message, a
+vector, a primitive or a limit, and none weakens a guarantee.
+
+**N1. `PROTOCOL.md` section 19.3: where the successor of a show goes
+(P-1).**
+
+Current text (after the two ways of a check):
+
+> On that session it sends the events after the contact's head, the
+> credential of the new key state and the successor, as on any session
+> after a rotation (section 11.4, step 5); then the contact is no longer
+> pending.
+
+Proposed text:
+
+> On that session it sends the events after the contact's head and the
+> credential of the new key state. The contact that takes them withdraws
+> that session, which it admitted under the key state they supersede
+> (section 11.4, "Following a rotation of the identity"), so the device
+> sends the successor on the session it opens to the contact right after,
+> with the old transport keys and the credential of the new key state, as
+> on any session after a rotation (section 11.4, step 5); then the contact
+> is no longer pending.
+
+- Motivation. Section 11.4 says that following a rotation of the
+  identity the receiver withdraws the sessions admitted as that
+  contact's, and section 11.6 that a credential of a superseded key state
+  opens no session. A contact that takes the events and the credential
+  of the new key state on the session of the check withdraws it before
+  anything else is read there, so a successor sent after them is never
+  taken. Read literally, 19.3 asks for something a contact built to 11.4
+  refuses. The implementation sends the successor where 11.4 lets the
+  contact take it: the session right after, which is already the second
+  way of a show in 19.3 (after pages that agree).
+- Consequences. The contact stops being pending one session later than
+  the current text says: once the successor was written on the session
+  after the check, not once the check carried the events. Until then it
+  holds the new key state with the old transport keys, the keys the
+  device still dials it with (11.4, step 5). If the session after the
+  check fails, the contact stays pending and is shown again at its next
+  check (case 32,
+  `a_show_broken_after_the_contact_took_the_new_state_is_made_again_at_its_next_check`).
+- Guarantees affected. None weakened. The show is still made only at a
+  check after the first round, with `shown` durable before the first
+  byte signed since the restore leaves (ADR 0021 items 3 and 6). The
+  session after the check carries nothing the contact does not hold
+  after the check: the credential of the new key state, and the
+  successor that 11.4 step 5 sends to any contact that has not promoted.
+  Nothing is shown on a session the contact opened.
+- Compatibility. No message, structure or order of bytes changes. A
+  device that sends the successor on the check, as the current text
+  says, loses it and its contact gets it on a later session of the old
+  keys (11.4, step 5); two builds interoperate.
+
+**N2. ADR 0021, decision, item 5: ending the identity (P-2).**
+
+Current text:
+
+> While contacts are pending and nothing was shown, the first operation
+> the user asks for that would show the rotation (exporting the card,
+> adding a contact that is not pending again, ending the identity,
+> ending the wait) waits for the user's confirmation, which says what can
+> then no longer be undone.
+
+Proposed text:
+
+> While contacts are pending and nothing was shown, the first operation
+> the user asks for that would show the rotation (exporting the card,
+> adding a contact that is not pending again, ending the wait) waits for
+> the user's confirmation, which says what can then no longer be undone.
+> The identity is not ended, nor moved to new keys, while its change of
+> transport keys runs, which it does while contacts are pending (item 7):
+> the user ends the wait first, or waits for the change to end.
+
+- Motivation. The core has refused to end an identity, or to move it,
+  while a change of transport keys runs since Stage 3, and a recovery
+  always has a change running while contacts are pending: ending the
+  identity can never be the operation that asks for the confirmation.
+  The list names an operation the user cannot reach there.
+- Consequences. None on behaviour: the code is already so, and the
+  design (section 4.3), the criteria and the words follow the proposed
+  text, since they describe the product.
+- Guarantees affected. None. A pending contact is still shown nothing
+  before the confirmation; the end of the identity, once the change has
+  ended, reaches the contacts as before.
+- Compatibility. Nothing on the wire.
+
+**N3. `IDENTITY_LIFECYCLE.md` section 8: new connection keys of a
+contact (P-4).**
+
+Current text: section 8 ("What the user sees") lists a rotation of a
+contact, a contact in conflict, an abandoned contact, its own identity
+and a restored identity, and says nothing of new connection keys of a
+contact.
+
+Proposed text, a bullet after "An abandoned contact: marked ended.":
+
+> - New connection keys of a contact (`PROTOCOL.md` section 11.4, rule
+>   5): a notice on the contact that stays until the user confirms them,
+>   or until they no longer wait; the connection code of the new keys, to
+>   compare with the one the contact's device shows for its identity;
+>   confirming takes exactly the keys shown, and closing or postponing
+>   confirms nothing. Meanwhile messages wait on both sides. A contact in
+>   conflict is never shown as new keys to confirm.
+
+the bullet of its own identity ending "(section 5.3); and the connection
+code of the keys it answers with, which its contacts compare when they
+confirm new keys of it.", and the bullet of a restored identity ending
+"; once the user ends the wait, each contact still waiting confirms the
+new connection keys on its own device."
+
+- Motivation. Stage 4.1 exposes the confirmation that `PROTOCOL.md`
+  section 11.4 rule 5 requires and that ADR 0021 item 7 says the users
+  of the contacts make. Section 8 is the user's side of the
+  specification; without these words it reads as if a change of keys of
+  a contact were never shown.
+- Consequences. None on behaviour; the text follows the product.
+- Guarantees affected. None: rule 5 is the guarantee, and these words
+  say how the user meets it.
+- Compatibility. Nothing on the wire.
 
 ## 7. The vault: changes and compatibility
 
@@ -322,6 +562,8 @@ of evidence. The tests are named by file:
   `lifecycle.rs`;
 - `views`: `crates/monolith-ui/tests/views.rs`;
 - `cli`: `crates/monolith-cli/src/user.rs`;
+- `bridge`: `crates/monolith-desktop/tests/bridge.rs` (the bridge of the
+  desktop against runtimes on the simulated network);
 - `v1`: `crates/monolith-storage/src/v1/tests.rs`.
 
 Every test named here passed in the full run of section 14. `identity`
@@ -359,15 +601,21 @@ is the module of tests in `crates/monolith-core/src/identity.rs`.
 | 28 | a restart during the round: it begins again; nothing shown before it is over | `rec::a_restart_during_the_first_round_begins_it_again` | verified |
 | 29 | the only pending contact deleted, then added again: T8, nothing kept, the dialog says so first; added again with no confirmation | `rec::the_deletion_of_the_last_pending_contact_ends_the_recovery`, `rec::no_confirmation_is_due_without_a_contact_pending_or_once_one_was_shown`; the dialog: `model::a_removal_says_what_is_kept_of_a_contact_that_waits`, `views::removing_or_blocking_a_contact_that_waits_says_what_is_kept_first`, the CLI test of case 20 | verified |
 | 30 | a pending contact blocked while another is pending, unblocked, added again: pending again (R) | `rec::a_pending_contact_removed_while_another_waits_leaves_only_a_digest_and_is_pending_again` (the block path) | verified |
-| 31 | dropped after more than 16 sheets or 32 backups: the most recent listed, the earlier counted | `rec::a_drop_after_thirty_three_backups_lists_the_last_thirty_two_and_counts_the_first`, `v1::the_lists_of_a_recovery_keep_the_most_recent_and_count_the_others`, `views::an_undone_recovery_lists_what_it_knows_and_says_what_it_cannot_know`; more than one sheet before a drop cannot happen through the transitions (section 9, criterion 25) | verified (backups end to end; sheets at the level of the vault and of the words) |
+| 31 | dropped after more than 32 backups: the most recent listed, the earlier counted; more than one sheet cannot precede a drop | `rec::a_drop_after_thirty_three_backups_lists_the_last_thirty_two_and_counts_the_first`, `v1::the_lists_of_a_recovery_keep_the_most_recent_and_count_the_others`, `views::an_undone_recovery_lists_what_it_knows_and_says_what_it_cannot_know`; why a second sheet cannot precede a drop: criterion 15 (section 9) | verified (backups end to end; sheets at the level of the vault and of the words) |
 | 32 | a show whose session breaks after the contact took the new state: pending; its next check gives pages with the rotation; shown again, then no longer pending | `rec::a_show_broken_after_the_contact_took_the_new_state_is_made_again_at_its_next_check` (a break before the successor, then one after it), `store::the_end_of_a_show_is_atomic`, `store::a_show_returns_its_update_only_once_shown_is_durable` | verified |
 | 33 | pages that hold this device's rotation and a later move (L10): not taken; pending; nothing shown; the status says so | `rec::a_later_move_made_elsewhere_is_not_taken_and_shows_nothing` | verified |
+| 34 | a contact that was pending, after the end of the wait, back online: the change shown, with the code the identity shows; postponed, then after a restart, still waiting, nothing delivered either way; a change other than the one shown refused with nothing changed; confirmed as shown: the same record, still verified, and the same conversation; the queued messages of both sides delivered, and new ones | core and runtime: `fe::a_contact_no_longer_waited_for_confirms_the_new_keys_and_the_conversation_goes_on`; desktop: `bridge::new_connection_keys_of_a_contact_are_confirmed_through_the_bridge_exactly_as_shown` (the bridge against a runtime: the change in the snapshot, a wrong one refused, the right one confirmed, the record kept, the message of the contact received), `views::new_connection_keys_of_a_contact_are_said_in_words_and_confirmed_only_once_ticked`, `views::the_mark_of_new_keys_says_the_words_of_the_model`; UI model: `model-life::new_connection_keys_are_confirmed_only_as_shown_and_only_with_the_box_ticked`, `model-life::keys_that_changed_or_went_are_not_confirmed`; CLI: `cli::new_connection_keys_are_reviewed_and_confirmed_only_when_typed` | verified |
+| 35 | a change of connection keys ended by force outside a recovery, missed by a contact: the same as 34 | `fe::new_keys_of_a_change_ended_without_a_recovery_are_confirmed_the_same_way` (the change begun through the core, as the product begins one only at the end of a recovery; everything else through the runtime) | verified |
+| 36 | a newer card imported for an accepted contact: the keys wait as keys from a card, the import confirms nothing; the same confirmation, which says they came with a card | `fe::new_keys_from_a_card_imported_for_an_accepted_contact_are_confirmed_the_same_way`, `fe::the_end_of_the_wait_lists_the_pending_contacts_and_reaches_them_with_the_new_keys` (after the end of the wait: the same keys, now from the card, and nothing delivered); the words: the scene `dialog-new-keys-card` and `views::new_connection_keys_of_a_contact_are_said_in_words_and_confirmed_only_once_ticked` | verified |
+| 37 | a move to new keys or the end of the identity while the change of connection keys runs: refused with nothing written; the front ends say why and what ends the change before asking for the sheet | core: `rec::the_restored_device_makes_no_move_of_its_own_while_contacts_wait` (a move, `NotNow`, log, credential, records and kit unchanged), `rec::a_pending_contact_is_given_the_backup_party_and_nothing_newer` (the end, `NotNow`); desktop: `views::a_move_or_the_end_says_why_it_waits_while_the_connection_keys_change`, the scenes `settings-changing` and `settings-telling`; CLI: `cli::moving_or_ending_waits_for_a_change_of_keys_and_says_what_ends_it` | verified |
 
 Seven tests were added for cases that no test showed when the matrix
 was first drawn up (11, 14, 15, 16, 17, 32, and criterion 15), and four
 crash tests for writes that `recovery_store.rs` did not cover yet (R,
-T5, T5b, T6b). None of them found a defect of the code. Two of the crash
-tests failed at first through their own harness, and were fixed there:
+T5, T5b, T6b). None of them found a defect of the code. The completion
+added the cases 34 to 37 and their tests; the work on P-2 and P-4 found
+the fault of liveness of section 15. Two of the crash tests failed at
+first through their own harness, and were fixed there:
 the operation of the T5 test held only the identity of its node, so the
 installation closed under it, and the T5b test read a confirmation as
 done without the result of the write that records it (section 15).
@@ -389,26 +637,28 @@ is `crates/monolith-ui-model/src/words.rs`.
 | 6 | the confirmation: asked before every operation it covers, only while contacts are pending and nothing was shown; declined, byte for byte the same and nothing sent; confirmed, `shown` durable, no second question; not preselected | `rec::an_operation_that_would_show_the_new_state_waits_for_the_confirmation`, `rec::an_operation_refused_for_the_confirmation_leaves_the_vault_byte_for_byte_the_same` (vault and kits file, and no dial), `rec::no_confirmation_is_due_without_a_contact_pending_or_once_one_was_shown`, `rec::the_confirmation_is_kept_across_a_restart`, `store::confirming_a_recovery_is_atomic`; `model::an_operation_that_would_show_the_new_state_asks_first_and_not_now_sends_nothing`, `model::a_confirmation_given_is_written_then_the_operation_is_asked_again`; `views::the_questions_of_a_recovery_start_on_the_way_out_and_go_on_only_once_ticked` (box unticked, Enter on "Not now"); `cli::a_recovery_with_a_contact_waiting_asks_yes_before_it_shows_and_before_it_stops_waiting` (`no`, an empty line and the end of the input stop) | verified |
 | 7 | the first round: one counted attempt each, refusals and silences included; none while Tor is not ready; deleted contacts leave it; a restart begins it again; a new contact talks while it runs | `rec::the_rotation_is_shown_to_a_pending_contact_only_at_a_check_after_the_first_round`, `rec::the_first_round_leaves_out_deleted_contacts_counts_refusals_and_lets_a_new_contact_talk`, `fe::the_first_round_counts_no_attempt_while_tor_is_not_ready`, `rec::a_restart_during_the_first_round_begins_it_again`, `store::the_end_of_the_first_round_is_atomic` | verified |
 | 8 | deletion: the digest and nothing else in the payload; added again, pending with no confirmation, digest gone; the last one takes the credential, the record, the salt and every digest in one write | `rec::the_payload_keeps_only_the_digest_of_a_pending_contact_removed_while_another_waits` (searched in the plaintext of the vault), `rec::a_pending_contact_removed_while_another_waits_leaves_only_a_digest_and_is_pending_again`, `rec::the_deletion_of_the_last_pending_contact_ends_the_recovery`, `store::removing_a_pending_contact_while_another_waits_is_atomic`, `store::removing_the_last_pending_contact_is_atomic`, `store::adding_again_a_contact_removed_while_another_waits_is_atomic` | verified |
-| 9 | the end of the wait: offered only while contacts are pending; lists them; one write erases the old keys, the credential, the salt and the digests; the contacts get the new keys as a pending successor or by a fetch with the card; started only by the user | `model::the_end_of_the_wait_needs_the_box_and_a_contact_waiting`, `model::the_end_of_the_wait_goes_back_to_the_details_once_nobody_waits`, `fe::the_end_of_the_wait_lists_the_pending_contacts_and_reaches_them_with_the_new_keys`, `rec::the_end_of_the_wait_erases_the_old_keys_the_backup_credential_the_salt_and_the_digests` (searched in the payload), `store::ending_the_wait_is_atomic`, `rec::a_contact_no_longer_waited_for_gets_the_new_keys_for_its_user_to_confirm`; not started by itself: `rec::the_change_of_keys_never_ends_by_itself_while_a_contact_is_pending`, and the only callers of `finish_change(_, true)` are the user's command `Runtime::finish_key_change` and the developer command `change force-finish` (deduced from the code) | verified in the core; incomplete in the front ends (P-4, section 15) |
+| 9 | the end of the wait: offered only while contacts are pending; lists them; one write erases the old keys, the credential, the salt and the digests; the contacts get the new keys as a pending successor or by a fetch with the card; started only by the user | `model::the_end_of_the_wait_needs_the_box_and_a_contact_waiting`, `model::the_end_of_the_wait_goes_back_to_the_details_once_nobody_waits`, `fe::the_end_of_the_wait_lists_the_pending_contacts_and_reaches_them_with_the_new_keys`, `rec::the_end_of_the_wait_erases_the_old_keys_the_backup_credential_the_salt_and_the_digests` (searched in the payload), `store::ending_the_wait_is_atomic`, `rec::a_contact_no_longer_waited_for_gets_the_new_keys_for_its_user_to_confirm`, and in both front ends the confirmation of those keys by the contact's user (criterion 29) and the words of the end of the wait that say so (`words::END_WAIT`, design section 4.5); not started by itself: `rec::the_change_of_keys_never_ends_by_itself_while_a_contact_is_pending`, and the only callers of `finish_change(_, true)` are the user's command `Runtime::finish_key_change` and the developer command `change force-finish` (deduced from the code) | verified (the front ends since the completion; in phase B, P-4 of section 15) |
 | 10 | the six states: from the stored state alone, exactly one, each with its words, none before its write | `model::each_state_of_a_recovery_has_its_notice_from_the_stored_state_alone`; the states are read from what the runtime reads from the vault, and the crash tests of `store` find each write whole or not at all | verified |
 | 11 | the drop: the notice survives a restart until dismissed; the lists; no word to destroy another sheet while undoable; the check says a backup holds the undone recovery | `rec::a_drop_takes_its_salt_digests_and_new_keys_out_of_the_payload_and_its_notice_survives_a_restart`, `store::dismissing_the_notice_of_a_drop_is_atomic`, `rec::a_later_event_found_before_anything_was_shown_undoes_the_recovery`, `rec::the_check_says_a_backup_holds_a_recovery_undone_on_this_device`; the words: `print::the_page_says_when_the_sheet_is_destroyed_and_when_it_is_kept`, the scene `recovery-sheet` in the view tests, the CLI test of criterion 1 (no `SHEET_DESTROY_OLD` while the recovery can be undone) | verified |
-| 12 | cases 19 and 26: T1b never drops; a pending contact on a session of the new keys is no longer pending | `rec::a_backup_saved_while_contacts_are_pending_keeps_them_pending` (the restored device counts the rotation as shown, so a later event is T6b), `rec::a_pending_contact_given_the_new_card_is_no_longer_pending_once_it_dials_the_new_keys`, `store::the_end_of_a_mark_on_a_session_of_the_new_keys_is_atomic` | verified |
-| 13 | a crash at each write of section 4 | `store`: T4, the confirmation, D, R, T8, T9, the end of the first round, the marks of a backup, T6a, T6b, the dismissal of a drop, `shown` at a show, T5 and T5b, each stopped at every step under every crash outcome; T1b is the restore of a backup, which writes a new vault as one file through the path of Stage 4, and the deletion of the identity is the write of Stage 3: neither is stopped at every step here | verified for 14 writes; incomplete for T1b and the deletion of the identity (deduced from the code) |
+| 12 | cases 19 and 26: T1b never drops; a pending contact on a session of the new keys is no longer pending | `rec::a_backup_saved_while_contacts_are_pending_keeps_them_pending` (the restored device counts the rotation as shown, so a later event is T6b), `rec::a_backup_saved_during_a_recovery_restored_again_meets_a_later_event_in_conflict` (a backup of a recovery restored and finished again with the sheet the first device made: a later event at a pending contact is T6b, both contacts pending, no drop), `rec::a_pending_contact_given_the_new_card_is_no_longer_pending_once_it_dials_the_new_keys`, `store::the_end_of_a_mark_on_a_session_of_the_new_keys_is_atomic` | verified |
+| 13 | a crash at each write of section 4 | `store`: T4, the confirmation, D, R, T8, T9, the end of the first round, the marks of a backup, T6a, T6b, the dismissal of a drop, `shown` at a show, T5 and T5b, each stopped at every step under every crash outcome; since the completion also T1b, `store::restoring_a_backup_saved_during_a_recovery_is_atomic` (a backup saved during a recovery, restored and stopped at each of the 21 steps of its write under each of the 4 outcomes: either the profile is found whole, as the backup holds it, or nothing is found, or a new vault that does not authenticate is reported and left as it is, by `STORAGE.md` section 3.5, with no vault beside it; in a run with a temporary print, 62, 16 and 6 of the 84 runs), and the deletion of the identity during a recovery, `store::deleting_an_identity_during_a_recovery_is_atomic` (found as before, with its kit in the kits file, or as after, with no identity and no kit) | verified for 16 writes; the report of an interrupted restore is a residual limit (section 16) |
 | 14 | after T4: only the new keys answer; a new contact gets a card of them; a pending contact is checked with the backup party, shown with the old-keys party after pages, promotes the new keys at its next session; fetches under the old keys refused while contacts are pending, under the new ones answered | `rec::a_backup_restored_with_no_contact_reached_is_finished_on_the_device`, `rec::a_pending_contact_is_given_the_backup_party_and_nothing_newer`, `rec::pages_that_agree_with_the_log_lead_to_the_show_on_the_session_right_after`, `rec::a_pending_contact_given_the_new_card_is_no_longer_pending_once_it_dials_the_new_keys`, `rec::no_fetch_under_the_old_keys_is_answered_while_contacts_are_pending` | verified |
-| 15 | T6a after a second move and after the switch: everything since the restore dropped; the backup's keys again | `rec::a_drop_after_two_later_moves_returns_to_the_keys_of_the_backup`, `rec::a_later_event_found_before_anything_was_shown_undoes_the_recovery`, `rec::a_drop_takes_its_salt_digests_and_new_keys_out_of_the_payload_and_its_notice_survives_a_restart` | verified |
+| 15 | T6a after the switch, by where the moves after the backup were made: (a) moves of the lost device after the backup, one or two: everything since the restore dropped, the backup's keys again; (b) moves of the restored device after T4: none can be made while a drop is possible; (c) a backup saved during the recovery and restored (T1b), finished again with the sheet the first device made: two sheets listed, a later event at a pending contact is T6b, never a drop | (a) `rec::a_drop_after_two_later_moves_returns_to_the_keys_of_the_backup`, `rec::a_later_event_found_before_anything_was_shown_undoes_the_recovery`, `rec::a_drop_takes_its_salt_digests_and_new_keys_out_of_the_payload_and_its_notice_survives_a_restart`; (b) `rec::the_restored_device_makes_no_move_of_its_own_while_contacts_wait` (`NotNow`; the log, the credential, the records, the kit and the pending contacts unchanged); unreachable because a drop needs a pending contact, a pending contact keeps the change of keys of T4 running (`rec::the_change_of_keys_never_ends_by_itself_while_a_contact_is_pending`), and no move is made while a change runs (`rotates` in `identity.rs`, deduced from the code); (c) `rec::a_backup_saved_during_a_recovery_restored_again_meets_a_later_event_in_conflict` | (a) and (c) verified; (b) the refusal verified, the unreachability deduced from the code |
 | 16 | cases 4, 5, 7, 9, 10, 12, 13 and 15 as section 7 says; the existing tests stay green | section 8; section 10 (0 removed, every unchanged and adapted test passes) | verified |
 | 17 | readiness: the marks follow every change; the words of the last backup carry the sentence of section 10 and never call it safe or up to date; the request after each change of keys, kept when postponed; the check writes nothing, dials nothing, says what it checked and what it cannot | `rec::the_marks_of_the_last_backup_are_kept_across_a_restart_and_not_restored`, `rec::a_backup_saved_while_contacts_were_pending_is_said_to_be_before_they_were_told`, `fe::the_last_backup_is_described_against_the_state_now`, `store::noting_a_backup_saved_is_atomic`; words: `model::the_words_of_the_last_backup_never_call_it_safe_or_up_to_date`, `views::a_backup_is_asked_for_and_the_last_one_is_described_against_now`; request: `fe::the_end_of_the_wait_lists_the_pending_contacts_and_reaches_them_with_the_new_keys` (postponed, asked again at the end of the change), `model::later_and_the_dismissals_are_commands_of_their_own`; check: `fe::the_check_of_the_material_writes_and_dials_nothing_and_no_file_name_is_kept`, `fe::the_check_of_a_backup_and_a_sheet_records_nothing`, `model::a_check_asks_for_a_file_and_a_passphrase_changes_nothing_and_forgets_them`, `views::the_check_of_a_backup_says_what_it_found_and_what_it_cannot_check`, `cli::a_backup_and_a_sheet_are_checked_against_the_device_with_nothing_changed` | verified |
 | 18 | the vault: payload 3 read and written as 4 at the first change, left as 3 otherwise; payload 4; a full vault refuses the recovery with nothing signed; fuzz seeds for both | `v1::a_payload_of_version_3_is_read_and_written_as_version_4`, `identities::a_vault_of_stage_4_is_left_as_it_is_until_its_first_change`, `v1::the_state_of_a_recovery_is_read_back_as_it_was_written`, `v1::every_byte_of_the_state_of_a_recovery_is_checked`, `identity.rs::a_full_vault_refuses_the_recovery_with_nothing_signed`; fuzz seeds of `vault_payload` (`recovered.bin`, `v3_one_identity.bin`, `v3_two_identities.bin`), run by `tests/fuzz-seeds.sh` | verified |
 | 19 | no change to the vectors, wire formats or primitives; no `snow`; no `unsafe`; Rust 1.87 | section 14: the vectors unchanged since e723e49 and 9520cef, with their SHA-256; no `snow` in either lock file; no `unsafe`; `cargo +1.87` checks and tests the workspace. `monolith-protocol`, `monolith-session`, `monolith-identity` and `monolith-tor` are unchanged since e723e49 (`git diff --stat` empty): the wire formats and primitives are those of Stage 3 | verified |
-| 20 | targeted mutation of the new checks: every mutant caught | section 11: 33 of 34 caught; RC27 survives as a second check, the two guards before it each caught | verified, except RC27 (a second check, section 11) |
+| 20 | targeted mutation of the new checks: every mutant caught | section 11: 47 faults, RC1 to RC47, in four runs; 46 caught, each by a test that failed; RC27 survives as a second check, a documented exception kept with its guard (33 of the 34 faults of phase B, all 13 of the completion); runs 1 and 3 each found a gap in the tests, filled in 40bb0ac and 272a8bc | verified; RC27 a documented exception |
 | 21 | the full local checks of Stage 4; the remote CI once the push is authorized; the report and the review archive | section 14 (local checks, all passed); section 19 (archive, its manifest checked once written); the remote CI: deferred, no push was authorized | verified locally; the remote CI deferred |
 | 22 | the life of a digest | made only while another stays pending and removed when added again: `rec::a_pending_contact_removed_while_another_waits_leaves_only_a_digest_and_is_pending_again`, `rec::the_payload_keeps_only_the_digest_of_a_pending_contact_removed_while_another_waits`; gone after T8, T9, T6a and the deletion of the identity: the same test, `rec::the_end_of_the_wait_erases_the_old_keys_the_backup_credential_the_salt_and_the_digests`, `rec::a_drop_takes_its_salt_digests_and_new_keys_out_of_the_payload_and_its_notice_survives_a_restart`, `rec::a_digest_survives_a_restart_and_a_backup_restored_and_goes_with_the_identity`; kept across T6b: `rec::a_new_contact_shown_first_leaves_the_identity_in_conflict_and_it_goes_on_with_that_contact`; across a restart and T1b: `rec::a_digest_survives_a_restart_and_a_backup_restored_and_goes_with_the_identity` | verified |
 | 23 | the status of each earlier contact: each only after its write; "Update sent" only once the successor was written; "Confirmed" only after a session with the new keys | `rec::each_earlier_contact_says_where_it_stands`, `rec::a_show_broken_after_the_contact_took_the_new_state_is_made_again_at_its_next_check` (pending until the successor is recorded) | verified |
 | 24 | the milestones told apart, each from its stored state; nothing called erased while the payload holds it | `model::each_state_of_a_recovery_has_its_notice_from_the_stored_state_alone`, `fe::the_end_of_the_wait_lists_the_pending_contacts_and_reaches_them_with_the_new_keys` (the end of the wait, then the end of the change and the request); the erasure is said by `END_WAIT_DONE` once the write of T9 returned and by `TELLING_DONE` from the stored summary, and that write erases it (`rec::the_end_of_the_wait_erases_the_old_keys_the_backup_credential_the_salt_and_the_digests`) | verified |
-| 25 | the lists of a drop with 17 sheets and 33 backups: 16 and 32 kept, the earlier counted, the notice says so; times strictly increase | `v1::the_lists_of_a_recovery_keep_the_most_recent_and_count_the_others` (17 sheets, 33 backups, strictly increasing, a time that does not increase ignored), `rec::a_drop_after_thirty_three_backups_lists_the_last_thirty_two_and_counts_the_first` (end to end), `views::an_undone_recovery_lists_what_it_knows_and_says_what_it_cannot_know` (the notice says how many are not listed). Found while writing the end-to-end test: a drop can never list more than one sheet. A sheet is listed only at T4, a second one needs T1b, and T1b counts the rotation as shown, which rules out a drop. The bound of 16 sheets holds in the vault and in the words, and no sequence of transitions reaches it | verified (the sheets at the level of the vault and of the words) |
+| 25 | the lists of a drop, by what can be reached: backups, 33 since the restore, the 32 most recent listed and the earlier one counted, end to end; sheets, 17 in the record of the vault, the 16 most recent kept and the earlier one counted, at the level of the vault and of the words; the notice says how many are not listed; times strictly increase | backups end to end: `rec::a_drop_after_thirty_three_backups_lists_the_last_thirty_two_and_counts_the_first`; the record of the vault, 17 sheets and 33 backups, strictly increasing, a time that does not increase ignored: `v1::the_lists_of_a_recovery_keep_the_most_recent_and_count_the_others`; the words: `views::an_undone_recovery_lists_what_it_knows_and_says_what_it_cannot_know` (the notice says how many are not listed). A drop lists one sheet only: a second needs a move of the restored device or a restore of a backup saved during the recovery, and neither can end in a drop (criterion 15) | verified: backups end to end; sheets at the level of the vault and of the words, not end to end, since no sequence of transitions reaches more than one |
 | 26 | no file name or path in the payload | `fe::the_check_of_the_material_writes_and_dials_nothing_and_no_file_name_is_kept` (a backup saved under a recognizable folder and name; neither in the vault nor in the backup, in UTF-8 and UTF-16) | verified |
 | 27 | the times of the first round are theoretical bounds; no word promises a duration | design section 4.2 point 3.4 (the bounds and their conditions); `model::the_words_of_a_recovery_promise_no_duration` | verified |
 | 28 | the printed page: its instructions; the bytes of the QR code and the typed code unchanged; the physical checks | `print::the_page_says_when_the_sheet_is_destroyed_and_when_it_is_kept`; the bytes: the existing tests of the sheet and its vectors, unchanged and passing, and the vectors' SHA-256 (section 14); the physical checks of `CHECKLIST_IT.md`: manual, PENDING USER VALIDATION (section 13) | verified; manual part PENDING USER VALIDATION |
+| 29 | new connection keys at a contact (cases 34 to 36), through the public interfaces of the runtime and of both front ends: shown after the end of the wait with the contact back online; postponed and after a restart still waiting, nothing delivered; a change other than the one shown refused with nothing changed; confirmed as shown, the record and the conversation go on and the queued messages of both sides are delivered; the same outside a recovery and for a card imported for an accepted contact; a contact in conflict never shown as new keys; not preselected | the tests of cases 34 to 36 (section 8); conflict: `fe::a_contact_in_conflict_shows_the_two_events_and_can_only_be_removed` (no change shown, confirmation refused with `ContactEnded`), `fe::a_contact_in_conflict_with_new_keys_waiting_shows_none_and_none_can_be_confirmed` (a conflict that reaches a record whose new keys still wait in it: none shown, and the exact keys that wait refused with `ContactEnded`, the record still in conflict), `model-life::a_conflict_is_not_new_keys_to_confirm`; not preselected: `views::new_connection_keys_of_a_contact_are_said_in_words_and_confirmed_only_once_ticked` (box unticked, the button does nothing until it is ticked, the focus and Enter on "Not now"), `model-life::new_connection_keys_are_confirmed_only_as_shown_and_only_with_the_box_ticked` (closing confirms nothing), `cli::new_connection_keys_are_reviewed_and_confirmed_only_when_typed` (`yes`, an empty line and the end of the input leave the keys waiting) | verified |
+| 30 | a move to new keys and the end of the identity while a change of connection keys runs (case 37): refused by the core with nothing written; both front ends say why before asking for anything, and which step ends the change | the tests of case 37 (section 8); the words: `words::NOT_WHILE_TELLING`, `words::NOT_WHILE_MOVING` through `words::not_while_changing` | verified |
 
 ## 10. Regressions
 
@@ -418,27 +668,33 @@ by file, blanks aside, as for Stage 4 (`REGRESSION.md` section 10).
 
 | Package | At e723e49 | Unchanged | Adapted | Removed | Added |
 | --- | --- | --- | --- | --- | --- |
-| `monolith-cli` | 17 | 16 | 1 | 0 | 3 |
-| `monolith-core` | 489 | 478 | 11 | 0 | 74 |
-| `monolith-desktop` | 80 | 79 | 1 | 0 | 1 |
+| `monolith-cli` | 17 | 16 | 1 | 0 | 5 |
+| `monolith-core` | 489 | 478 | 11 | 0 | 85 |
+| `monolith-desktop` | 80 | 79 | 1 | 0 | 2 |
 | `monolith-identity` | 118 | 118 | 0 | 0 | 0 |
 | `monolith-protocol` | 276 | 276 | 0 | 0 | 0 |
 | `monolith-runtime` | 5 | 5 | 0 | 0 | 0 |
 | `monolith-session` | 168 | 168 | 0 | 0 | 0 |
 | `monolith-storage` | 104 | 101 | 3 | 0 | 5 |
 | `monolith-tor` | 68 | 68 | 0 | 0 | 0 |
-| `monolith-ui` | 150 | 149 | 1 | 0 | 6 |
+| `monolith-ui` | 150 | 147 | 3 | 0 | 9 |
 | `monolith-ui-kit` | 148 | 148 | 0 | 0 | 0 |
-| `monolith-ui-model` | 108 | 105 | 3 | 0 | 12 |
-| all | 1731 | 1711 | 20 | 0 | 101 |
+| `monolith-ui-model` | 108 | 105 | 3 | 0 | 15 |
+| all | 1731 | 1709 | 22 | 0 | 121 |
 
-The 20 adapted tests, each with its note in the table:
+Of these, the completion of phase B added 20 tests (11 in
+`monolith-core`, 2 in `monolith-cli`, 1 in `monolith-desktop`, 3 in
+`monolith-ui`, 3 in `monolith-ui-model`) and adapted 2 more, both in
+`monolith-ui`. The 22 adapted tests, each with its note in the table:
 
 - seven follow a function that gained an argument (`snapshot`,
   `delete_keeping`, `presented_state_on`, the initiator of a link), with
   the same assertions;
 - two build values with the new fields (a stored identity, the view of a
   contact), with the same assertions;
+- two views of the settings are drawn in a window 2400 pixels tall where
+  it was 2000, since each identity now shows its connection code, with
+  the same assertions (the completion);
 - two assert the words that replace `FINISH_NONE`, which said that a
   contact must answer, and one lists every new sentence among the words
   that must be plain ASCII;
@@ -452,6 +708,9 @@ The 20 adapted tests, each with its note in the table:
   wait. One test of the UI model was renamed for the same reason
   (`a_recovery_needs_a_contact_reached_and_shows_the_new_sheet_once_finished`,
   now `a_recovery_finishes_with_or_without_a_contact_and_shows_the_new_sheet_once_finished`).
+  One of the four, `a_contact_in_conflict_shows_the_two_events_and_can_only_be_removed`,
+  also asserts since the completion that a contact in conflict shows no
+  new connection keys and that none can be confirmed for it.
 No test was removed, and no check was weakened to pass: each adapted
 test keeps its assertions or replaces them with the behaviour the
 approved texts give.
@@ -466,7 +725,7 @@ helper does changed.
 
 | Metric | End of Stage 4 (e723e49) | Now | Class |
 | --- | --- | --- | --- |
-| Test functions | 1731 | 1832 | improvement in count |
+| Test functions | 1731 | 1852 | improvement in count |
 | Packages in `Cargo.lock` | 460 | 460 | unchanged |
 | Packages in `fuzz/Cargo.lock` | 90 | 90 | unchanged |
 | Dependencies of `monolith-runtime` | | `zeroize` added, already in the workspace | neutral |
@@ -474,7 +733,7 @@ helper does changed.
 | Vault | payload 3 | payload 4; 3 read | expected |
 | CPU time, memory, binary size, latency | not yet measured | not yet measured | not yet measured (Stage 5) |
 
-In the full run of section 14, on 40bb0ac, every test passed, the
+In the full run of section 14, on 272a8bc, every test passed, the
 unchanged and the adapted tests of the table and the added ones; three
 were ignored, as at the end of Stage 4 (two need the private Tor
 network, one is a measurement). The intermittent failure of section 15,
@@ -483,28 +742,47 @@ seen once in an earlier run, is a test of Phase 8 that is unchanged
 
 ## 11. Targeted mutation
 
-`mutation/faults.py` has the list `STAGE4_1`: 34 faults, RC1 to RC34,
+`mutation/faults.py` has the list `STAGE4_1`: 47 faults, RC1 to RC47,
 each a single change to a check of this stage (`mutation/README.md`,
-section "Stage 4.1 of Protocol v1"). For each fault the runner applied
-it to a clean worktree of the commit under test and ran the test
-targets that check the recovery: the library and the tests `recovery`,
-`lifecycle` and `lifecycle_front_end` of `monolith-core`, the tests of
-`monolith-ui-model` and `monolith-cli`, and the library of
-`monolith-storage`; two jobs, two test threads. A fault is caught when a
-test fails or the run passes three times the time of the unmodified run
-(at least 900 s). Verified, on Windows x86_64, on a machine shared with
-other work, on 2026-12-20:
+section "Stage 4.1 of Protocol v1"). RC1 to RC34 plant faults in the
+checks of phase B; RC35 to RC47, in those of the completion: the
+confirmation of new connection keys in the runtime, the UI model, the
+desktop and the command line (RC35 to RC38, RC41 to RC45, RC47), the
+change of keys that goes on once a contact is removed or the profile
+opens (RC39, RC40), and a move or the end that waits for it (RC46). For
+each fault the runner applied it to a clean worktree of the commit
+under test and ran the test targets that check the recovery: the
+library and the tests `recovery`, `lifecycle` and `lifecycle_front_end`
+of `monolith-core`, the tests of `monolith-ui-model` and `monolith-cli`,
+the library of `monolith-storage`, and, for RC47, the test `views` of
+`monolith-ui` with the fixtures; two jobs, two test threads. A fault is
+caught when a test fails or the run passes three times the time of the
+unmodified run (at least 900 s). Verified, on Windows x86_64, on a
+machine shared with other work, on 2026-12-20 (runs 1 to 3) and
+2026-12-21 (run 4):
 
 | Run | Commit | Faults | Caught | Survived |
 | --- | --- | --- | --- | --- |
 | 1 | 62640f2 | RC1 to RC32 | 29, each by a test that failed | RC3, RC4, RC27 |
 | 2 | 40bb0ac | RC3, RC4, RC27, RC33, RC34 | RC3, RC4, RC33, RC34, each by a test that failed | RC27, a second check |
+| 3 | f665159 | RC35 to RC38 | RC35, RC37, RC38, each by a test that failed | RC36 |
+| 4 | 272a8bc | RC36, RC39 to RC47 | all ten, each by a test that failed | none |
+
+Run 3 was to plant RC35 to RC47; it was stopped during RC39 at the
+owner's request, to free memory for other work, and the worktree was
+put back. RC39 was judged in run 4, with the faults not yet run.
 
 The unmodified runs took 287 s for `monolith-core`, 82 s for
 `monolith-storage`, 57 s for `monolith-cli` and 25 s for
-`monolith-ui-model` on 62640f2, and 289 s and 25 s for the two packages
-of run 2 on 40bb0ac. Between the two commits only tests changed: the
-code that the 29 faults caught in run 1 change is the same at 40bb0ac.
+`monolith-ui-model` on 62640f2; 289 s and 25 s for the two packages of
+run 2 on 40bb0ac; 309 s, 110 s, 18 s and 28 s for `monolith-core`,
+`monolith-cli`, `monolith-ui-model` and `monolith-ui` on f665159; and
+305 s, 91 s, 17 s and 6 s on 272a8bc (the build of the test `views`
+was already made). Between 62640f2 and 40bb0ac only tests changed, and
+between f665159 and 272a8bc only two files of tests
+(`lifecycle_front_end.rs` and the bridge of the desktop; `git diff
+--stat`): the code that the faults of one run change is the same in
+the next.
 
 Run 1 found two gaps in the tests, filled in 40bb0ac:
 
@@ -524,27 +802,55 @@ Run 1 found two gaps in the tests, filled in 40bb0ac:
   case of the last contact told while the user reads the end of the
   wait.
 
-RC27 survives, as a second check: it removes the guard that sends the
-end of the wait only with a contact listed, and the two guards above
-make a ticked box on an empty list unreachable (deduced from the code
-of `model/lifecycle.rs`; RC33 and RC34 show each guard tested). Its
-entry in `faults.py` says so. Every other fault of the list is caught.
-The crash tests of `recovery_store.rs` were not among the targets of
-the runs (five minutes more a fault); no fault was left for them.
+Run 3 found one gap, filled in 272a8bc:
+
+- RC36 shows new keys to confirm for a contact in conflict or ended. The
+  test of a conflict reached a record that held no new keys, so the
+  guard it removes was never needed there. A record can hold both: a
+  conflict marks the record and leaves its pending successor in it
+  (`PROTOCOL.md` section 11.4). The test
+  `a_contact_in_conflict_with_new_keys_waiting_shows_none_and_none_can_be_confirmed`
+  makes that record: new keys of Alice wait at Bob, then another event
+  1 of hers reaches him. It asserts that the record keeps the keys, that
+  the runtime shows none, and that even the exact keys that wait are
+  refused with `ContactEnded`. Run 4 catches RC36 with it.
+
+In run 4, RC39 (the change no longer advanced when a record is ended or
+removed) is caught by
+`a_switched_change_of_keys_ends_once_the_contact_it_waits_for_is_removed`
+and RC40 (no longer advanced at the opening) by
+`a_change_of_keys_due_while_nothing_watched_ends_when_the_profile_opens`.
+The third test of the fix of liveness,
+`a_change_of_keys_goes_on_once_the_contact_it_waits_for_is_removed`,
+passes under RC39: after the removal it opens a session with Bob, and
+that session advances the change on its own. It checks that the change
+goes on and ends, not which call advances it.
+
+RC27 survives, as a second check, a documented exception: it removes
+the guard that sends the end of the wait only with a contact listed,
+and the two guards above make a ticked box on an empty list unreachable
+(deduced from the code of `model/lifecycle.rs`; RC33 and RC34 show each
+guard tested). The guard is kept, and its entry in `faults.py` says so.
+Of the 34 faults of phase B, 33 are caught; of the 13 of the
+completion, all 13; of the 47, 46. The crash tests of
+`recovery_store.rs` were not among the targets of the runs (five
+minutes more a fault); no fault was left for them.
 
 The runner, its results and its log are in the review archive
-(`mutation/`). `python3 mutation/run.py stage4_1 <workers>` runs the same
-faults with the tests of the crates each changes. The faults of earlier
-phases were not run in this stage.
+(`mutation/`); the log of a fault in `logs/` is that of its last run.
+`python3 mutation/run.py stage4_1 <workers>` runs the same faults with
+the tests of the crates each changes. The faults of earlier phases were
+not run in this stage.
 
 ## 12. Screens
 
 Rendered with `cargo run -p monolith-ui --features fixtures --example
 screens -- <dir>`: every scene at 1180 by 760, 820 by 600 and 760 by
-520, light and dark, 798 pictures. The review archive holds those of
-the 65 scenes of the lifecycle and of the recovery, 390 pictures; the
-command above makes the rest. Twelve scenes are new (72 pictures, all in
-the archive):
+520, light and dark, 840 pictures. The review archive holds those of
+the 72 scenes of the lifecycle, of the recovery and of new connection
+keys, 432 pictures; the command above makes the rest. Nineteen scenes
+are new, twelve of phase B and seven of the completion (114 pictures,
+all in the archive):
 
 | Scene | What it shows |
 | --- | --- |
@@ -559,12 +865,32 @@ the archive):
 | `backup-asked` | the backup request after a change of keys |
 | `dialog-backup-marks` | the last backup described against the state now |
 | `check-backup`, `check-result` | the check of a backup and a sheet, and what it cannot check |
+| `contact-new-keys` | the conversation of a contact whose new keys wait: the notice with "Review", the mark in the list (an icon of a key and words) |
+| `contact-details-new-keys` | the details of that contact: the line that says new keys wait, and "Review new keys" |
+| `dialog-new-keys` | the review: who, why it happens, the connection code to compare, that messages wait; the box unticked, "Confirm new keys" disabled, the focus on "Not now" |
+| `dialog-new-keys-card` | the same for keys that came with a card the user imported, and a new address |
+| `dialog-new-keys-changed` | the review after keys other than those shown were refused: the keys as they are now, the box unticked again |
+| `settings-changing` | the settings of an identity while its change of connection keys runs: its connection code, and the rows of a move and of the end that say why they wait |
+| `settings-telling` | the same while earlier contacts of a recovery wait, with what ends the wait |
 
 Scenes of Stage 4 whose words changed: `restore-backup` and the sheet
-dialogs (verified by the view tests). Read by the author at the three
-sizes: the long dialogs scroll with their buttons in view at 760 by
-520; no text is cut. This is a reading by the author, not a study with
-users.
+dialogs (verified by the view tests); since the completion, the
+settings of every identity show its connection code, and the end of
+the wait says what the contacts then do (`recovery-end-wait`; the
+notice after it, `END_WAIT_DONE`, is in no scene and is checked by
+the tests of the UI model and of the command line). Against the run
+of 40bb0ac, the pictures of eight scenes changed and no others, each
+at the three sizes in both themes: the six of the settings
+(`settings-identities`, `settings-open`, `settings-nobody`,
+`settings-blocked`, `settings-recovery`, `settings-recovery-declined`)
+and `dialog-unblock`, drawn over them, for the connection code, and
+`recovery-end-wait` for its words; every other picture is the same
+byte for byte. The 42 pictures of the seven new scenes are, byte for
+byte, those the author had rendered and read during the completion.
+Read by the author at the three sizes: the long
+dialogs scroll with their buttons in view at 760 by 520; no text is
+cut; the state of new keys is told by an icon and words, not by colour
+alone. This is a reading by the author, not a study with users.
 
 ## 13. The printed sheet and the QR material
 
@@ -595,7 +921,7 @@ and two test threads: Rust 1.95.0, Rust 1.87 for the MSRV, a nightly of
 No fuzzing campaign, no benchmark and no remote CI; the logs are in the
 review archive (section 19).
 
-The full run (`verify/run.sh` in the archive), on 40bb0ac, the last
+The full run (`verify/run.sh` in the archive), on 272a8bc, the last
 commit of code, in a clean worktree of it with a target directory of
 its own:
 
@@ -604,29 +930,39 @@ its own:
 | `cargo fmt --all --check` | pass |
 | `cargo clippy --workspace --all-targets --locked --features monolith-ui/fixtures -- -D warnings` | pass |
 | the same without the fixtures | pass |
-| `cargo test --workspace --locked --features monolith-ui/fixtures -- --test-threads=2` | 1831 passed, 0 failed, 3 ignored (two need the private Tor network, one is a measurement), in 82 test binaries and 12 runs of documentation tests |
-| the screens of the fixtures (section 12) | 798 pictures: 133 scenes, three sizes, two themes |
+| `cargo test --workspace --locked --features monolith-ui/fixtures -- --test-threads=2` | 1851 passed, 0 failed, 3 ignored (two need the private Tor network, one is a measurement), in 82 test binaries and 12 runs of documentation tests |
+| the screens of the fixtures (section 12) | 840 pictures: 140 scenes, three sizes, two themes |
 | `cargo doc --workspace --no-deps` with `-D warnings` | pass |
 | `cargo test --release -p monolith-identity -p monolith-protocol -p monolith-session` | 575 passed, 0 failed |
 | `cargo build --release -p monolith-desktop -p monolith-cli` | pass |
-| `tests/fuzz-seeds.sh` (every fuzz target built, its seeds replayed) | pass: 26 targets, 216 seeds |
+| `tests/fuzz-seeds.sh` (every fuzz target built, its seeds replayed) | pass: 26 targets, 217 seeds (one more than at 08a9a11, `ui_model_sequence/new_keys.bin`) |
 | `tests/fuzzing-refused.sh` | pass |
 | `cargo deny check` | pass: advisories, bans, licences, sources |
 | `cargo audit`, and on `fuzz/Cargo.lock` | nothing reported: 460 and 90 crates |
 | the vectors: `git diff` from e723e49 and from 9520cef, and their SHA-256 | unchanged |
 | no package `snow` in either lock file; no `unsafe` block or function | none; `unsafe_code = "forbid"` in the workspace |
 | `cargo +1.87 check --workspace --all-targets` | pass |
-| `cargo +1.87 test --workspace` (without the fixtures) | 1700 passed, 0 failed, 3 ignored, in 82 test binaries and 12 runs of documentation tests |
+| `cargo +1.87 test --workspace` (without the fixtures) | 1717 passed, 0 failed, 3 ignored, in 82 test binaries and 12 runs of documentation tests |
+
+The new confirmation operations, in that run: every test of P-4 and P-2
+named in sections 8 and 9 passed (`p4/tests-in-the-full-run.txt` in the
+archive lists each with its result); the screens of the seven new
+scenes were rendered and read (section 12). The functional regressions:
+every test of the table of section 10, unchanged, adapted or added,
+passed.
 
 Also run:
 
 - `cargo check --workspace --all-targets --features monolith-ui/fixtures`
-  at each of the 18 commits of phase B: every one compiles, with no
-  warning (`check-each.log`).
+  at each of the 18 commits of phase B (`check-each.log`) and at each
+  of the 12 commits of the completion up to 272a8bc
+  (`check-each-completion.log`): every one compiles, with no warning.
 - The targeted mutation (section 11) and the observations O1 and O2 at
   e723e49 (section 9, criterion 4).
 - The tests added last, run alone before their commits
-  (`new-tests-*.log`), and the runs of the transfer model of section 15.
+  (`new-tests-*.log`, and for the completion `core-advance-fix.log`,
+  `criterion15-atomicity.log`, `cli-p4.log`, `fuzz-seeds-p4.log`), and
+  the runs of the transfer model of section 15.
 
 Not run in this stage, as the authorization says: extended fuzzing,
 measurements of time, memory, size and traffic (Stage 5), and the test
@@ -635,44 +971,32 @@ manual and PENDING USER VALIDATION (section 13).
 
 ## 15. Open problems
 
-**P-4. Contacts the user stopped waiting for cannot accept the new keys
-in the front ends.** After T9 a contact that was pending holds the old
-transport keys as active. Verified on the simulated network:
+**P-4, resolved in the completion. Contacts the user stopped waiting for
+could not accept the new keys in the front ends.** As phase B left it
+(08a9a11): after T9 a contact that was pending holds the old transport
+keys as active; the device dials it with the new keys, and the contact
+holds them as the pending successor (`PROTOCOL.md` section 11.4, rule
+5), with messages queued both ways. The core had `confirm_pending`
+since Stage 3, but neither the runtime nor a front end offered it;
+importing the new card changed nothing the user saw, and the only way
+that worked was to delete the record and add the new card, which made a
+new conversation and lost the queue of the old one. The same gap
+concerned any contact that missed a change of connection keys outside a
+recovery.
 
-- In the core (criterion 9), the device dials it with the new keys; the
-  contact takes the move and holds the new keys as the pending
-  successor, and admits the session as such, not as a contact session;
-  once `LocalIdentity::confirm_pending` runs, it admits it as accepted
-  (`a_contact_no_longer_waited_for_gets_the_new_keys_for_its_user_to_confirm`).
-- Through the runtime, as both front ends use it, the contact fetches
-  the new state with its card; the new keys then wait for its user
-  (`PROTOCOL.md` section 11.4, rule 5), and messages stay queued both
-  ways. Importing the new card into the same record changes nothing,
-  since an import is never a change of keys of an accepted contact.
-  Deleting the record and adding the new card makes a new record that
-  talks at once, in a new conversation; the queue of the old record is
-  never sent
-  (`the_end_of_the_wait_lists_the_pending_contacts_and_reaches_them_with_the_new_keys`).
+The owner chose option C (`DESIGN_QUESTIONS.md` section 17.13): the
+confirmation through every layer, and the words of the end of the wait
+changed to say what the contacts then do. Built as design section 4.7
+says (section 4 of this report); verified by cases 34 to 36 and
+criterion 29, through the runtime with two runtimes on the simulated
+network, the bridge of the desktop against runtimes, the view tests of
+the desktop and the commands of the command line. What stays: the
+contact's user must compare the connection code with the one the
+identity shows, by a channel of their own, as for any card; Monolith
+cannot do that for them (L9).
 
-Neither the runtime nor a front end has a command to confirm a pending
-successor; the core has had `confirm_pending` since Stage 3, and Stage 4
-did not expose it. The approved words of the end of the wait say "Each
-of them will have to accept the change on their own device before you
-can talk again ... Giving them your new card by hand also works": in
-this version accepting is not offered, and the card by hand works only
-as a new record after the old one is deleted. The words were left as
-approved. The owner's options:
-
-- A. add the confirmation of new connection keys on the contact's side
-  (a runtime command, a notice and a confirmation in both front ends)
-  before a public beta;
-- B. keep T9 and change the words to what works in this version;
-- C. both.
-
-The same gap concerns any contact that misses a switch of connection
-keys outside a recovery (Stage 4 `finish_key_change`).
-
-**An intermittent failure of a test of Phase 8, not understood.** In
+**An intermittent failure of a test of Phase 8, not understood: open,
+not blocking this stage, left to Stage 5.** In
 a full run of the workspace on the tree that became 6224ba7, before the
 tests of 62640f2 (1816 passed, 1 failed, 3 ignored), one test failed:
 `transfers_between_two_runtimes_follow_the_model`
@@ -700,7 +1024,8 @@ hours. What was done since (verified):
   this stage and 256 at e723e49, with no failure. The binaries of this
   stage were built from the tree of 62640f2, whose code of the
   transfers, of the runtime and of the test 40bb0ac keeps; the full run
-  of section 14 on 40bb0ac passed it too.
+  on 40bb0ac passed it too, and so did both full runs of section 14 on
+  272a8bc, with Rust 1.95 and with Rust 1.87.
 - The code of the transfers and the test are unchanged since e723e49.
   The code of Stage 4.1 that a session without a recovery reaches
   returns before any write and any wait: `begin_show`, the count of an
@@ -715,10 +1040,16 @@ hours. What was done since (verified):
   same orders can happen in production.
 
 The cause is not found. It is reported as an open problem of the
-transfers of Phase 8, not of Stage 4.1. By the rule of the project an
-intermittent failure is reproduced and understood before a freeze: it
-is a condition of the push in section 18. The seed, the shrunk sequence
-and the log of the failure are in the review archive.
+transfers of Phase 8, not of Stage 4.1. The rule of the project is that
+an intermittent failure is reproduced and understood before a freeze;
+the owner decided (`DESIGN_QUESTIONS.md` section 17.13) that it does not
+block this stage and that finding its cause is a mandatory activity of
+Stage 5, before the first public beta (`IMPLEMENTATION_PLAN.md` section
+5): no retry, longer timeout, disabled case or repetition stands in for
+it. Nothing was changed to make it pass; it passed in the full run of
+section 14. The seed, the shrunk sequence, the log of the failure, the
+243 replays, the 1152 random sequences and the notes to take the work up
+(`investigation/transfer-model/RESUME.md`) are in the review archive.
 
 **Found during the stage and fixed** (verified):
 
@@ -751,6 +1082,32 @@ and the log of the failure are in the review archive.
   connection (section 8).
 - Criterion 25: a drop can never list more than one sheet (section 9).
 
+**Found during the completion and fixed** (verified):
+
+- A fault of liveness of the change of connection keys (d190b6d). A
+  change switches once every accepted contact was sent the new keys and
+  ends once every one connected with them (`PROTOCOL.md` section 11.4,
+  step 5); the core advanced it only on a session. Once the user removed
+  or blocked the only contact it waited for, nothing advanced it, and it
+  ran until another session came; a change whose last step fell due
+  while the profile was closed stayed open after the opening. Since a
+  move and the end of the identity wait for the change (P-2), the user
+  could not end an identity whose last waiting contact was removed. The
+  change is now advanced when a record is ended or removed and when an
+  identity is added at the opening (tests
+  `fe::a_change_of_keys_goes_on_once_the_contact_it_waits_for_is_removed`,
+  `fe::a_switched_change_of_keys_ends_once_the_contact_it_waits_for_is_removed`,
+  `fe::a_change_of_keys_due_while_nothing_watched_ends_when_the_profile_opens`;
+  RC39 and RC40 caught by the second and the third, section 11). The full run of the
+  tests of `monolith-core` passed after it (`core-advance-fix.log`).
+- After a confirmation refused as not the change shown, the review kept
+  the keys it had shown; the UI model now reads the identity again, and
+  the review shows the keys as they are, its box unticked
+  (`model-life::keys_that_changed_or_went_are_not_confirmed`, the scene
+  `dialog-new-keys-changed`).
+- The row of a move in the settings showed a way on while it waited; it
+  no longer does (7bae11a).
+
 ## 16. Residual limits
 
 The limits of design section 6, which hold while the guarantees of
@@ -772,13 +1129,26 @@ ADR 0019 and of `PROTOCOL.md` section 19.3 are kept:
   from elsewhere is not told apart from a new contact.
 - L8. A race inside one session.
 - L9. The contacts the user stopped waiting for are shown the new state
-  without a check (and, in this version, see P-4).
+  without a check; each of their users confirms the new keys, and can
+  compare the connection code only by a channel of their own (section
+  4.7 of the design; P-4 resolved, section 15).
 - L10. A later state made from a copy of the profile is not taken.
 - L11. A reader of the vault who holds a candidate identity can test a
   digest, since the salt is in the same vault.
 
 Also residual:
 
+- A restore stopped during its write can leave a new vault that does not
+  authenticate (`vault.new`) and no vault (criterion 13). Opening the
+  folder reports it and leaves it as it is, and a new restore into the
+  same folder is refused while it is there, as `STORAGE.md` section 3.5
+  says of any vault being created; the user restores into another
+  folder, or removes it. This is the behaviour of Stage 4 for the
+  creation of a vault, not changed by this stage, and no data of the
+  backup is lost, since the backup file is only read.
+- A move of the restored device after T4 cannot be made while a drop is
+  possible (criterion 15), so the bound of 16 sheets in the lists of a
+  drop is shown at the level of the vault and of the words only.
 - The times of the first round are theoretical bounds under stated
   conditions (design section 4.4); no front end promises a duration.
 - Extended fuzzing and measurements of time, memory and traffic are for
@@ -805,18 +1175,27 @@ ADR 0021 is in the scope of PQ-2 (`THREAT_MODEL.md` section 12.2, item
 4. The digest of a removed contact (RD11): its making, its removal, its
    erasure at T8, T9 and T6a, and what a reader of the vault learns
    (L11).
-5. P-1, the successor on the session after the check.
+5. P-1, the successor on the session after the check, and the alignment
+   N1 of `PROTOCOL.md` section 19.3 (section 6.1).
 6. The fetch rule while contacts are pending, after a restart too.
-7. P-4, and the words of the end of the wait.
+7. The confirmation of new connection keys (design section 4.7): that
+   only the pending successor shown is confirmed, that a conflict is
+   never shown or confirmed as new keys, that the connection code (15
+   bytes of the transport commitment) is enough to tell two sets of
+   keys apart by eye, and the words of the end of the wait.
+8. The fault of liveness fixed in d190b6d: that a change of connection
+   keys can no longer stall with nobody left to wait for.
 
 ## 18. Conditions before a push
 
-- The owner reads this report and the review archive, and decides P-4.
-- The intermittent failure of the transfer model of Phase 8 (section
-  15) is reproduced and understood, or the owner decides how it is
-  handled.
+- The owner reads this report and the review archive.
+- The owner approves or refuses the alignments N1, N2 and N3 of section
+  6.1; none is applied, and the code does not depend on them.
 - The owner authorizes the push; then the remote CI on the pushed
   commit, all jobs.
+- The intermittent failure of the transfer model of Phase 8 (section
+  15) does not block this stage, by the owner's decision; its cause is a
+  mandatory activity of Stage 5, before the first public beta.
 - The physical checks of section 13 stay PENDING USER VALIDATION until
   the owner makes them; they do not block a push of code, and they block
   any distribution of the printed page.
@@ -827,11 +1206,16 @@ ADR 0021 is in the scope of PQ-2 (`THREAT_MODEL.md` section 12.2, item
 
 Outside the repository, `monolith-stage4_1-review-<commit>.zip`, where
 `<commit>` is the last commit of the stage. It holds this report, ADR
-0021 and every document the stage changed, the diff from e723e49 and the
-diff of phase B from f11c851, the history of the stage, the logs of
-section 14 with local paths replaced, the screens of the lifecycle and
-of the recovery at the three sizes in both themes (section 12), the QR
-material with its procedure and checklist, the regression table, the
-results of the mutation, and `MANIFEST.sha256`, the SHA-256 of every
-other file, checked against the archive once it was written.
-Every identity, card, sheet, name and message in it is synthetic.
+0021 and every document the stage changed, the diff from e723e49, the
+diff of phase B from f11c851 and the diff of the completion from
+08a9a11, the history of the stage, the logs of section 14 with local
+paths replaced, the screens of the lifecycle, of the recovery and of new
+connection keys at the three sizes in both themes (section 12), the
+evidence of P-4 and P-2 (`p4/`: the result of each of their tests in the
+full run), the evidence of the intermittent failure of the transfer
+model with the notes to take it up, the QR material with its procedure
+and checklist, the regression table, the results of the four runs of
+the mutation, and `MANIFEST.sha256`, the SHA-256 of every other file,
+checked against the archive once it was written. The archive of 08a9a11
+is kept as it was. Every identity, card, sheet, name and message in it
+is synthetic.
