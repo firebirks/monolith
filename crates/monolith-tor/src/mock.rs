@@ -21,7 +21,8 @@ use crate::{
     RECOMMENDED, SocksStatus, TorBackend, TorError, TorStatus,
 };
 
-/// Capacity of each direction of an in-memory stream.
+/// Capacity of each direction of an in-memory stream, unless a test sets
+/// another ([`MockNetwork::set_stream_capacity`]).
 const STREAM_CAPACITY: usize = 64 * 1024;
 
 struct State {
@@ -35,6 +36,8 @@ struct State {
     listener_errors: HashMap<OnionServiceKey, usize>,
     next_id: u64,
     dials: usize,
+    /// Capacity of each direction of the streams opened from now on.
+    stream_capacity: usize,
     /// Dials, by their number, that wait once counted until a test lets
     /// them go on.
     holds: HashMap<usize, Arc<Semaphore>>,
@@ -73,6 +76,7 @@ impl MockNetwork {
                 listener_errors: HashMap::new(),
                 next_id: 0,
                 dials: 0,
+                stream_capacity: STREAM_CAPACITY,
                 holds: HashMap::new(),
             })),
         }
@@ -139,6 +143,13 @@ impl MockNetwork {
     /// How many dials reached the network so far.
     pub fn dials(&self) -> usize {
         self.lock().dials
+    }
+
+    /// Sets the capacity of each direction of the streams opened from now
+    /// on: how many bytes one end takes before the other reads them. With
+    /// less than a frame, no frame is written before its reader reads.
+    pub fn set_stream_capacity(&self, bytes: usize) {
+        self.lock().stream_capacity = bytes;
     }
 
     /// Makes dial number `number` (counted from 1, as [`Self::dials`]
@@ -235,7 +246,7 @@ impl TorBackend for MockTorBackend {
             .services
             .get(target)
             .ok_or(TorError::OnionUnreachable)?;
-        let (client, server) = tokio::io::duplex(STREAM_CAPACITY);
+        let (client, server) = tokio::io::duplex(state.stream_capacity);
         // A service that does not accept fast enough refuses new streams,
         // as a full listener backlog would.
         entry
