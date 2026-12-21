@@ -3349,10 +3349,18 @@ at a check of it:
   opens to it right after them, with the old transport keys and the
   credential of the new key state.
 
-On that session it sends the events after the contact's head, the
-credential of the new key state and the successor, as on any session
-after a rotation (section 11.4, step 5); then the contact is no longer
-pending.
+In the first case the device sends on that session the events after the
+contact's head and the credential of the new key state. The contact that
+takes them withdraws that session, which it admitted under the key state
+they supersede (section 11.4, "Following a rotation of the identity"), so
+the device sends the successor on the session it opens to the contact
+right after, with the old transport keys and the credential of the new
+key state. In the second case the session opened right after the pages is
+the only one needed: the device opens it with the credential of the new
+key state, sends there its log (section 4.7), which holds the events
+after the contact's head, and sends the successor on that same session.
+In both cases the successor is sent as on any session after a rotation
+(section 11.4, step 5); then the contact is no longer pending.
 It never shows the rotation on a session the contact opened, or on the
 strength of an earlier check, and it shows it to no pending contact
 before it dialed every pending contact once since the rotation, so that

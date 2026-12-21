@@ -30,9 +30,12 @@ archive, then the completion of phase B: P-4 (option C), the alignment
 proposals of P-1 and P-2, criterion 15 and the register of sheets, the
 atomicity of T1b and of the deletion of the identity, the record of the
 intermittent failure of the transfer model, and RC27. Not covered: push,
-merge, tag, release and Stage 5. Nothing of this stage was pushed. The
-reading of secrets on the Windows command line is a separate proposal
-and is not part of it.
+merge, tag, release and Stage 5. On 2026-12-21 the owner approved the
+completion and the alignments N1 to N3, and authorized the commit of
+documents that applies them and the push of this branch alone (section
+17.14). This report was finished before that push and does not record the
+result of the remote CI. The reading of secrets on the Windows command
+line is a separate proposal and is not part of it.
 
 ## 1. Summary
 
@@ -81,11 +84,12 @@ and is not part of it.
   the completion). The first run of the completion found one more gap,
   a contact in conflict that still held new keys (RC36), filled in
   272a8bc.
-- **For the owner's approval** (section 6.1): three alignments of
-  normative texts with what is built, none changing a guarantee or a
-  byte on the wire: N1, `PROTOCOL.md` section 19.3 (P-1); N2, ADR 0021
-  item 5 (P-2); N3, `IDENTITY_LIFECYCLE.md` section 8 (P-4). None is
-  applied.
+- **Approved and applied** (section 6.1): three alignments of normative
+  texts with what is built, none changing a guarantee or a byte on the
+  wire: N1, `PROTOCOL.md` section 19.3 (P-1), with a precision of wording
+  the owner asked for; N2, ADR 0021 item 5 (P-2); N3,
+  `IDENTITY_LIFECYCLE.md` section 8 (P-4). The owner approved them on
+  2026-12-21, and the last commit of the stage applies them.
 - **Open, not blocking** (section 15): a property test of the transfers
   of Phase 8 failed once, and has not failed since in 1152 new random
   sequences, on the code of this stage and at e723e49, nor in 243
@@ -105,8 +109,10 @@ and is not part of it.
   The completion of phase B is the commits after 08a9a11, in the second
   table. The code is final at 272a8bc; the commits after it change
   documents and the regression table, and no file that is built.
-- Nothing was pushed, merged, tagged or released. `baseline-classical`
-  is untouched.
+- The completion was delivered at 7c5cbbb, with nothing pushed. The one
+  commit after it applies the approved alignments N1 to N3 and changes
+  documents only. Nothing was merged, tagged or released.
+  `baseline-classical` is untouched.
 - Every commit has author and committer `firebirks`, and no trailer.
 
 | Commit | Step of the design (section 17) | What |
@@ -146,7 +152,8 @@ The completion of phase B (`DESIGN_QUESTIONS.md` section 17.13):
 | 7210237 | P-4 | the confirmation through the bridge of the desktop, end to end |
 | bea190c | P-4 | new keys that came with a card imported for an accepted contact, confirmed as shown and nothing else |
 | 272a8bc | P-4, criterion 20 | a contact in conflict that still holds new keys waiting for it shows none, and none can be confirmed (the fault RC36, section 11) |
-| ce3ca35 and the documents after it | all | the design, the decisions, the plan, the regression table and this report |
+| ce3ca35 and the documents after it, to 7c5cbbb | all | the design, the decisions, the plan, the regression table and this report |
+| the commit after 7c5cbbb | P-1, P-2, P-4 | the alignments N1, N2 and N3, approved on 2026-12-21, applied and recorded |
 
 ## 3. Traceability against f11c851
 
@@ -170,16 +177,21 @@ normative documents after f11c851, and why:
 | `DESIGN_QUESTIONS.md` | ce3ca35 | section 17.13, the decisions of the completion |
 | `IMPLEMENTATION_PLAN.md` | ce3ca35 | the row of Stage 4.1; the cause of the intermittent failure of the transfer model, a mandatory activity of Stage 5 |
 | `REGRESSION.md`, `regression/stage4_1-tests.tsv` | after ce3ca35 | the counts and the notes of the completion |
+| `PROTOCOL.md` | the commit after 7c5cbbb | N1: section 19.3, what goes on which session in each of the two ways of a show |
+| `adr/0021-recovery-on-the-device.md` | the commit after 7c5cbbb | N2: decision 5; the section "Alignments after the implementation" records N1 to N3 |
+| `IDENTITY_LIFECYCLE.md` | the commit after 7c5cbbb | N3: section 8 |
+| `DESIGN_QUESTIONS.md`, `IMPLEMENTATION_PLAN.md`, `STAGE4_1_RECOVERY.md` | the commit after 7c5cbbb | section 17.14, the decisions of 2026-12-21, and the references to them |
 
 Unchanged since f11c851, as the authorization requires: the primitives,
 the wire formats, the vectors, P12, S77 as an invariant, the Onion
 Service address and every earlier decision. No text of the
 specification was changed by the implementation: the precisions of
 section 6 are within the approved texts, and each is stated for the
-owner. The completion changed no normative text: `PROTOCOL.md`, ADR
-0021, `SECURITY_INVARIANTS.md` and `IDENTITY_LIFECYCLE.md` are unchanged
-since 08a9a11, and the three alignments it proposes wait for the owner
-(section 6.1).
+owner. The completion changed no normative text up to 7c5cbbb:
+`PROTOCOL.md`, ADR 0021, `SECURITY_INVARIANTS.md` and
+`IDENTITY_LIFECYCLE.md` were as at 08a9a11. The three alignments it
+proposed were approved on 2026-12-21 and applied after it (section 6.1);
+`SECURITY_INVARIANTS.md` is still as at 08a9a11.
 
 ## 4. What was built, by component
 
@@ -321,15 +333,16 @@ longer holds it.
 
 ## 6. Precisions of the implementation
 
-None changes a text of the specification or a guarantee; each is stated
-so that the owner can judge it.
+None changes a guarantee; each is stated so that the owner can judge it.
+Three of them led to an alignment of a normative text, which the owner
+approved (section 6.1).
 
-- **P-1. The successor of a show.** `PROTOCOL.md` section 19.3 says the
-  show sends the events, the credential of the new key state and the
-  successor on the session of the check. The contact that takes the
-  rotation withdraws that session, made with a credential of the
-  superseded key state (section 11.4), and refuses a successor sent on
-  it. The events and the credential go on the check, with `shown`
+- **P-1. The successor of a show.** `PROTOCOL.md` section 19.3 said, until
+  the alignment N1, that the show sends the events, the credential of the
+  new key state and the successor on the session of the check. The
+  contact that takes the rotation withdraws that session, made with a
+  credential of the superseded key state (section 11.4), and refuses a
+  successor sent on it. The events and the credential go on the check, with `shown`
   durable first; the successor goes on the session the device opens to
   the contact right after, with the old transport keys and the
   credential of the new key state, the second way of a show. The contact
@@ -339,9 +352,9 @@ so that the owner can judge it.
   already hold (verified,
   `the_rotation_is_shown_to_a_pending_contact_only_at_a_check_after_the_first_round`,
   `pages_that_agree_with_the_log_lead_to_the_show_on_the_session_right_after`).
-  The text of section 19.3 and the code differ only in where the
-  successor goes; the completion compared them again and proposes the
-  alignment N1 (section 6.1).
+  The text of section 19.3 and the code differed only in where the
+  successor goes; the completion compared them again and proposed the
+  alignment N1, now applied (section 6.1).
 - **P-2. Ending the identity during a recovery.** RD2 lists the end of
   the identity among the operations that ask for the confirmation. While
   contacts are pending the change of transport keys is in progress, and
@@ -355,8 +368,8 @@ so that the owner can judge it.
   ends it: the end of the wait while earlier contacts wait, or every
   contact connecting with the new keys (design section 4.3, criterion
   30, `words::not_while_changing`). The design, the cases, the criteria
-  and the words follow this; ADR 0021 item 5 still names the end of the
-  identity, and its alignment is proposed as N2 (section 6.1).
+  and the words follow this, and so does ADR 0021 item 5 since the
+  alignment N2 (section 6.1).
 - **P-3. The summary after T9** counts as told only the contacts shown
   before the end of the wait; those still pending are counted as no
   longer waited for.
@@ -378,14 +391,24 @@ so that the owner can judge it.
   (section 15), decided by the owner as option C and built in the
   completion: the confirmation through every layer, and the words of the
   end of the wait that say what the contacts then do (design sections
-  4.5 and 4.7). `IDENTITY_LIFECYCLE.md` section 8 says nothing yet of
-  new connection keys of a contact; N3 proposes the text.
+  4.5 and 4.7). `IDENTITY_LIFECYCLE.md` section 8 describes it since the
+  alignment N3 (section 6.1).
 
-### 6.1 Normative proposals, for the owner's approval
+### 6.1 Normative proposals, approved and applied
 
-None of these texts is applied. Each aligns a normative text with what
-is built and tested; none changes a byte of a structure or a message, a
-vector, a primitive or a limit, and none weakens a guarantee.
+The owner approved N1, N2 and N3 on 2026-12-21 (`DESIGN_QUESTIONS.md`
+section 17.14), and the commit after 7c5cbbb applies them. Each aligns a
+normative text with what is built and tested; none changes a byte of a
+structure or a message, a vector, a primitive or a limit, and none
+weakens a guarantee. The proposals stay below as they were made at
+7c5cbbb, "Current text" being the text at that commit; the outcome of
+each is stated first.
+
+| Proposal | Decision | Applied |
+| --- | --- | --- |
+| N1 | approved, with a precision of wording | `PROTOCOL.md` section 19.3, in the wording given after the proposal; not as proposed word for word |
+| N2 | approved as proposed | ADR 0021, decision, item 5 |
+| N3 | approved as proposed | `IDENTITY_LIFECYCLE.md` section 8 |
 
 **N1. `PROTOCOL.md` section 19.3: where the successor of a show goes
 (P-1).**
@@ -437,6 +460,38 @@ Proposed text:
   device that sends the successor on the check, as the current text
   says, loses it and its contact gets it on a later session of the old
   keys (11.4, step 5); two builds interoperate.
+
+Applied text of N1. The proposal spoke of one course for both ways of a
+check. Read after pages that agree, "the session it opens to the contact
+right after" could be taken for a session beyond the one that follows the
+pages, which the implementation does not open. The owner asked for the
+two ways to be told apart, and the text applied is:
+
+> In the first case the device sends on that session the events after the
+> contact's head and the credential of the new key state. The contact that
+> takes them withdraws that session, which it admitted under the key state
+> they supersede (section 11.4, "Following a rotation of the identity"), so
+> the device sends the successor on the session it opens to the contact
+> right after, with the old transport keys and the credential of the new
+> key state. In the second case the session opened right after the pages is
+> the only one needed: the device opens it with the credential of the new
+> key state, sends there its log (section 4.7), which holds the events
+> after the contact's head, and sends the successor on that same session.
+> In both cases the successor is sent as on any session after a rotation
+> (section 11.4, step 5); then the contact is no longer pending.
+
+- The first way, as built: `begin_show` writes `shown`, then the events
+  and the credential go on the session of the check, and the runtime
+  dials the contact again as soon as that session ends; the successor
+  goes there (verified,
+  `the_rotation_is_shown_to_a_pending_contact_only_at_a_check_after_the_first_round`).
+- The second way, as built: pages that agree make `shown` durable; the
+  one session dialed right after them presents the log and the credential
+  of the new key state, and carries the successor (verified,
+  `pages_that_agree_with_the_log_lead_to_the_show_on_the_session_right_after`).
+- In both, `mark_announced` ends pending once the successor was written.
+  The requirements on the check, the first round, the durability of
+  `shown` and the end of pending are unchanged.
 
 **N2. ADR 0021, decision, item 5: ending the identity (P-2).**
 
@@ -963,6 +1018,12 @@ Also run:
   (`new-tests-*.log`, and for the completion `core-advance-fix.log`,
   `criterion15-atomicity.log`, `cli-p4.log`, `fuzz-seeds-p4.log`), and
   the runs of the transfer model of section 15.
+- On the commit after 7c5cbbb, which changes documents only: `cargo fmt
+  --all --check`, and every test of `monolith-identity`,
+  `monolith-protocol` and `monolith-session`, the crates whose tests read
+  `PROTOCOL.md`: 575 passed, 0 failed. The other local checks were not
+  repeated, since no file that is built changed since 272a8bc but that
+  text, which only those tests read.
 
 Not run in this stage, as the authorization says: extended fuzzing,
 measurements of time, memory, size and traffic (Stage 5), and the test
@@ -1175,8 +1236,8 @@ ADR 0021 is in the scope of PQ-2 (`THREAT_MODEL.md` section 12.2, item
 4. The digest of a removed contact (RD11): its making, its removal, its
    erasure at T8, T9 and T6a, and what a reader of the vault learns
    (L11).
-5. P-1, the successor on the session after the check, and the alignment
-   N1 of `PROTOCOL.md` section 19.3 (section 6.1).
+5. P-1, the successor on the session after the check, and the text of
+   `PROTOCOL.md` section 19.3 as aligned by N1 (section 6.1).
 6. The fetch rule while contacts are pending, after a restart too.
 7. The confirmation of new connection keys (design section 4.7): that
    only the pending successor shown is confirmed, that a conflict is
@@ -1188,11 +1249,12 @@ ADR 0021 is in the scope of PQ-2 (`THREAT_MODEL.md` section 12.2, item
 
 ## 18. Conditions before a push
 
-- The owner reads this report and the review archive.
-- The owner approves or refuses the alignments N1, N2 and N3 of section
-  6.1; none is applied, and the code does not depend on them.
-- The owner authorizes the push; then the remote CI on the pushed
-  commit, all jobs.
+- Met on 2026-12-21 (`DESIGN_QUESTIONS.md` section 17.14): the owner read
+  this report and the review archive of 7c5cbbb, approved the alignments
+  N1, N2 and N3 of section 6.1, now applied, and authorized the push of
+  this branch.
+- After the push: the remote CI on the pushed commit, all jobs. Its
+  result is reported outside the repository.
 - The intermittent failure of the transfer model of Phase 8 (section
   15) does not block this stage, by the owner's decision; its cause is a
   mandatory activity of Stage 5, before the first public beta.
@@ -1216,6 +1278,8 @@ full run), the evidence of the intermittent failure of the transfer
 model with the notes to take it up, the QR material with its procedure
 and checklist, the regression table, the results of the four runs of
 the mutation, and `MANIFEST.sha256`, the SHA-256 of every other file,
-checked against the archive once it was written. The archive of 08a9a11
-is kept as it was. Every identity, card, sheet, name and message in it
-is synthetic.
+checked against the archive once it was written. The archives of 08a9a11
+and of 7c5cbbb are kept as they were; a supplementary archive holds the
+commit that applies N1 to N3, the normative texts as they then stand, and
+the summary and logs of the remote CI. Every identity, card, sheet, name
+and message in them is synthetic.

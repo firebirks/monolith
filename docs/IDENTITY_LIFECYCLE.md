@@ -385,12 +385,22 @@ Restored, the device may be behind the head:
   sending stop; the choices are to keep it blocked, to delete it, or to
   re-add the identity from a card checked out of band.
 - An abandoned contact: marked ended.
+- New connection keys of a contact (`PROTOCOL.md` section 11.4, rule 5):
+  a notice on the contact that stays until the user confirms them, or
+  until they no longer wait; the connection code of the new keys, to
+  compare with the one the contact's device shows for its identity;
+  confirming takes exactly the keys shown, and closing or postponing
+  confirms nothing. Meanwhile messages wait on both sides. A contact in
+  conflict is never shown as new keys to confirm.
 - Its own identity: whether a recovery kit is confirmed, waiting, or
-  declined (section 5.3).
+  declined (section 5.3); and the connection code of the keys it answers
+  with, which its contacts compare when they confirm new keys of it.
 - A restored identity: restoring until the user finishes its recovery
   with the newest sheet, on the device alone or after contacts showed
   their head; then, contact by contact, which contacts still wait to be
-  told of the recovery, and that nothing else waits for them.
+  told of the recovery, and that nothing else waits for them; once the
+  user ends the wait, each contact still waiting confirms the new
+  connection keys on its own device.
 
 ## 9. Sources
 

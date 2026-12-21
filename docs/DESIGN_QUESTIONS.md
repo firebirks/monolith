@@ -4351,3 +4351,39 @@ Decided:
   make it caught.
 - The physical checks of the QR codes stay PENDING USER VALIDATION, and
   PQ-2 stays open.
+
+### 17.14 Stage 4.1: the alignments approved, and the push (2026-12-21)
+
+The owner read the completion delivered at 7c5cbbb (code final at
+272a8bc), approved it, and decided on the three alignments of normative
+texts it proposed (`STAGE4_1_IMPLEMENTATION.md` section 6.1, which keeps
+each proposal as it was made).
+
+Decided:
+
+- N1, approved with a precision of wording: `PROTOCOL.md` section 19.3
+  describes apart the two ways of a show, a session admitted with the
+  backup's credential and the session that follows pages that agree,
+  exactly as built, and implies no session beyond those needed. What the
+  section asks of the check, the first round, the durability of `shown`
+  and the end of pending is unchanged.
+- N2, approved as proposed: ADR 0021, decision 5. The identity is neither
+  ended nor moved to new keys while a change of transport keys runs.
+- N3, approved as proposed: `IDENTITY_LIFECYCLE.md` section 8, on the
+  confirmation of new connection keys, the connection code, and what the
+  contacts do after the end of the wait.
+- P-4 is accepted as completed, and the behaviour of P-2 is approved.
+- RC27 is accepted as an exception, a redundant check; the result of the
+  mutation stays as it was measured, 46 of 47 faults caught.
+- The intermittent failure of `transfers_between_two_runtimes_follow_the_model`
+  stays open and does not block Stage 4.1. Its cause is to be found in
+  Stage 5, before the public beta. The test is not disabled, and no
+  automatic retry or arbitrary change of a timeout is made for it.
+- The physical checks of the QR codes stay PENDING USER VALIDATION. PQ-2
+  stays open, and is required before the product is declared fit for
+  sensitive communication.
+
+Authorized: one commit of documents that applies N1 to N3, then a normal
+push of the branch `implementation/protocol-v1` alone, and the remote CI.
+Not authorized: any other branch, a merge, a tag, a release, a rewrite of
+the history, a corrective commit after the push, Stage 5.

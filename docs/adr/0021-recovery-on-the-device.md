@@ -11,8 +11,10 @@ from then on. The design that implements it is `STAGE4_1_RECOVERY.md`. A
 first draft was read by a reviewer who had not written it, before it was
 committed (section "Review of the draft"), and the version committed
 first was revised after the owner's decisions on phase A (section
-"Revision after the owner's decisions").
-Date: 2026-12-19; accepted 2026-12-20.
+"Revision after the owner's decisions"). On 2026-12-21 the owner approved
+three alignments of the texts with what was built, which change no
+guarantee (section "Alignments after the implementation").
+Date: 2026-12-19; accepted 2026-12-20; aligned 2026-12-21.
 
 ## Context
 
@@ -115,8 +117,11 @@ with the current and the proposed text (decision 4).
    by a check can no longer be dropped (4). While contacts are pending
    and nothing was shown, the first operation the user asks for that
    would show the rotation (exporting the card, adding a contact that is
-   not pending again, ending the identity, ending the wait) waits for the
-   user's confirmation, which says what can then no longer be undone. The confirmation
+   not pending again, ending the wait) waits for the user's confirmation,
+   which says what can then no longer be undone. The identity is not
+   ended, nor moved to new keys, while its change of transport keys runs,
+   which it does while contacts are pending (item 7): the user ends the
+   wait first, or waits for the change to end. The confirmation
    belongs to the user interface and changes no message
    (`STAGE4_1_RECOVERY.md` section 4.3).
 6. **What "shown" means.** The device shows its rotation to a peer when
@@ -158,7 +163,9 @@ Each text below is quoted as it stood at e723e49, then as amended
 ("Proposed"), with the precisions of the approval. Wrapping is not part
 of a change. A to G are the texts the decision rests on; H lists
 sentences of other sections that would otherwise contradict it, each of
-which gains a reference to section 19.3.
+which gains a reference to section 19.3. The quotes are the texts
+accepted on 2026-12-20; the alignments of 2026-12-21 to texts A and G are
+in the section "Alignments after the implementation".
 
 ### A. `PROTOCOL.md` section 19.3, recovery from a backup
 
@@ -790,6 +797,37 @@ f11c851:
 
 No guarantee of the protocol changes with these precisions beyond the
 change the guarantees table declared and the owner approved.
+
+## Alignments after the implementation
+
+The report of Stage 4.1 (`STAGE4_1_IMPLEMENTATION.md` section 6.1)
+compared the texts with what was built and tested, and proposed three
+alignments. The owner approved them on 2026-12-21 (`DESIGN_QUESTIONS.md`
+section 17.14), the first with a precision of wording. None changes a
+guarantee, a byte on the wire or the behaviour of the implementation.
+
+- **N1, text A.** The paragraph of `PROTOCOL.md` section 19.3 after the
+  two ways of a check read as text A quotes it: "On that session it sends
+  the events after the contact's head, the credential of the new key
+  state and the successor, ...". A contact that takes a rotation
+  withdraws the session it came on (section 11.4), so a successor sent
+  there is never taken. The paragraph now states each way apart: on the
+  session of the check, the events and the credential, then the successor
+  on the session right after; after pages that agree, everything on the
+  one session opened right after them, with no further one. That a show
+  needs a check, the first round, `shown` durable before it, and when the
+  contact stops being pending are as before.
+- **N2, decision 5.** The list of the operations that wait for the
+  confirmation named "ending the identity", between adding a contact and
+  ending the wait. The identity cannot be ended there: neither its end
+  nor a move to new keys is made while a change of transport keys runs,
+  and one runs while contacts are pending. The decision now says so and
+  the list no longer names it.
+- **N3, text G.** Section 8 of `IDENTITY_LIFECYCLE.md` gained the new
+  connection keys of a contact, the connection code of an identity, and,
+  in the bullet of a restored identity, what the contacts still waiting
+  do once the user ends the wait. It states at the user's side what
+  `PROTOCOL.md` section 11.4, rule 5, and decision 7 already say.
 
 ## Alternatives considered
 

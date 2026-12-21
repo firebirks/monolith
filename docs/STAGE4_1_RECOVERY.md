@@ -12,7 +12,9 @@ section 14 lists them all. The report of phase B is
 2026-12-20, adds the confirmation of new connection keys at a contact
 (section 4.7, cases 34 to 37, criteria 29 and 30), says which operations
 wait for a change of connection keys (section 4.3), and splits criteria
-15 and 25 by what can be reached. Stage 5 is not authorized. No document says
+15 and 25 by what can be reached. The owner approved the completion on
+2026-12-21, with three alignments of the normative texts (section 17.14 of
+`DESIGN_QUESTIONS.md`). Stage 5 is not authorized. No document says
 that Monolith is fit for sensitive communication before the independent
 review of PQ-2.
 
@@ -254,8 +256,8 @@ the new state to someone waits for the user's confirmation.
   connection keys; while earlier contacts wait, it ends when the user
   ends the wait (section 4.5) or when every earlier contact was told and
   connected with the new keys; once none waits, when every contact
-  connected with them. ADR 0021 item 5 still lists the end of the
-  identity; the report of phase B proposes its text be aligned (N2).
+  connected with them. ADR 0021, decision 5, says the same since
+  the alignment N2 of 2026-12-21 (`DESIGN_QUESTIONS.md` section 17.14).
 - Confirmed: `shown` is written before the operation shows anything, and
   no later operation of this recovery asks again, since nothing is left
   to become irreversible. Declined or abandoned: the operation is not
