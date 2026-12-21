@@ -951,7 +951,7 @@ owner authorizes it.
 
 ## Stage 4.1 of Protocol v1
 
-`STAGE4_1` plants 34 faults, RC1 to RC34, in the checks of the recovery
+`STAGE4_1` plants 47 faults, RC1 to RC47, in the checks of the recovery
 on the device (ADR 0021, `docs/STAGE4_1_RECOVERY.md` section 15,
 criterion 20): who shows a restoring identity a head (RC1, RC2, the
 observations O1 and O2), what a session of the backup party presents
@@ -962,35 +962,48 @@ and `shown` (RC10 to RC12), the drop and the conflict with itself
 command line (RC16 to RC20), the digest of a removed contact (RC21,
 RC22), the end of the wait and the change of keys (RC23 to RC27), the
 backup request (RC28), the lists and the stage of a recovery in the
-vault (RC29, RC30), and what removing a contact that waits says first
+vault (RC29, RC30), what removing a contact that waits says first
 (RC31, RC32), and the two guards of the end of the wait in the UI model
-(RC33, RC34). Every fault is expected to be caught but RC27.
+(RC33, RC34). Since the completion of phase B: the confirmation of new
+connection keys of a contact in the runtime (RC35 to RC38), the UI
+model (RC41 to RC44), the command line (RC45) and the list of the
+desktop (RC47), a change of keys that goes on once a contact is removed
+or the profile opens (RC39, RC40), and a move or the end that waits for
+it (RC46). Every fault is expected to be caught but RC27.
 
 `python3 mutation/run.py stage4_1 <workers>` runs them with the tests of
-the crates each changes. The run of the stage ran, for each fault, only
+the crates each changes. The runs of the stage ran, for each fault, only
 the test targets that check the recovery, two jobs and two test threads,
 on a clean worktree of the commit under test: the library and the
 tests `recovery`, `lifecycle` and `lifecycle_front_end` of
 `monolith-core`, the tests of `monolith-ui-model` and of `monolith-cli`,
-and the library of `monolith-storage`. The crash tests of
-`recovery_store.rs` take five minutes more a fault, and were added only
-in a second run for the faults the first left standing. The runner and
-its results are in the review archive of the stage.
+the library of `monolith-storage`, and the test `views` of
+`monolith-ui` with the fixtures. The crash tests of `recovery_store.rs`
+take five minutes more a fault, and were added only in a second run for
+the faults the first left standing. The runner and its results are in
+the review archive of the stage.
 
 Runs of `STAGE4_1`, on Windows x86_64 with one worktree, two jobs and
-two test threads, on a machine shared with other work, on 2026-12-20:
+two test threads, on a machine shared with other work, on 2026-12-20
+(runs 1 to 3) and 2026-12-21 (run 4):
 
 | Run | Commit | Faults | Caught | Survived |
 | --- | --- | --- | --- | --- |
 | 1 | `62640f2` | RC1 to RC32 | 29 | RC3 and RC4, a gap in the tests; RC27 |
 | 2 | `40bb0ac` | RC3, RC4, RC27, RC33, RC34 | RC3, RC4, RC33, RC34 | RC27, a second check |
+| 3 | `f665159` | RC35 to RC38 | RC35, RC37, RC38 | RC36, a gap in the tests |
+| 4 | `272a8bc` | RC36, RC39 to RC47 | all ten | none |
 
 RC3 and RC4 change the two functions a running session of the backup
 party reads, and each alone kept the session quiet; `40bb0ac` tests each
 on its own. RC27 is expected to survive: the step of the end of the wait
 opens only while a contact waits (RC34) and details read again with
 nobody waiting leave it (RC33), so the guard it removes is a second
-check. Between the two commits only tests changed.
+check. RC36 shows new keys for a contact in conflict, and no test had a
+record in conflict that still held new keys; `272a8bc` makes one. Run 3
+was stopped during RC39 to free memory for other work; run 4 ran the
+faults it had not judged. Between the commits of two runs in a row only
+tests changed. Of the 47 faults, 46 are caught.
 
 ## Adding a fault
 
