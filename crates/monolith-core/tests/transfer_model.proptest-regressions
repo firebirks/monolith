@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc fe68a6309154977d9fa15fab5f8e7e68819d320a7707bad14228ee076cb05074 # shrinks to steps = [Tor(true), Reject(143), CrashLater { a: false, after: 1, outcome: 33 }, Remove { at_a: true, pick: 82 }, Cancel { at_a: true, pick: 45 }, Cancel { at_a: false, pick: 161 }, Accept(6), Remove { at_a: false, pick: 90 }, Close(true), Wait(116), Close(true), Accept(104), CrashLater { a: false, after: 24, outcome: 201 }, Offer { from_a: true, size: 68 }, Wait(321), Offer { from_a: false, size: 154 }, CrashLater { a: false, after: 43, outcome: 230 }, Offer { from_a: false, size: 182 }, Offer { from_a: true, size: 242 }, Crash { a: true, outcome: 124 }, Save(200), Offer { from_a: false, size: 27 }, Accept(239), Wait(303), Accept(36), Close(true), Offer { from_a: false, size: 235 }, Wait(246), Tor(true), Wait(378)]

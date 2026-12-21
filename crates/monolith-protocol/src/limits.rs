@@ -335,6 +335,13 @@ pub const MAX_WAITING_OFFERS: usize = 16;
 /// acknowledged on the session.
 pub const FILE_WINDOW_CHUNKS: u64 = 4;
 
+/// Bytes a session reads from its stream while a frame it writes waits for
+/// room, held until the frame is written: two of the largest frames. Two
+/// peers that write at the same moment over a stream that holds less than
+/// their frames then both finish. More than a chunk and what may follow it
+/// before the writer takes what arrived; the window is not in it.
+pub const MAX_READ_AHEAD: usize = 2 * (FRAME_LENGTH_PREFIX_LEN + MAX_FRAME_CIPHERTEXT_LEN);
+
 /// Chunks made durable between two acknowledgements of a receiver.
 pub const FILE_PROGRESS_CHUNKS: u64 = 2;
 

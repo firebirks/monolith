@@ -1728,6 +1728,54 @@ fn a_chat_message_between_chunks_is_acknowledged_before_the_next_chunk_is_read()
     });
 }
 
+/// Files go both ways at once, with messages, over streams that hold less
+/// than a chunk: each side writes while the other does, and none of them
+/// waits for the other to finish. All of it is one session, never broken by
+/// a write that found no room (`docs/STAGE5A_TRANSFER_RELIABILITY.md`).
+#[test]
+fn files_sent_both_ways_at_once_never_block_each_other_whatever_a_stream_holds() {
+    for capacity in [64 * 1024, 16 * 1024, 1024] {
+        for size in [1, L - 1, L, L + 1, 3 * L + 5, 9 * L] {
+            run_paused(async {
+                let network = MockNetwork::new();
+                network.set_stream_capacity(capacity);
+                let (mut a, mut b, at_a, at_b) = accepted(&network).await;
+                let (mut from_b, mut from_a) = (b.runtime().subscribe(), a.runtime().subscribe());
+                let (to_b, to_a) = (file(size), file(size + 1));
+                let at_sender_a = offer(&a, &at_a, &to_b).await;
+                let at_sender_b = offer(&b, &at_b, &to_a).await;
+                let at_receiver_b = offered(&mut from_b).await;
+                let at_receiver_a = offered(&mut from_a).await;
+                let dials = network.dials();
+                let started = tokio::time::Instant::now();
+                a.runtime().accept_transfer(&at_receiver_a).await.unwrap();
+                b.runtime().accept_transfer(&at_receiver_b).await.unwrap();
+                for (peer, contact) in [(&a, &at_a), (&b, &at_b)] {
+                    peer.runtime()
+                        .send_message(&peer.id(), contact, &"x".repeat(16 * 1024))
+                        .await
+                        .unwrap();
+                }
+                until(|| {
+                    a.status(&at_sender_a) == Some(TransferStatus::Completed)
+                        && b.status(&at_sender_b) == Some(TransferStatus::Completed)
+                })
+                .await;
+                assert!(
+                    started.elapsed() < Duration::from_secs(60),
+                    "{capacity} {size}: {:?}",
+                    started.elapsed()
+                );
+                assert_eq!(network.dials(), dials, "{capacity} {size}");
+                assert_eq!(saved(&b, &at_receiver_b).await, to_b);
+                assert_eq!(saved(&a, &at_receiver_a).await, to_a);
+                a.stop().await;
+                b.stop().await;
+            });
+        }
+    }
+}
+
 #[test]
 fn chat_goes_both_ways_while_a_large_file_is_sent() {
     run_paused(async {

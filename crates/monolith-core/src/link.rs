@@ -47,6 +47,13 @@
 //! fixed buffer, and nothing more is read until what is there was taken,
 //! so a fast peer is slowed down by the reader and cannot fill memory.
 //!
+//! The one exception is a frame write that finds no room in the stream:
+//! while it waits, the link reads what the peer wrote, up to
+//! `MAX_READ_AHEAD` bytes, and takes no message from it. The peer may be
+//! writing at the same moment, and if neither read, neither write would
+//! ever end. What was read is taken in its order by the receives that
+//! follow, before anything more is read.
+//!
 //! A link that failed is over for good: after the end of the stream, a read
 //! or write error, a deadline, a withdrawal, a violation or a Close, every
 //! later call fails at once, without waiting for the stream again, and
@@ -60,14 +67,14 @@
 use core::fmt;
 use core::future::{Future, poll_fn};
 use core::pin::{Pin, pin};
-use core::task::Poll;
+use core::task::{Context, Poll};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Instant;
 
 use monolith_identity::v1::{Identity, KeyLog};
 use monolith_protocol::duplicate::Initiator;
-use monolith_protocol::limits::FRAME_WRITE_TIMEOUT;
+use monolith_protocol::limits::{FRAME_WRITE_TIMEOUT, MAX_READ_AHEAD};
 use monolith_protocol::v1::body::{EndpointUpdate, Message};
 use monolith_protocol::v1::limits::MAX_STORED_EVENTS_PER_CONTACT;
 use monolith_protocol::v1::session::Action;
@@ -82,7 +89,7 @@ use monolith_session::v1::{
     OutboundAdmission, OutboundFetch, Received, StreamStart,
 };
 use monolith_tor::{TorBackend, TorError};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::sync::Notify;
 
 use crate::budget::{Budgets, ContactPermit};
@@ -397,6 +404,9 @@ pub struct Link<S> {
     /// The unread part of `buffer` is `start..end`.
     start: usize,
     end: usize,
+    /// What was read while a frame waited to be written: it follows what
+    /// is unread in `buffer`.
+    ahead: ReadAhead,
     /// The link has ended: the stream was shut down, or given the chance.
     finished: bool,
     /// A frame is being written. Still true when a call is entered, it
@@ -458,15 +468,69 @@ async fn read_exact<S: AsyncRead + Unpin>(
         .map_err(|_| LinkError::Stream)
 }
 
+/// What a link read while a frame it wrote waited for room in the stream,
+/// and no receive has taken yet: ciphertext, in the order it arrived.
+#[derive(Default)]
+struct ReadAhead {
+    bytes: Vec<u8>,
+    /// What the receives took of `bytes`.
+    taken: usize,
+    /// The stream ended, or a read failed: nothing more is read from it.
+    ended: bool,
+}
+
+impl ReadAhead {
+    /// Reads what the stream has now, until it has nothing, it ends, or
+    /// `MAX_READ_AHEAD` bytes are held. Never waits: when the stream has
+    /// nothing, the task is woken once it does.
+    fn fill<S: AsyncRead + Unpin>(&mut self, stream: &mut S, cx: &mut Context<'_>) {
+        while !self.ended {
+            let held = self.bytes.len();
+            let room = MAX_READ_AHEAD.saturating_sub(held).min(READ_CHUNK);
+            if room == 0 {
+                return;
+            }
+            self.bytes.resize(held.saturating_add(room), 0);
+            let mut into = ReadBuf::new(self.bytes.get_mut(held..).unwrap_or_default());
+            let read = Pin::new(&mut *stream).poll_read(cx, &mut into);
+            let more = into.filled().len();
+            self.bytes.truncate(held.saturating_add(more));
+            match read {
+                Poll::Ready(Ok(())) if more > 0 => {}
+                Poll::Ready(_) => self.ended = true,
+                Poll::Pending => return,
+            }
+        }
+    }
+
+    /// Moves the oldest bytes held into `buffer`, and says how many. The
+    /// memory goes back once all were taken.
+    fn take(&mut self, buffer: &mut [u8]) -> usize {
+        let rest = self.bytes.get(self.taken..).unwrap_or_default();
+        let len = rest.len().min(buffer.len());
+        if let (Some(to), Some(from)) = (buffer.get_mut(..len), rest.get(..len)) {
+            to.copy_from_slice(from);
+        }
+        self.taken = self.taken.saturating_add(len);
+        if self.taken >= self.bytes.len() {
+            self.bytes = Vec::new();
+            self.taken = 0;
+        }
+        len
+    }
+}
+
 /// Writes `bytes` unless `withdrawal` is withdrawn before the write starts
 /// or while it is under way: `None` then. The withdrawal is looked at
 /// before every call that hands bytes to the stream, the first included,
 /// so nothing is handed over once it is seen, also when the stream would
-/// take more at that moment.
-async fn write_unless<S: AsyncWrite + Unpin>(
+/// take more at that moment. While the stream has no room, what the peer
+/// wrote is read into `ahead`, if one is given.
+async fn write_unless<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
     withdrawal: &Withdrawal,
     bytes: &[u8],
+    mut ahead: Option<&mut ReadAhead>,
 ) -> Option<Result<(), LinkError>> {
     let mut withdrawn = pin!(withdrawal.0.wake.notified());
     let mut written = 0_usize;
@@ -475,20 +539,27 @@ async fn write_unless<S: AsyncWrite + Unpin>(
             if withdrawal.is_withdrawn() || withdrawn.as_mut().poll(cx).is_ready() {
                 return Poll::Ready(None);
             }
-            let Some(rest) = bytes.get(written..).filter(|rest| !rest.is_empty()) else {
-                return Pin::new(&mut *stream)
-                    .poll_flush(cx)
-                    .map(|flushed| Some(flushed.map_err(|_| LinkError::Stream)));
-            };
-            match Pin::new(&mut *stream).poll_write(cx, rest) {
-                Poll::Ready(Ok(0) | Err(_)) => {
-                    return Poll::Ready(Some(Err(LinkError::Stream)));
+            let rest = bytes.get(written..).unwrap_or_default();
+            if rest.is_empty() {
+                if let Poll::Ready(flushed) = Pin::new(&mut *stream).poll_flush(cx) {
+                    return Poll::Ready(Some(flushed.map_err(|_| LinkError::Stream)));
                 }
-                Poll::Ready(Ok(taken)) => {
-                    written = written.saturating_add(taken.min(rest.len()));
+            } else {
+                match Pin::new(&mut *stream).poll_write(cx, rest) {
+                    Poll::Ready(Ok(0) | Err(_)) => {
+                        return Poll::Ready(Some(Err(LinkError::Stream)));
+                    }
+                    Poll::Ready(Ok(taken)) => {
+                        written = written.saturating_add(taken.min(rest.len()));
+                        continue;
+                    }
+                    Poll::Pending => {}
                 }
-                Poll::Pending => return Poll::Pending,
             }
+            if let Some(ahead) = ahead.as_deref_mut() {
+                ahead.fill(stream, cx);
+            }
+            return Poll::Pending;
         }
     })
     .await
@@ -496,12 +567,12 @@ async fn write_unless<S: AsyncWrite + Unpin>(
 
 /// Writes `bytes` of a handshake that `withdrawal` belongs to, before the
 /// link exists: a withdrawal ends it with [`LinkError::Withdrawn`].
-async fn write_handshake<S: AsyncWrite + Unpin>(
+async fn write_handshake<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
     withdrawal: &Withdrawal,
     bytes: &[u8],
 ) -> Result<(), LinkError> {
-    write_unless(stream, withdrawal, bytes)
+    write_unless(stream, withdrawal, bytes, None)
         .await
         .unwrap_or(Err(LinkError::Withdrawn))
 }
@@ -1178,6 +1249,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Link<S> {
             buffer,
             start: 0,
             end,
+            ahead: ReadAhead::default(),
             finished: false,
             writing: false,
             taken: None,
@@ -1303,7 +1375,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Link<S> {
     /// call ([`Self::interrupted`]).
     async fn write_unless_withdrawn(&mut self, bytes: &[u8]) -> Result<(), LinkError> {
         self.writing = true;
-        let outcome = write_unless(&mut self.stream, &self.withdrawal, bytes).await;
+        let outcome = write_unless(
+            &mut self.stream,
+            &self.withdrawal,
+            bytes,
+            Some(&mut self.ahead),
+        )
+        .await;
         self.writing = false;
         match outcome {
             Some(Ok(())) => Ok(()),
@@ -1570,6 +1648,17 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Link<S> {
                 }
                 continue;
             }
+            // What was read while a frame was written comes next, and then
+            // the end of the stream, if that write saw it.
+            self.start = 0;
+            self.end = self.ahead.take(self.buffer.as_mut_slice());
+            if self.end > 0 {
+                continue;
+            }
+            if self.ahead.ended {
+                self.finish().await;
+                return Err(LinkError::Stream);
+            }
             // Everything read so far was taken; only now is more read, or
             // the wait ends: the session was withdrawn or a deadline came.
             let deadline = self.session.deadline().map(tokio::time::Instant::from_std);
@@ -1660,7 +1749,6 @@ impl<S> fmt::Debug for Link<S> {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-    use core::task::Context;
     use std::collections::HashMap;
     use std::sync::{LazyLock, Mutex};
 
@@ -1670,7 +1758,6 @@ mod tests {
     use monolith_identity::{EndpointEpoch, OnionServiceKey};
     use monolith_protocol::v1::{Credential, HeldIdentity, PeerRecord, RecordView};
     use monolith_session::v1::{TRANSPORT_SECRET_KEYS_LEN, TransportSecretKeys};
-    use tokio::io::ReadBuf;
 
     use super::*;
 
@@ -2503,6 +2590,206 @@ mod tests {
                 let _ = link.close().await;
                 assert_eq!(started.elapsed(), core::time::Duration::ZERO);
                 assert_eq!(taken.lock().unwrap().len(), room);
+            });
+        }
+    }
+
+    /// Runs both to their end, a turn each.
+    async fn both<A: Future, B: Future>(a: A, b: B) -> (A::Output, B::Output) {
+        let (mut a, mut b) = (pin!(a), pin!(b));
+        let (mut from_a, mut from_b) = (None, None);
+        poll_fn(|cx| {
+            if from_a.is_none() {
+                if let Poll::Ready(output) = a.as_mut().poll(cx) {
+                    from_a = Some(output);
+                }
+            }
+            if from_b.is_none() {
+                if let Poll::Ready(output) = b.as_mut().poll(cx) {
+                    from_b = Some(output);
+                }
+            }
+            if from_a.is_some() && from_b.is_some() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+        (from_a.unwrap(), from_b.unwrap())
+    }
+
+    /// The text of a chat message that was received.
+    fn said(arrived: &Arrived) -> String {
+        match &arrived.received().message {
+            Message::ChatMessage { text, .. } => text.as_str().to_owned(),
+            other => panic!("not a chat message: {other:?}"),
+        }
+    }
+
+    fn saying(text: &str) -> Message {
+        Message::ChatMessage {
+            id: monolith_protocol::body::MessageId::from_bytes([7; 16]),
+            text: monolith_protocol::text::ChatText::new(text).unwrap(),
+        }
+    }
+
+    #[test]
+    fn two_links_that_write_at_the_same_moment_over_a_stream_smaller_than_their_frames_both_finish()
+    {
+        // Neither write can end before the other side reads, and both
+        // sides are writing. Each reads while it waits, so both end at
+        // once, and what was read is received afterwards, whole and in
+        // order.
+        async fn say_then_hear(link: &mut Link<tokio::io::DuplexStream>, texts: &[String]) {
+            for text in texts {
+                assert_eq!(link.send(&saying(text)).await, Ok(()));
+            }
+            for text in texts {
+                assert_eq!(&said(&link.receive().await.unwrap()), text);
+            }
+            assert_eq!(link.ahead.bytes.capacity(), 0);
+        }
+        for room in [1, 1000, 16 * 1024] {
+            run(async {
+                let (alice, bob) = confirmed();
+                let (left, right) = tokio::io::duplex(room);
+                let mut alice = link_of(left, alice, Withdrawal::new(), None);
+                let mut bob = link_of(right, bob, Withdrawal::new(), None);
+                let started = tokio::time::Instant::now();
+                let texts = [
+                    "a".repeat(16 * 1024),
+                    "b".repeat(16 * 1024),
+                    "c".repeat(3),
+                    "d".repeat(16 * 1024),
+                ];
+                both(
+                    say_then_hear(&mut alice, &texts),
+                    say_then_hear(&mut bob, &texts),
+                )
+                .await;
+                assert_eq!(started.elapsed(), core::time::Duration::ZERO, "{room}");
+            });
+        }
+    }
+
+    /// A stream that always has something to read and takes no write.
+    struct Endless {
+        read: Arc<Mutex<usize>>,
+    }
+
+    impl AsyncRead for Endless {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            buffer: &mut ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            let room = buffer.remaining();
+            buffer.put_slice(&vec![0; room]);
+            let mut read = self.read.lock().unwrap();
+            *read = read.checked_add(room).unwrap();
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    impl AsyncWrite for Endless {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            _: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            Poll::Pending
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[test]
+    fn a_peer_that_floods_a_write_it_never_reads_is_held_to_the_read_ahead_and_times_out() {
+        // A peer that takes nothing and never stops writing: what is held
+        // for it stops at the limit, and the write still ends at its own.
+        run(async {
+            let (_, bob) = confirmed();
+            let read = Arc::new(Mutex::new(0));
+            let stream = Endless { read: read.clone() };
+            let mut link = link_of(stream, bob, Withdrawal::new(), None);
+            let started = tokio::time::Instant::now();
+            assert_eq!(link.send(&chat()).await, Err(LinkError::TimedOut));
+            assert_eq!(started.elapsed(), FRAME_WRITE_TIMEOUT);
+            assert_eq!(*read.lock().unwrap(), MAX_READ_AHEAD);
+            assert_eq!(link.ahead.bytes.len(), MAX_READ_AHEAD);
+            assert!(link.is_over());
+        });
+    }
+
+    /// A stream that has `input` to read and then ends, and takes a write
+    /// only at the second time of asking.
+    struct Late {
+        input: Vec<u8>,
+        asked: bool,
+    }
+
+    impl AsyncRead for Late {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            buffer: &mut ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            let n = buffer.remaining().min(self.input.len());
+            let taken: Vec<u8> = self.input.drain(..n).collect();
+            buffer.put_slice(&taken);
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    impl AsyncWrite for Late {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            bytes: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            if !self.asked {
+                self.asked = true;
+                cx.waker().wake_by_ref();
+                return Poll::Pending;
+            }
+            Poll::Ready(Ok(bytes.len()))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[test]
+    fn what_was_read_while_a_write_waited_is_received_before_the_end_of_the_stream() {
+        // The stream ended while the write waited: every message that came
+        // before is received first, and then the link ends as it does when
+        // a receive sees the end itself. A write that finds room at once
+        // reads nothing.
+        for asked in [false, true] {
+            run(async {
+                let (mut alice, bob) = confirmed();
+                let mut input = alice.send(&saying("one"), now()).unwrap();
+                input.extend(alice.send(&saying("two"), now()).unwrap());
+                let mut link = link_of(Late { input, asked }, bob, Withdrawal::new(), None);
+                link.send(&chat()).await.unwrap();
+                assert_eq!(link.ahead.bytes.is_empty(), asked);
+                assert_eq!(link.ahead.ended, !asked);
+                assert_eq!(said(&link.receive().await.unwrap()), "one");
+                assert_eq!(said(&link.receive().await.unwrap()), "two");
+                assert_eq!(link.receive().await.unwrap_err(), LinkError::Stream);
+                assert!(link.is_over());
             });
         }
     }

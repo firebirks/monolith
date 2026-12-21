@@ -970,8 +970,7 @@ fn step() -> impl Strategy<Value = Step> {
 }
 
 /// Two contacts who accepted each other, with no session left.
-async fn world() -> World {
-    let network = MockNetwork::new();
+async fn world(network: MockNetwork) -> World {
     let (dir_a, installation_a, identity_a) = Side::installed(1).await;
     let (dir_b, installation_b, identity_b) = Side::installed(2).await;
     identity_a.import(&identity_b.card()).await.unwrap();
@@ -1027,6 +1026,115 @@ async fn world() -> World {
     }
 }
 
+/// Runs `steps` on two new sides over `network`, then the day at the end.
+fn follow(network: MockNetwork, steps: &[Step]) {
+    run_paused(async {
+        let mut world = world(network).await;
+        for (number, step) in steps.iter().enumerate() {
+            world.step(number, *step).await;
+            world.observe();
+        }
+        world.finish().await;
+        for side in &mut world.sides {
+            if let Some(runtime) = side.runtime.take() {
+                runtime.shutdown(Duration::ZERO).await;
+            }
+        }
+    });
+}
+
+/// The case the model failed on in Stage 4.1, as proptest saved it
+/// (`docs/STAGE5A_TRANSFER_RELIABILITY.md`): files wait to be sent from
+/// both sides over one session, and each side wrote a frame while the
+/// other did, with neither reading. Over the streams of the default
+/// capacity that took two chunks written at one moment; over streams
+/// that hold less than a frame it takes nothing but the files.
+#[test]
+fn the_saved_case_of_files_both_ways_ends_whatever_a_stream_holds() {
+    let steps = [
+        Step::Tor(true),
+        Step::Reject(143),
+        Step::CrashLater {
+            a: false,
+            after: 1,
+            outcome: 33,
+        },
+        Step::Remove {
+            at_a: true,
+            pick: 82,
+        },
+        Step::Cancel {
+            at_a: true,
+            pick: 45,
+        },
+        Step::Cancel {
+            at_a: false,
+            pick: 161,
+        },
+        Step::Accept(6),
+        Step::Remove {
+            at_a: false,
+            pick: 90,
+        },
+        Step::Close(true),
+        Step::Wait(116),
+        Step::Close(true),
+        Step::Accept(104),
+        Step::CrashLater {
+            a: false,
+            after: 24,
+            outcome: 201,
+        },
+        Step::Offer {
+            from_a: true,
+            size: 68,
+        },
+        Step::Wait(321),
+        Step::Offer {
+            from_a: false,
+            size: 154,
+        },
+        Step::CrashLater {
+            a: false,
+            after: 43,
+            outcome: 230,
+        },
+        Step::Offer {
+            from_a: false,
+            size: 182,
+        },
+        Step::Offer {
+            from_a: true,
+            size: 242,
+        },
+        Step::Crash {
+            a: true,
+            outcome: 124,
+        },
+        Step::Save(200),
+        Step::Offer {
+            from_a: false,
+            size: 27,
+        },
+        Step::Accept(239),
+        Step::Wait(303),
+        Step::Accept(36),
+        Step::Close(true),
+        Step::Offer {
+            from_a: false,
+            size: 235,
+        },
+        Step::Wait(246),
+        Step::Tor(true),
+        Step::Wait(378),
+    ];
+    for capacity in [64 * 1024, 16 * 1024, 1024] {
+        let network = MockNetwork::new();
+        network.set_stream_capacity(capacity);
+        follow(network, &steps);
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig {
         cases: 32,
@@ -1036,18 +1144,26 @@ proptest! {
 
     #[test]
     fn transfers_between_two_runtimes_follow_the_model(steps in prop::collection::vec(step(), 1..32)) {
-        run_paused(async {
-            let mut world = world().await;
-            for (number, step) in steps.iter().enumerate() {
-                world.step(number, *step).await;
-                world.observe();
-            }
-            world.finish().await;
-            for side in &mut world.sides {
-                if let Some(runtime) = side.runtime.take() {
-                    runtime.shutdown(Duration::ZERO).await;
-                }
-            }
-        });
+        follow(MockNetwork::new(), &steps);
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 16,
+        max_shrink_iters: 128,
+        ..ProptestConfig::default()
+    })]
+
+    /// The same model over streams that hold less than a chunk, down to
+    /// less than a frame: every write that meets another waits for it.
+    #[test]
+    fn transfers_over_streams_of_little_room_follow_the_model(
+        capacity in 1_usize..(64 * 1024),
+        steps in prop::collection::vec(step(), 1..32),
+    ) {
+        let network = MockNetwork::new();
+        network.set_stream_capacity(capacity);
+        follow(network, &steps);
     }
 }
