@@ -38,8 +38,9 @@ before Monolith is called fit for sensitive communication (section 5).
 The push ended at da8f9c5, and the remote CI (run 50860424284) passed on
 it at the first attempt. The same day the owner accepted Stage 4.1,
 ordered Stage 5 in five parts and authorized the first, 5A, alone
-(section 5.1; `DESIGN_QUESTIONS.md` section 17.15). Stages 5B to 5E and 6
-are not authorized. Each stage starts only on the owner's brief, as every
+(section 5.1; `DESIGN_QUESTIONS.md` section 17.15). On 2026-12-22 the
+owner accepted Stage 5A and authorized its push (section 17.16). Stages
+5B to 5E and 6 are not authorized. Each stage starts only on the owner's brief, as every
 phase of the product has (release convergence rules: finite gates, no
 open-ended verification). The plan replaces the migration plan written on
 2026-12-05 for a "version 2" beside version 1 (ADR 0016).
@@ -178,10 +179,10 @@ of 5E. Each part starts only on the owner's authorization.
 
 | Part | Work | State |
 | --- | --- | --- |
-| 5A Stability and reliability of transfers | the cause of the intermittent failure of `transfers_between_two_runtimes_follow_the_model`, its fix and its regression test; the functional checks of transfers | authorized 2026-12-21; done locally at 0888433, code at 8f2b001, not pushed, awaiting the owner's evaluation (`STAGE5A_TRANSFER_RELIABILITY.md`) |
+| 5A Stability and reliability of transfers | the cause of the intermittent failure of `transfers_between_two_runtimes_follow_the_model`, its fix and its regression test; the functional checks of transfers | authorized 2026-12-21; code at 8f2b001; accepted by the owner on 2026-12-22, push and remote CI authorized (`STAGE5A_TRANSFER_RELIABILITY.md`; `DESIGN_QUESTIONS.md` section 17.16) |
 | 5B Integration on the private Tor network | the private Tor network test extended as row 5 says | not authorized |
-| 5C Full regressions and fuzzing campaigns | the regression of section 3, the full test and fuzz gates | not authorized |
-| 5D Performance, memory, traffic and sizes | the measurements left for an idle machine (`REGRESSION.md` section 3) | not authorized |
+| 5C Full regressions and fuzzing campaigns | the regression of section 3, the full test and fuzz gates; first, the 15 older faults of the mutation lists whose text no longer occurs in the code are ported, before the full campaign (`DESIGN_QUESTIONS.md` section 17.16) | not authorized |
+| 5D Performance, memory, traffic and sizes | the measurements left for an idle machine (`REGRESSION.md` section 3), among them the memory of the read ahead of 5A, theoretical and measured | not authorized |
 | 5E Final check of the beta candidate | the gates of row 5 on the candidate | not authorized |
 
 The command line on Windows (the reading of secrets) is an activity of

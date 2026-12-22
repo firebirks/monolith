@@ -211,18 +211,19 @@ sessions would only change the odds; reading once more before each frame
 narrows the window and does not close it; a larger stream in the
 simulated network would hide the defect.
 
-`PROTOCOL.md` was not changed. Section 13.2 says that a receiver reads no
-frame while it writes a chunk to its disk, which stays true. It does not
-say that an implementation has to keep reading while a write to the
-stream waits. A sentence to that effect would help another implementer; it
-is a proposal for the owner, not part of this stage.
+No rule of `PROTOCOL.md` changed. Section 13.2 says that a receiver reads
+no frame while it writes a chunk to its disk, which stays true. It did not
+say that an implementation keeps taking bytes off the stream while a write
+to it waits. After the owner accepted the stage, section 13.2 got an
+implementation note on it, informative and not normative
+(`DESIGN_QUESTIONS.md` section 17.16).
 
 ## 8. Before and after
 
 | Check | da8f9c5 | With the fix |
 | --- | --- | --- |
 | saved case, streams of 16 KiB | f17.bin not ended, the message of the original failure | passes |
-| saved case, streams of 4 KiB | f18.bin not ended | passes |
+| saved case, streams of 4 KiB | f17.bin not ended, the same message | passes |
 | saved case, streams of 1 KiB | the greeting before the first step is not delivered | passes |
 | saved case, streams of 64, 32 and 8 KiB | passes | passes |
 | files of a little over three chunks both ways, 64 KiB streams | one write times out: 67 to 70 s instead of moments | passes, one session |
@@ -315,7 +316,12 @@ public Tor network, the remote CI (no push).
   exclude it: a side may write a window of about 252 KiB. The private
   network test sends a file each way at once (step 25) and belongs to 5B.
 - The classical baseline (c9071fc) has the same defect (deduced: the write
-  of a link there is the same). It is kept unchanged as a baseline.
+  of a link there is the same). It is kept unchanged as a baseline, and
+  every comparison of performance with it says so (`REGRESSION.md`
+  section 3).
+- The theoretical memory bound grew from about 163 to about 195 MiB,
+  which the owner accepted. Stage 5D compares it with the memory measured,
+  in normal use and with transfers in both directions at once.
 - The limit of the read ahead rests on what a session of this product
   writes between two reads. Another implementation that wrote more without
   reading could still wait for this one, for at most 60 s a session.
@@ -326,12 +332,24 @@ public Tor network, the remote CI (no push).
   CS103, CS104, CS121, UI11, UI58, FT41, V9, V13), in files this stage did
   not touch. The precheck at da8f9c5 names the same 15
   (`checks/stale-faults-at-da8f9c5.txt`): they predate this stage. A full
-  mutation run would stop on them; they are to be ported before one, in
-  5C.
+  mutation run would stop on them. Porting them is a required activity
+  of 5C, before the full campaign; they were not changed in 5A.
 - Unchanged: RC27 is an accepted exception, the reading of the QR codes
   with phones is PENDING USER VALIDATION, PQ-2 is open.
 
-## 13. Review archive
+## 13. Acceptance
+
+The owner accepted the stage on 2026-12-22, on the archive of 6b14f32, and
+authorized the push of the branch and the remote CI
+(`DESIGN_QUESTIONS.md` section 17.16). Two corrections followed that
+review: the case of streams of 4 KiB in section 8 says f17.bin, as its log
+does, not f18.bin; and the README of the archive named the faults TR1 to
+TR5 where the run holds TR1 to TR6, which the supplementary archive
+corrects. The commit 310a129, made after that archive, added to this
+report the scenario tests found passed by name and the precheck of the
+faults at da8f9c5.
+
+## 14. Review archive
 
 Outside the repository, `monolith-stage5a-review-<commit>.zip`: this
 report, the diff and the history from da8f9c5, the logs of section 11, the

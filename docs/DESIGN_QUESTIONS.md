@@ -4414,3 +4414,42 @@ it passes stands in for the fix.
 
 Not authorized: a push, a merge, a tag, a release, Stages 5B to 5E and 6,
 the command line on Windows.
+
+### 17.16 Stage 5A accepted (2026-12-22)
+
+The owner examined the local delivery of Stage 5A (the archive of
+6b14f32, code final at 8f2b001): the report, the diff, the diagnostic
+evidence, the results before and after the fix and the logs of the final
+checks. The owner accepted the result, and holds the cause of the
+intermittent failure of `transfers_between_two_runtimes_follow_the_model`
+identified and fixed on the evidence given
+(`STAGE5A_TRANSFER_RELIABILITY.md`).
+
+Decided:
+
+- `PROTOCOL.md` section 13.2 gets an implementation note, informative and
+  explicitly not normative, on keeping a session going in both directions
+  while both sides write and the path holds a bounded number of bytes. It
+  states the general principle and the behaviour of the Rust
+  implementation, keeps the network stream apart from writes to disk, and
+  prescribes no internal buffering to an independent implementation. No
+  wire format, primitive, normative vector, timeout, meaning of a message
+  or earlier normative guarantee changes.
+- The theoretical memory bound grows from about 163 to about 195 MiB, as
+  the fix needs (`RESOURCE_LIMITS.md` section 11). Stage 5D compares it
+  with the memory measured, in normal use and with transfers in both
+  directions at once (`REGRESSION.md` section 3).
+- The 15 older faults whose text no longer occurs in the code are ported
+  in Stage 5C, before the full mutation campaign, as a required activity.
+  They are not changed in 5A.
+- RC27 stays an accepted exception.
+- The classical baseline, c9071fc, stays unchanged. It inherits the defect
+  fixed in 5A, and every comparison of performance with it says so.
+- The physical checks of the QR codes stay PENDING USER VALIDATION. PQ-2
+  stays open.
+
+Authorized: one commit of documents that records this, then a normal push
+of the branch `implementation/protocol-v1` alone, from da8f9c5, and the
+remote CI. Not authorized: any other branch, a merge, a tag, a release, a
+rewrite of the history, a corrective commit after the push without a new
+authorization, Stages 5B to 5E and 6, the command line on Windows.

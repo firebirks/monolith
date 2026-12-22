@@ -15,6 +15,10 @@ Amendments since the freeze, each by an ADR and the owner's decision:
 ADR 0020 (2026-12-14), section 16.2 rule 1: an inception's commitment is
 not all zero.
 
+Informative notes added since the freeze, by the owner's decision, which
+change no rule: section 13.2 (2026-12-22, `DESIGN_QUESTIONS.md` section
+17.16), on keeping a session going in both directions while writes wait.
+
 This document defines the intended behavior and was written before the
 code. A disagreement between it and the implementation is a bug to be
 resolved, not a choice: neither a stale passage here nor an accident of
@@ -2596,6 +2600,37 @@ most the window, which `MIN_TRANSFER_THROUGHPUT` sizes. The receiver
 reads no frame while it writes a chunk or verifies a file. The window of
 section 13.1 is the application-level flow control; the Tor stream adds
 its own.
+
+Implementation note (informative, not normative). This note adds no
+requirement, and changes no rule of this section, of section 13.1 or of
+any other; the words of RFC 2119 are not used in it. Both sides of a
+session may write at the same moment, and the path between them holds a
+bounded number of bytes in each direction, which the protocol does not
+know. If neither side took bytes off the stream until its own write had
+ended, two writes larger than what the path holds would wait for each
+other until a local write timeout ended the session, and the session that
+replaced it, with the same messages to send, could meet the same case. An
+implementation keeps a session going in both directions whatever the path
+holds; how it does so, and how it buffers, is its own choice.
+
+Two things are kept apart. Taking bytes off the network stream lets the
+peer's write go on. Reading a frame, in this section, means taking a
+message and acting on it. The rule above that a receiver reads no frame
+while it writes a chunk to its disk or verifies a file is about the order
+of its own work on messages; it stays as it is, and says nothing about
+taking bytes off the stream.
+
+For reference, the behaviour of the Rust implementation of Monolith:
+while a frame it writes waits for room in the stream, it takes what the
+peer wrote into a buffer bounded at two of the largest frames
+(`MAX_READ_AHEAD` in `RESOURCE_LIMITS.md`), and takes no message from it
+until the write has ended; the receives that follow take those bytes, in
+the order they arrived, before anything more is read. Nothing in that
+buffer is acted on, and so nothing of it is staged on disk, before it is
+taken as a message. A peer that fills the bound without reading gets no
+more room, and the write ends at `FRAME_WRITE_TIMEOUT` (`RESOURCE_LIMITS.md`
+section 4), as before. The reason and the evidence are in
+`STAGE5A_TRANSFER_RELIABILITY.md`.
 
 ### 13.3 Receiver-side handling of the file
 

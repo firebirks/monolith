@@ -142,6 +142,17 @@ runs is recorded as inconclusive.
   (`research/pq-lab/README.md`, the private Chutney network) gives the
   research engine's figures; the product's are measured in Stage 5 with
   the private Tor network test.
+- The memory of the read ahead of Stage 5A (`DESIGN_QUESTIONS.md` section
+  17.16). The theoretical bound of `RESOURCE_LIMITS.md` section 11 grew
+  from about 163 to about 195 MiB with it. Stage 5D compares that bound
+  with the memory measured, from the operating system as above, in two
+  conditions: transfers in normal use, and transfers in both directions
+  at once on several sessions, where writes wait.
+- Comparisons with the classical baseline, c9071fc, which stays
+  unchanged: it has the defect fixed in Stage 5A (a write that waits for
+  room reads nothing; deduced, `STAGE5A_TRANSFER_RELIABILITY.md` section
+  12), so with transfers in both directions at once it can lose sessions
+  to a write timeout. Every comparison of performance with it says so.
 
 ## 4. Review of Stage 2
 
