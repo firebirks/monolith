@@ -178,7 +178,7 @@ of 5E. Each part starts only on the owner's authorization.
 
 | Part | Work | State |
 | --- | --- | --- |
-| 5A Stability and reliability of transfers | the cause of the intermittent failure of `transfers_between_two_runtimes_follow_the_model`, its fix and its regression test; the functional checks of transfers | authorized 2026-12-21 (`STAGE5A_TRANSFER_RELIABILITY.md`) |
+| 5A Stability and reliability of transfers | the cause of the intermittent failure of `transfers_between_two_runtimes_follow_the_model`, its fix and its regression test; the functional checks of transfers | authorized 2026-12-21; done locally at 0888433, code at 8f2b001, not pushed, awaiting the owner's evaluation (`STAGE5A_TRANSFER_RELIABILITY.md`) |
 | 5B Integration on the private Tor network | the private Tor network test extended as row 5 says | not authorized |
 | 5C Full regressions and fuzzing campaigns | the regression of section 3, the full test and fuzz gates | not authorized |
 | 5D Performance, memory, traffic and sizes | the measurements left for an idle machine (`REGRESSION.md` section 3) | not authorized |
