@@ -321,7 +321,9 @@ Persistent state is written only at "applied".
 - No task per message or per frame.
 - Backpressure is end to end where it carries content: a session task
   acknowledges a message only once it is durable, and reads nothing more
-  until then. Events are notifications in a bounded broadcast: a front end
+  until then. A session whose write waits for room in its stream reads
+  up to `MAX_READ_AHEAD` bytes meanwhile and handles none of them, so
+  that two sides that write at once never wait for each other. Events are notifications in a bounded broadcast: a front end
   that falls behind is told how many it missed, and nothing waits for it
   (`RESOURCE_LIMITS.md` section 8).
 

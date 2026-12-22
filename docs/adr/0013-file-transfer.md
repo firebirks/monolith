@@ -432,7 +432,12 @@ limits of active transfers bind the side that accepts.
   user, then offers, at their pace, then at most one FileChunk. Before it
   writes a chunk the session task takes every complete frame that has
   arrived without waiting for one that has not, so with transfers in
-  both directions neither side stops reading. A waiting chat or control
+  both directions neither side stops reading. That alone does not hold
+  while a frame is being written, and a FileComplete, a chat message or
+  an offer follows a chunk without a read between them: since Stage 5A a
+  session whose write waits for room in the stream reads what the peer
+  wrote, up to `MAX_READ_AHEAD` bytes, and takes no message from it
+  (`STAGE5A_TRANSFER_RELIABILITY.md`). A waiting chat or control
   message is written after at most one chunk and waits behind at most
   the window. One transfer per contact sends at a time, the oldest
   accepted first.

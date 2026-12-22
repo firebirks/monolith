@@ -30,6 +30,7 @@ key kept.
     python3 mutation/run.py all 3
     python3 mutation/run.py stage3 1
     python3 mutation/run.py stage4_1 1
+    python3 mutation/run.py stage5a 1
     python3 mutation/run.py phase8 3
     python3 mutation/run.py phase7 3
     python3 mutation/run.py phase7w 1
@@ -1004,6 +1005,17 @@ record in conflict that still held new keys; `272a8bc` makes one. Run 3
 was stopped during RC39 to free memory for other work; run 4 ran the
 faults it had not judged. Between the commits of two runs in a row only
 tests changed. Of the 47 faults, 46 are caught.
+
+## Stage 5A
+
+`STAGE5A` plants six faults, TR1 to TR6, in what a session does while a
+frame it writes waits for room (`docs/STAGE5A_TRANSFER_RELIABILITY.md`):
+it reads nothing (TR1, the code before the fix), reads past the limit
+(TR2), reads again a stream that failed (TR3), loses what it read (TR4),
+keeps the memory (TR5), counts what was taken as held (TR6). `python3 mutation/run.py stage5a <workers>` runs
+them with the tests of the crates that depend on the core. On 8f2b001
+they ran with the library tests of `monolith-core` and its tests
+`transfers`, `transfer_model` and `link` only, and all six were caught.
 
 ## Adding a fault
 

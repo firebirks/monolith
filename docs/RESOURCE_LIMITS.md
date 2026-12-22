@@ -603,6 +603,7 @@ Memory that a peer can influence, with every budget full:
 | Item | Bound |
 | --- | --- |
 | Contact sessions: 256 x (read buffer + write buffer, one frame each) | about 32 MiB |
+| Contact sessions whose write waits for room: 256 x `MAX_READ_AHEAD` | about 32 MiB |
 | Streams in the handshake: 16 x the largest of a fetch answer (64693 bytes), a pending handshake (`PENDING_HANDSHAKE_BYTES`, at most 15.3 KiB in the lab) and the initiator's log being read (64 events, 534 KiB peak in the lab) | about 8.3 MiB |
 | Unconfirmed sessions: one frame of one block each, plus about 2 KiB of session state | under 1 MiB |
 | The verified log of each unconfirmed stranger, in memory with its session: 4 held and 4 evicted still draining, 478592 bytes each (section 14.3) | about 3.7 MiB |
@@ -612,15 +613,16 @@ Memory that a peer can influence, with every budget full:
 | Pending file offers | under 0.1 MiB |
 | Pending requests: 32 x the verified log of the sender, 478592 bytes each (section 14.3) | about 14.6 MiB |
 | Contacts with profiles, block and declined lists | about 2 MiB |
-| Total | about 163 MiB |
+| Total | about 195 MiB |
 
 The total does not include what an ephemeral installation stages in memory,
 up to `MAX_EPHEMERAL_STAGED_BYTES`, 256 MiB (section 13.1). It is the
 total of the classical baseline, 136 MiB, with the three rows that hold
-logs added and the row of pending handshakes replaced; it is for one
-local identity. The queues of 8 identities hold logs up to about 117 MiB
-(section 5.1). The figures of the lab are upper bounds for a responder,
-not yet measured on the product.
+logs added, the row of pending handshakes replaced, and since Stage 5A
+the row of sessions whose write waits; it is for one local identity. The
+queues of 8 identities hold logs up to about 117 MiB (section 5.1). The
+figures of the lab are upper bounds for a responder, not yet measured on
+the product.
 
 The message store holds what the user queued and what contacts sent, up to
 its bound (`MAX_MESSAGE_STORE_FILE_LEN`); a contact fills at most its
@@ -1001,6 +1003,7 @@ delay multiplied by a random factor of 50 percent either way
 | Constant | Value | Notes |
 | --- | --- | --- |
 | `FILE_WINDOW_CHUNKS` | 4 | Chunks the offerer may have written beyond the last offset the receiver acknowledged on the session: about 252 KiB. With the window full it writes no chunk until a FileAccept moves the offset. |
+| `MAX_READ_AHEAD` | 129060 bytes, two of the largest frames | What a session reads from its stream while a frame it writes waits for room. Local. |
 
 The window is an obligation of the sender. The receiver does not end a
 session for a chunk beyond it, because it cannot know which of its
@@ -1036,6 +1039,15 @@ Order of writes in a session:
 - Before it writes a chunk the session task takes every complete frame
   that has arrived without waiting for one that has not. With transfers in
   both directions neither side stops reading.
+- While a frame it writes waits for room in the stream, the session reads
+  what the peer wrote, up to `MAX_READ_AHEAD` bytes, and takes no message
+  from it; the receives that follow take it, in its order, before
+  anything more is read. Without this, two sides that write at the same
+  moment over a stream that holds less than their frames wait for each
+  other until `FRAME_WRITE_TIMEOUT`, and may do so again on every session
+  that follows (`STAGE5A_TRANSFER_RELIABILITY.md`). The limit holds a chunk and what
+  can follow it before the task takes what arrived again. The memory is
+  taken only while a write waits and goes back once the bytes were taken.
 - A chat or control message waiting to be written goes out after at most
   one chunk, and waits behind at most the window. At `MIN_TRANSFER_THROUGHPUT`
   a full window takes about 26 s, below half of `MESSAGE_ACK_TIMEOUT`. The
