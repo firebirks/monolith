@@ -580,3 +580,49 @@ recorded here as an open intermittent failure of an unchanged test, not
 as a regression of the stage. By the owner's decision it does not block
 Stage 4.1; finding its cause is a mandatory activity of Stage 5, before
 the public beta (`IMPLEMENTATION_PLAN.md`).
+
+## 11. Stage 5A
+
+Stage 5A (2026-12-21, `STAGE5A_TRANSFER_RELIABILITY.md`) found the cause
+of the intermittent failure recorded in section 10.3, a defect of the
+product since Phase 8, and fixed it. It changed no protocol, format,
+vector, dependency or timeout.
+
+### 11.1 Every test of the end of Stage 4.1
+
+`docs/regression/stage5a-tests.tsv` has one row for every test function of
+the workspace at da8f9c5, the end of Stage 4.1, and one for every test
+function added since, with the classes of section 9.1.
+
+| Package | At da8f9c5 | Unchanged | Adapted | Removed | Added |
+| --- | --- | --- | --- | --- | --- |
+| `monolith-core` | 574 | 573 | 1 | 0 | 7 |
+| the other 11 | 1278 | 1278 | 0 | 0 | 0 |
+| all | 1852 | 1851 | 1 | 0 | 7 |
+
+The adapted test is `transfers_between_two_runtimes_follow_the_model`: its
+strategy, its 32 cases and every assertion are the same, its body moved
+into a function the new tests share, and the seed of its failure is saved
+beside it, so that every run starts with that case.
+
+### 11.2 Metrics
+
+| Metric | End of Stage 4.1 (da8f9c5) | End of Stage 5A | Class |
+| --- | --- | --- | --- |
+| Test functions | 1852 | 1859 | improvement in count |
+| Dependencies | | none added, removed or changed | unchanged |
+| Worst-case memory a peer can influence (`RESOURCE_LIMITS.md` section 11) | about 163 MiB | about 195 MiB | expected: sessions whose write waits |
+| CPU time, memory, binary size, latency | not yet measured | not yet measured | not yet measured (section 3) |
+
+### 11.3 Test results
+
+Local, on 8f2b001 (`STAGE5A_TRANSFER_RELIABILITY.md` section 11): the
+workspace with the fixtures, 1858 passed, 0 failed, 3 ignored; the release
+tests of the identity, the protocol, the session and the core, 1154
+passed; the workspace with Rust 1.87, without the fixtures, 1724 passed,
+0 failed, 3 ignored. Every test of the table passed.
+
+`transfers_between_two_runtimes_follow_the_model` passes, with the case it
+failed on in Stage 4.1 run first, for the reason found: the block of two
+writes that it ran into is gone. It is no longer an open intermittent
+failure.
