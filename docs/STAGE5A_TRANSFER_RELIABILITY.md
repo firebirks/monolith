@@ -276,8 +276,12 @@ final checks of section 11. TM is `tests/transfer_model.rs`, TR
 | completion and temporary files | RS `a_staging_cut_short_by_a_crash_leaves_no_offer_and_no_blob`, `a_staged_file_made_again_for_a_transfer_cancelled_meanwhile_is_removed`, `a_deleted_identity_leaves_no_transfer_and_no_blob` | passed |
 | not enough space | RS `a_full_disk_holds_the_transfer_until_it_is_resumed_or_the_hold_ends`; TS `accepting_needs_a_free_place_and_room_to_stage` | passed |
 
-These run over the simulated network. No private or public Tor network was
-used.
+Most scenarios are held by tests of Phase 8 and later, which the stage
+does not change; the one the defect touched, both directions at once, has
+a new test. Each of the 22 tests named above was found passed, by name,
+in the log of the workspace run of section 11 (`checks/scenario-tests.txt`
+in the archive). They run over the simulated network. No private or
+public Tor network was used.
 
 ## 11. Local checks
 
@@ -320,8 +324,10 @@ public Tor network, the remote CI (no push).
 - The precheck of the mutation lists names 15 older faults whose text no
   longer occurs in the code (CS8, CS13, CS14, CS32, CS61, CS67, CS80,
   CS103, CS104, CS121, UI11, UI58, FT41, V9, V13), in files this stage did
-  not touch. A full mutation run would stop on them; they are to be ported
-  before one, in 5C.
+  not touch. The precheck at da8f9c5 names the same 15
+  (`checks/stale-faults-at-da8f9c5.txt`): they predate this stage. A full
+  mutation run would stop on them; they are to be ported before one, in
+  5C.
 - Unchanged: RC27 is an accepted exception, the reading of the QR codes
   with phones is PENDING USER VALIDATION, PQ-2 is open.
 
